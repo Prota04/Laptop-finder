@@ -609,16 +609,24 @@ def normalize_ram(text: str | None) -> int | None:
         val = int(m.group(1))
         if 1 <= val <= 192:
             return val
+    # Skip a "<N>GB" mention only when the *drive word attaches directly to
+    # this very number*: glued with no separator ("512GBSSD"), one space
+    # before a bare capacity ("512GB SSD"), or one space before a capacity +
+    # type ("512GB 2.5 HDD"). The old heuristic scanned a fixed 12-char tail
+    # window for any drive word, which silently discarded valid RAM values in
+    # titles like "i5 8250U 8GB 256 SSD" where "SSD" merely happens to appear
+    # near "8GB" but belongs to the separate "256" storage token.
+    _GLUED_DRIVE_TAIL_RE = re.compile(r"\s*(?:ssd|hdd|nvme|m[.\-]?2|pcie)\b", re.IGNORECASE)
+
     best: int | None = None
     for m in _RAM_RE.finditer(t):
-        # Skip matches glued to storage words ("512GB SSD")
-        tail = t[m.end(): m.end() + 12].lower()
-        head = t[max(0, m.start() - 12): m.start()].lower()
-        if "ssd" in tail or "hdd" in tail or "nvme" in tail or "storage" in tail:
-            continue
-        if "ssd" in head or "hdd" in head:
-            continue
         val = int(m.group(1))
+        if _GLUED_DRIVE_TAIL_RE.match(t[m.end():]):
+            continue
+        # Bare-number form of the same token ("8GB256 SSD": the "256" run is
+        # what actually carries the drive word, so keep the 8).
+        if re.match(r"\d{1,4}(?=\s*(?:ssd|hdd|nvme|m[.\-]?2|pcie)\b)", t[m.end():], re.IGNORECASE):
+            continue
         # Plausible RAM sizes are powers of two between 1 and 192.
         if val in (1, 2, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192):
             best = max(best or 0, val)
