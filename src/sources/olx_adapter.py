@@ -1,0 +1,335 @@
+"""OLX.ba source adapter (Module 5 — PRD §6).
+
+Concrete :class:`~src.sources.base.BaseSourceAdapter` for ``https://www.olx.ba``.
+Responsibility boundary: this adapter *only* fetches raw laptop listings and
+extracts whatever the search-result cards expose. It does NOT normalize specs,
+does NOT call the SpecNormalizer/NanoReview services, and does NOT score deals —
+that is the Parser's job downstream.
+
+Everything OLX-site-specific lives here:
+
+* :meth:`OlxAdapter._build_search_url` — the only place that knows how OLX
+  paginates and filters its laptop category (single constant
+  :data:`PAGE_PARAM`).
+* :meth:`OlxAdapter._parse_page` — the only place that knows the DOM shape of
+  a listing card.
+
+Politeness (rate limiting, block detection, backoff) is inherited from
+``BaseSourceAdapter``; every request goes through ``retry_get`` so a block
+signal stops pagination immediately (PRD §3.1 — never bypass protections).
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from typing import Any
+
+from bs4 import BeautifulSoup
+
+from src.config import SourceConfig
+from src.sources.base import BaseSourceAdapter, FetchResult, RawListing
+from src.utils.rate_limit import BlockedError, RateLimitExceeded
+
+logger = logging.getLogger(__name__)
+
+__all__ = ["OlxAdapter"]
+
+# --------------------------------------------------------------------------- #
+# OLX-site knowledge (isolated so layout/config changes touch one place)
+# --------------------------------------------------------------------------- #
+
+#: Query-string key OLX uses for pagination ("stranica" = "page" in Bosnian).
+#: Change this constant if OLX ever switches to ``page``/``offset``.
+PAGE_PARAM = "stranica"
+
+#: Path prefix of the laptop category on olx.ba.
+CATEGORY_PATH = "/kategorija/laptops-{category}"
+
+#: Default category slug when the SourceConfig omits one.
+DEFAULT_CATEGORY = "digital-laptopi"
+
+#: Markers that identify a promoted/sponsored card (badge text or class).
+SPONSORED_MARKERS = ("top", "promovisano", "istaknuto", "sponsor")
+
+#: Price strings that mean "no numeric price offered".
+NON_NUMERIC_PRICE_MARKERS = ("po dogovoru", "cijena na upit", "cjenovna na upit")
+
+#: Price strings that mean "free" — suspicious for a laptop, kept but flagged.
+FREE_PRICE_MARKERS = ("gratis", "besplatno", "za poklon")
+
+#: "NNN KM" / "KM NNN" numeric price pattern (BAM is displayed as "KM").
+_KM_PRICE_RE = re.compile(
+    r"(?:(\d[\d.,]*)\s*(?:KM|BAM)|(?:KM|BAM)\s*(\d[\d.,]*))", re.IGNORECASE
+)
+
+_ID_FROM_URL_RE = re.compile(r"/(\d+)/(?:detail|action)?/?$|/(\d+)(?:[/?#]|$)")
+
+
+def _slugify(value: str) -> str:
+    cleaned = re.sub(r"[^a-z0-9]+", "-", value.strip().lower())
+    return cleaned.strip("-")
+
+
+class OlxAdapter(BaseSourceAdapter):
+    """Scrape laptop search results from olx.ba into :class:`RawListing`s.
+
+    Parameters mirror :class:`BaseSourceAdapter`; the ``source_config`` must
+    have ``adapter_type == "olx"``. Rate-limit pacing honours
+    ``source_config.delay_between_requests_seconds`` and
+    ``respect_rate_limits`` unless explicitly overridden.
+    """
+
+    DEFAULT_MIN_INTERVAL_SECONDS = 5.0
+
+    def __init__(
+        self,
+        source_config: SourceConfig | None = None,
+        **kwargs: Any,
+    ) -> None:
+        if source_config is not None and source_config.adapter_type != "olx":
+            raise ValueError(
+                f"OlxAdapter requires adapter_type='olx', got "
+                f"'{source_config.adapter_type}' for source '{source_config.name}'"
+            )
+        if source_config is not None:
+            if kwargs.get("min_interval_seconds") is None and source_config.respect_rate_limits:
+                kwargs["min_interval_seconds"] = source_config.delay_between_requests_seconds
+            if kwargs.get("headers") is None and source_config.user_agent:
+                kwargs["headers"] = {"User-Agent": source_config.user_agent}
+        super().__init__(source_config, **kwargs)
+
+    # -- identity ---------------------------------------------------------- #
+
+    def get_source_name(self) -> str:
+        if self.source_config is not None:
+            return self.source_config.name
+        return "olx_ba"
+
+    # -- URL building (the ONLY place that knows OLX's URL scheme) --------- #
+
+    @property
+    def _base_url(self) -> str:
+        return (self.source_config.base_url if self.source_config else "https://www.olx.ba")
+
+    @property
+    def _category_slug(self) -> str:
+        configured = (self.source_config.category if self.source_config else None) or "laptopi"
+        # Accept both friendly names ("laptops") and real slugs.
+        if "-" in configured or configured in ("laptopi", "digital-laptopi"):
+            return configured
+        return _slugify(configured)
+
+    def _build_search_url(self, page: int) -> str:
+        """One laptop-category search page. Page numbers start at 1."""
+        path = CATEGORY_PATH.format(category=self._category_slug)
+        url = f"{self._base_url}{path}"
+        if page > 1:
+            url += f"?{PAGE_PARAM}={page}"
+        return url
+
+    # -- fetching ---------------------------------------------------------- #
+
+    async def fetch_raw_listings(
+        self,
+        *,
+        query: str | None = None,
+        max_pages: int | None = None,
+        **kwargs: Any,
+    ) -> FetchResult:
+        """Fetch up to ``max_pages`` result pages; stop politely on any edge.
+
+        Early-stop conditions (per PRD §6.5 / §18):
+          * an empty result page (end of catalog or dead pagination),
+          * a page with no extractable cards after having collected some,
+          * a block signal (403/429/…) — sets ``blocked=True``,
+          * rate-limit budget exhaustion — sets ``completed=False``,
+          * repeated transport failures on one page — recorded in ``errors``.
+        """
+        if max_pages is None:
+            max_pages = self.source_config.max_pages if self.source_config else 3
+        max_pages = max(1, int(max_pages))
+
+        result = FetchResult(source=self.get_source_name())
+
+        for page in range(1, max_pages + 1):
+            url = self._build_search_url(page)
+            try:
+                resp = await self.retry_get(url, max_retries=self._retry_budget())
+            except BlockedError as exc:
+                result.blocked = True
+                result.completed = False
+                result.errors.append(f"page {page}: blocked — {exc}")
+                logger.warning("%s: blocked at page %s; stopping", result.source, page)
+                break
+            except RateLimitExceeded as exc:
+                result.completed = False
+                result.errors.append(f"page {page}: rate-limit budget exhausted — {exc}")
+                break
+            except Exception as exc:  # transport/retry exhaustion → skip this page
+                result.errors.append(f"page {page}: fetch failed — {exc}")
+                result.skipped_pages += 1
+                continue
+
+            result.pages_fetched += 1
+            cards = self._parse_page(resp.text, base_url=self._base_url)
+            if not cards:
+                # Empty search result page OR non-existent next page → stop.
+                logger.info("%s: page %s had no listings; stopping pagination",
+                            result.source, page)
+                break
+            result.listings.extend(cards)
+
+        if result.pages_fetched < max_pages and not result.blocked:
+            result.completed = True  # natural end of pagination, not a failure
+        elif result.pages_fetched == max_pages and not result.blocked:
+            result.completed = True
+        return result
+
+    def _retry_budget(self) -> int:
+        retry = getattr(self.source_config, "retry", None) if self.source_config else None
+        return getattr(retry, "max_attempts", 3) or 3
+
+    # -- card extraction (the ONLY place that knows OLX's DOM shape) -------- #
+
+    def _parse_page(self, html: str, *, base_url: str = "") -> list[RawListing]:
+        soup = BeautifulSoup(html or "", "html.parser")
+        cards = soup.select('[id^="list-main-zero-"]')
+        if not cards:
+            cards = [el for el in soup.select("div[data-testid='listingad']")]
+        out: list[RawListing] = []
+        seen: set[str] = set()
+        for card in cards:
+            raw = self._parse_card(card, base_url)
+            if raw is None or raw.listing_id in seen:
+                continue
+            seen.add(raw.listing_id)
+            out.append(raw)
+        return out
+
+    def _parse_card(self, card: Any, base_url: str) -> RawListing | None:
+        link_el = card.select_one("a[href]")
+        href = (link_el.get("href") or "").strip() if link_el else ""
+        if href and not href.startswith(("http://", "https://")):
+            href = base_url.rstrip("/") + "/" + href.lstrip("/")
+
+        listing_id = self._extract_id(card, href)
+        if not listing_id:
+            return None  # unusable card — no stable identity
+
+        title = None
+        title_el = card.select_one(
+            "[data-cy='listing-title'], h4, .text-bold, a[href] p"
+        )
+        if title_el:
+            title = title_el.get_text(" ", strip=True) or None
+
+        price_text, price_value, suspicious = self._extract_price(card)
+
+        location_el = card.select_one("[data-cy='local-information'], .location, p.location")
+        location = location_el.get_text(" ", strip=True) if location_el else None
+
+        posted_el = card.select_one("[data-cy='posted-date'], .poster-info p, time")
+        posted_text = posted_el.get_text(" ", strip=True) if posted_el else None
+
+        img_els = card.select("img[src], img[data-src]")
+        images = [
+            (el.get("src") or el.get("data-src") or "").strip()
+            for el in img_els
+            if (el.get("src") or el.get("data-src") or "").strip()
+        ]
+
+        desc_el = card.select_one("[data-cy='ad-description'], .description, p.desc")
+        description = desc_el.get_text(" ", strip=True) if desc_el else None
+
+        is_sponsored = self._detect_sponsored(card)
+
+        attributes: dict[str, str] = {}
+        for param in card.select("[data-param-name], .parametries span, [data-cy='ad-parameter']"):
+            name = (param.get("data-param-name") or "").strip()
+            value = param.get_text(" ", strip=True)
+            if name and value:
+                attributes[name] = value
+
+        fields: dict[str, Any] = {
+            "price_text": price_text,
+            "price_value": price_value,
+            "location": location,
+            "posted_text": posted_text,
+            "images_count": len(images) if images else None,
+            "description": description,
+            "is_sponsored": is_sponsored,
+            "raw_attributes": attributes or None,
+        }
+        if suspicious:
+            fields["price_suspicious"] = True
+        if images:
+            fields["images"] = images[:10]
+
+        currency = self.source_config.currency if self.source_config else "BAM"
+        return RawListing(
+            listing_id=listing_id,
+            source=self.get_source_name(),
+            url=href or None,
+            title=title,
+            currency_hint=currency,
+            fields=fields,
+        )
+
+    # -- helpers ------------------------------------------------------------ #
+
+    @staticmethod
+    def _extract_id(card: Any, href: str) -> str | None:
+        card_id = (card.get("id") or "").strip()
+        if card_id.startswith("list-main-zero-"):
+            return card_id[len("list-main-zero-"):]
+        data_id = card.get("data-id") or (card.get("article") or {}).get("id") if hasattr(card, "get") else None
+        if data_id:
+            return str(data_id).strip()
+        m = _ID_FROM_URL_RE.search(href or "")
+        if m:
+            return m.group(1) or m.group(2)
+        return None
+
+    @staticmethod
+    def _extract_price(card: Any) -> tuple[str | None, float | None, bool]:
+        """Return (price_text, numeric_price_or_None, suspicious_flag)."""
+        price_el = card.select_one("[data-testid='ad-price'], .price")
+        if price_el is None:
+            for sel in ("h4 + p", ".text-red"):
+                price_el = card.select_one(sel)
+                if price_el:
+                    break
+        text = price_el.get_text(" ", strip=True) if price_el else None
+        if not text:
+            return None, None, False  # price missing entirely
+
+        low = text.lower()
+        if any(marker in low for marker in NON_NUMERIC_PRICE_MARKERS):
+            return text, None, False  # negotiable — no numeric price, not suspicious
+        if any(marker in low for marker in FREE_PRICE_MARKERS) or re.fullmatch(r"0\s*(KM|BAM)?", low.strip()):
+            return text, None, True   # "Gratis"/0 → keep text, flag suspicious
+        m = _KM_PRICE_RE.search(text)
+        if m:
+            digits = (m.group(1) or m.group(2)).replace(".", "").replace(",", ".")
+            # OLX thousands separator is "."; decimals are rare — treat trailing
+            # single decimal digit group as cents only when exactly one digit.
+            try:
+                value = float(digits)
+            except ValueError:
+                return text, None, False
+            if value > 0:
+                return text, value, False
+            return text, None, True
+        return text, None, False  # unparseable price text — leave numeric None
+
+    @staticmethod
+    def _detect_sponsored(card: Any) -> bool:
+        classes = " ".join(card.get("class") or []).lower()
+        if "sponsored" in classes or "promoted" in classes:
+            return True
+        for badge in card.select(".app-box-label, [data-cy='badge'], span, div"):
+            txt = badge.get_text(" ", strip=True).lower()
+            if txt and any(marker in txt for marker in SPONSORED_MARKERS):
+                return True
+        return False

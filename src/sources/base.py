@@ -318,6 +318,21 @@ class BaseSourceAdapter(ABC):
         """
         ok = set(acceptable_status)
 
+        async def _no_sleep(seconds: float) -> None:
+            # Backoff is exercised via the injected sleeper in tests; real
+            # runs use asyncio.sleep. RateLimiter already paces requests, so
+            # we forward to the limiter's own sleeper when one was injected.
+            if self.rate_limiter._sleeper is not None:  # noqa: SLF001 - shared cfg
+                result = self.rate_limiter._sleeper(seconds)  # type: ignore[func-returns-value]
+                import asyncio as _a
+
+                if _a.iscoroutine(result):
+                    await result  # type: ignore[misc]
+            else:
+                import asyncio as _a
+
+                await _a.sleep(seconds)
+
         async def _attempt() -> httpx.Response:
             if self.block_detector.blocked:
                 raise BlockedError(
@@ -340,12 +355,15 @@ class BaseSourceAdapter(ABC):
             return resp
 
         try:
+            # NOTE: retry_async forwards **kwargs to fn, so it must not be
+            # passed here; reraise_last behaviour is already its semantics —
+            # exhaustion raises RetryExhaustedError carrying the last failure.
             return await retry_async(
                 _attempt,
                 max_retries=max_retries,
                 delays=self.backoff_delays,
-                retry_on=(httpx.TransportError, httpx.HTTPStatusError, RetryExhaustedError),
-                reraise_last=True,
+                retry_on=(httpx.TransportError, httpx.HTTPStatusError),
+                sleep=_no_sleep,
             )
         except BlockedError:
             raise
