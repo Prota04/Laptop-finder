@@ -531,13 +531,13 @@ _STORAGE_CAPACITY_RE = re.compile(
     # NOTE: the capacity group requires a word boundary *after* the digits —
     # without it "512SSD" matches as num='5' and dies in the range check.
     # The unit is captured through an optional single-space/separator
-    # ("256 GB", "256GB", "512-GB") but never across multiple spaces
-    # ("16 GB RAM" must stay out); the lookahead rejects RAM jargon.
-    # The unit may glue straight onto the digits ("512GBSSD") or sit behind
-    # one space/hyphen ("256 GB"); TB is listed first so "1TBHDD" captures
-    # the unit instead of leaving a dangling "HDD".
-    r"\b(\d{2,4})\b(?:([ \t-]?)(?:tb|terabajta?|gb|gigabajta?))?"
-    r"(?!\s*(?:ram|ddr))",
+    # ("256 GB", "256GB", "512-GB") but never across multiple spaces; the
+    # lookahead rejects RAM jargon ("16 GB RAM 512"). A "<N>GB" mention is
+    # still seen here so the caller's attach rule can decide whether it is
+    # memory or capacity. TB is listed first so "1TBHDD" captures the unit
+    # instead of leaving a dangling "HDD".
+    r"\b(\d{2,4})\b(?:([ \t-]?)((?:tb|terabajta?|gb|gigabajta?)))?"
+    r"(?!\s*(?:ram(?!\s*\d)|ddr))",
     re.IGNORECASE,
 )
 _SSD_RE = re.compile(r"\b(ssd|nvme|m[.\-]?2|sata\s*ssd|pcie)\b", re.IGNORECASE)
@@ -623,41 +623,18 @@ def normalize_ram(text: str | None) -> int | None:
         val = int(m.group(1))
         if 1 <= val <= 192:
             return val
-    # Skip a "<N>GB" mention only when the *drive word attaches directly to
-    # this very number*: glued with no separator ("512GBSSD"), one space
-    # before a bare capacity ("512GB SSD"), or one space before a capacity +
-    # type ("512GB 2.5 HDD"). The old heuristic scanned a fixed 12-char tail
-    # window for any drive word, which silently discarded valid RAM values in
-    # titles like "i5 8250U 8GB 256 SSD" where "SSD" merely happens to appear
-    # near "8GB" but belongs to the separate "256" storage token.
-    _GLUED_DRIVE_TAIL_RE = re.compile(
-        r"(?:\s|-)?(?:tb|gb|terabajta?|gigabajta?)?\s*(?:ssd|hdd|nvme|m[.\-]?2|pcie)\b",
-        re.IGNORECASE,
-    )
-
-    def _tail_is_drive_capacity(tail: str) -> bool:
-        """True iff a drive word attaches *directly* to this number's tail.
-
-        Accepts "", "SSD", " SSD", " GB SSD", "-SSD", " 2.5 HDD", " 1TB"
-        (the drive word attaches directly to this number, or a TB unit
-        follows it). Rejects " 256 SSD" — there the drive word belongs to
-        the separate "256" token, so "<N>GB" remains valid RAM.
-        """
-        return bool(re.match(
-            r"(?:[ \t\u00a0-]?)(?:ssd|hdd|nvme|m[.\-]?2|pcie)\b"          # " SSD"/"SSD"
-            r"|(?:[ \t\u00a0-]?)(?:tb|terabajta?)\s*(?:h[dk]d)?(?:\b|$)"  # " 1TB"
-            r"|\s*(?:tb|terabajta?|gb|gigabajta?)?\s*"                     # " GB SSD"
-            r"(?:ssd|hdd|nvme|m[.\-]?2|pcie)\b"
-            r"|\s*[\d.,]+\s*(?:\"|''|in\b|[\"”])",                        # " 2.5\" screen
-            tail,
-            re.IGNORECASE,
-        ))
-
     best: int | None = None
     for m in _RAM_RE.finditer(t):
         val = int(m.group(1))
         tail = t[m.end():]
-        if _GLUED_DRIVE_TAIL_RE.match(tail):
+        # Skip a "<N>GB" mention only when a drive word attaches DIRECTLY to
+        # this very number — glued with no separator ("512GBSSD") or one
+        # space/hyphen away ("512GB SSD"). The old heuristic scanned a fixed
+        # 12-char tail window for any drive word, which silently discarded
+        # valid RAM values in titles like "i5 8250U 8GB 256 SSD" where "SSD"
+        # merely happens to appear near "8GB" but belongs to the separate
+        # "256" storage token.
+        if re.match(r"(?:[ \t\u00a0-]?)(?:ssd|hdd|nvme|m[.\-]?2|pcie)\b", tail, re.IGNORECASE):
             continue
         # Glued digit form of a storage token ("8GB256 SSD": the "256" run is
         # what actually carries the drive word… unless a unit follows it, as
@@ -715,28 +692,11 @@ def normalize_storage(text: str | None) -> StorageNorm:
             # A "<N>GB" run with no drive word attached directly to *it* is a
             # memory mention, not capacity ("8GB 256 SSD": the SSD belongs to
             # the separate 256 token). Same attach rule as normalize_ram:
-            # glued ("512GBSSD"), adjacent ("512GB SSD") or qualifying the
-            # immediately-following capacity ("512GB 2.5 HDD") stay valid.
-            gm = re.match(
-                r"\d{1,4}((?:[ \t\u00a0-])?(?:tb|terabajta?|gb|gigabajta?))?"
+            # glued ("512GBSSD") or one space/hyphen away ("512GB SSD").
+            if not re.match(
                 r"(?:[ \t\u00a0-]?)(?:ssd|hdd|nvme|m[.\-]?2|pcie)\b",
-                tail, re.IGNORECASE)
-            if gm:
-                # Glued run WITH its own unit ("8GB256GB SSD") is separate
-                # storage → keep this "<N>GB" candidate; without a unit
-                # ("8GB256 SSD") it *is* this number's drive → skip.
-                if not gm.group(1):
-                    continue
-            elif not (
-                # drive word attaches directly ("512GB SSD", "512GBSSD")
-                re.match(r"(?:[ \t\u00a0-]?)(?:ssd|hdd|nvme|m[.\-]?2|pcie)\b",
-                         tail, re.IGNORECASE)
-                # TB form follows ("3TB HDD", "1TB", "2 terabajta hdd")
-                or re.match(r"(?:[ \t\u00a0-]?)(?:tb|terabajta?)\s*(?:h[dk]d)?(?:\b|$)",
-                            tail, re.IGNORECASE)
-                # disk geometry right after the unit ("512 GB 2.5 HDD")
-                or re.match(r"\s*[\d.,]+\s*(?:\"|''|in\b|[\"”])",
-                            tail, re.IGNORECASE)
+                tail,
+                re.IGNORECASE,
             ):
                 continue
         surrounding = t[m.start(): m.end() + 14].lower()
