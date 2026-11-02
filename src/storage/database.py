@@ -127,7 +127,8 @@ CREATE TABLE IF NOT EXISTS scores (
     hardware_data_source TEXT,
     explanation         TEXT NOT NULL DEFAULT '',
     components_json     TEXT NOT NULL DEFAULT '[]',
-    scored_at           TEXT NOT NULL
+    scored_at           TEXT NOT NULL,
+    FOREIGN KEY(source, listing_id) REFERENCES listings(source, listing_id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_scores_listing ON scores(source, listing_id);
 CREATE INDEX IF NOT EXISTS idx_scores_profile_score ON scores(profile_name, final_score DESC);
@@ -319,7 +320,7 @@ class Storage:
                     total_price_normalized      REAL,
                     ships_to_target_country     INTEGER,
                     price_is_negotiable INTEGER NOT NULL DEFAULT 0,
-                    parsed_specs_json   TEXT NOT NULL DEFAULT '{}',
+                    parsed_specs_json   TEXT NOT NULL DEFAULT '{{}}',
                     condition       TEXT NOT NULL DEFAULT 'unknown',
                     images_count    INTEGER,
                     seller_rating   REAL,
@@ -327,7 +328,7 @@ class Storage:
                     is_sponsored    INTEGER NOT NULL DEFAULT 0,
                     is_active       INTEGER NOT NULL DEFAULT 1,
                     confidence      REAL NOT NULL DEFAULT 1.0,
-                    raw_json        TEXT NOT NULL DEFAULT '{}',
+                    raw_json        TEXT NOT NULL DEFAULT '{{}}',
                     UNIQUE(source, listing_id)
                 )"""
         )
