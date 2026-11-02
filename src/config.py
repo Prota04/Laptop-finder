@@ -1,8 +1,496 @@
-"""Configuration loading for config.json (PRD §23).
+"""Configuration loader and schema (PRD §5, §16, §23).
 
-Scaffold only: declares where the schema lives. No validation logic yet.
-TODO(milestone 1): Pydantic models mirroring config.json sections
-(source, nanoreview, notification, scoring, profiles[], database, logging).
+Module 1 of the implementation order. Validates ``config.json`` with Pydantic
+models, enforces PRD invariants (e.g. profile weights sum to ~100%), supports
+an optional local override file (``config.local.json``, gitignored), and never
+crashes on bad config — it raises a single aggregate :class:`ConfigError`
+listing every problem found (PRD §18: "invalid config file → clear error").
+
+No business logic for later modules lives here; downstream modules receive a
+typed :class:`AppConfig`.
 """
 
-CONFIG_PATH = "config.json"
+from __future__ import annotations
+
+import json
+import logging
+import os
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_CONFIG_PATH = Path("config.json")
+LOCAL_OVERRIDE_FILENAME = "config.local.json"
+
+#: Condition vocabulary used across config and the future parser (PRD §7).
+Condition = Literal["new", "used", "refurbished", "damaged", "unknown"]
+
+#: Valid weight component keys (PRD §11 scoring components).
+WEIGHT_COMPONENTS = frozenset(
+    {
+        "price_value",
+        "nanoreview_cpu_score",
+        "nanoreview_gpu_score",
+        "ram",
+        "storage",
+        "condition",
+        "freshness",
+    }
+)
+
+
+class ConfigError(Exception):
+    """Raised when configuration is missing, unreadable, or invalid."""
+
+
+# --------------------------------------------------------------------------- #
+# Section models (mirror config.json schema, PRD §23)
+# --------------------------------------------------------------------------- #
+
+
+class DatabaseConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    path: str = "data/deals.db"
+
+
+class LoggingConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+    directory: str = "logs"
+    console_output: bool = True
+    max_recent_runs: int = Field(default=50, ge=1, le=1000)
+
+
+class RetryConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    max_retries: int = Field(default=3, ge=0, le=10)
+    #: Backoff schedule in seconds; PRD §18 default: 10s, 30s, 60s.
+    backoff_seconds: list[float] = Field(default_factory=lambda: [10.0, 30.0, 60.0])
+
+    @field_validator("backoff_seconds")
+    @classmethod
+    def _check_backoff(cls, v: list[float]) -> list[float]:
+        if not v:
+            raise ValueError("retry.backoff_seconds must contain at least one value")
+        if any(x < 0 for x in v):
+            raise ValueError("retry.backoff_seconds values must be >= 0")
+        return v
+
+
+class SourceConfig(BaseModel):
+    """OLX source settings (PRD §6, §23 "source")."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    base_url: str = "https://www.olx.ba"
+    category: str = "laptops"
+    region: str = "BiH"
+    max_pages: int = Field(default=3, ge=1, le=20)
+    request_timeout_seconds: float = Field(default=20.0, gt=0, le=120)
+    delay_between_requests_seconds: float = Field(default=5.0, ge=0)
+    respect_rate_limits: bool = True
+    user_agent: str = "OLX-Laptop-Deal-Tracker/0.1 (personal use; low frequency)"
+    retry: RetryConfig = Field(default_factory=RetryConfig)
+
+    @field_validator("base_url")
+    @classmethod
+    def _check_base_url(cls, v: str) -> str:
+        v = v.rstrip("/")
+        if not v.startswith(("http://", "https://")):
+            raise ValueError("source.base_url must start with http:// or https://")
+        return v
+
+    @field_validator("delay_between_requests_seconds")
+    @classmethod
+    def _warn_low_delay(cls, v: float) -> float:
+        if v < 3.0:
+            logger.warning(
+                "source.delay_between_requests_seconds=%s is below the PRD-recommended "
+                "minimum of 3s; increase it to stay polite (PRD §3.1/§6.5).",
+                v,
+            )
+        return v
+
+
+class ScoreNormalizationConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    scale_min: float = 0.0
+    scale_max: float = 100.0
+
+    @model_validator(mode="after")
+    def _check_range(self) -> "ScoreNormalizationConfig":
+        if self.scale_max <= self.scale_min:
+            raise ValueError("nanoreview.score_normalization.scale_max must exceed scale_min")
+        return self
+
+
+class NanoReviewConfig(BaseModel):
+    """NanoReview benchmark service settings (PRD §9, §23 "nanoreview")."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    enabled: bool = True
+    base_url: str = "https://nanoreview.net"
+    use_cache: bool = True
+    cache_directory: str = "cache/nanoreview"
+    cpu_cache_ttl_days: int = Field(default=365, ge=1)
+    gpu_cache_ttl_days: int = Field(default=365, ge=1)
+    laptop_cache_ttl_days: int = Field(default=30, ge=1)
+    request_delay_seconds: float = Field(default=3.0, ge=0)
+    timeout_seconds: float = Field(default=20.0, gt=0, le=120)
+    max_new_lookups_per_run: int = Field(default=20, ge=0, le=200)
+    stop_on_block: bool = True
+    fallback_to_internal_benchmarks: bool = True
+    score_normalization: ScoreNormalizationConfig = Field(default_factory=ScoreNormalizationConfig)
+
+    @field_validator("base_url")
+    @classmethod
+    def _check_base_url(cls, v: str) -> str:
+        v = v.rstrip("/")
+        if not v.startswith(("http://", "https://")):
+            raise ValueError("nanoreview.base_url must start with http:// or https://")
+        return v
+
+
+class ProfileFilters(BaseModel):
+    """Mandatory hard filters (PRD §5.1, §11.1). All optional; absent = pass-all."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    price_min: float | None = Field(default=None, ge=0)
+    price_max: float | None = Field(default=None, ge=0)
+    ram_min_gb: int | None = Field(default=None, ge=1)
+    storage_min_gb: int | None = Field(default=None, ge=1)
+    storage_type_required: Literal["SSD", "HDD", "any"] | None = None
+    dedicated_gpu_required: bool | None = None
+    condition_allowed: list[Condition] | None = None
+    exclude_damaged: bool | None = None
+    max_listing_age_hours: int | None = Field(default=None, ge=1)
+    required_os: list[str] | None = None
+    excluded_keywords: list[str] | None = None
+    seller_type_allowed: list[Literal["private", "business"]] | None = None
+
+    @model_validator(mode="after")
+    def _check_price_range(self) -> "ProfileFilters":
+        if (
+            self.price_min is not None
+            and self.price_max is not None
+            and self.price_min > self.price_max
+        ):
+            raise ValueError("filters.price_min must be <= filters.price_max")
+        return self
+
+    @field_validator("condition_allowed")
+    @classmethod
+    def _check_conditions(cls, v: list[str] | None) -> list[str] | None:
+        if v is not None and len(v) == 0:
+            raise ValueError("filters.condition_allowed must not be an empty list")
+        return v
+
+
+class SearchProfile(BaseModel):
+    """A saved search profile: name + mandatory filters + weighted preferences
+    (PRD §5, §11). Weights are normalized to 100% by the loader."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str = Field(min_length=1)
+    active: bool = False
+    description: str | None = None
+    filters: ProfileFilters = Field(default_factory=ProfileFilters)
+    weights: dict[str, float] = Field(default_factory=dict)
+
+    @field_validator("weights")
+    @classmethod
+    def _check_weights(cls, v: dict[str, float]) -> dict[str, float]:
+        unknown = set(v) - WEIGHT_COMPONENTS
+        if unknown:
+            raise ValueError(
+                f"unknown weight component(s) {sorted(unknown)}; "
+                f"allowed: {sorted(WEIGHT_COMPONENTS)}"
+            )
+        negative = {k: x for k, x in v.items() if x < 0}
+        if negative:
+            raise ValueError(f"weight values must be >= 0, found {negative}")
+        return v
+
+    @model_validator(mode="after")
+    def _normalize_weights(self) -> "SearchProfile":
+        total = sum(self.weights.values())
+        if total <= 0:
+            raise ValueError(
+                f"profile '{self.name}': weights must sum to a positive value "
+                "(PRD §5.2 weighted preferences)"
+            )
+        if abs(total - 100.0) > 1.0:
+            logger.warning(
+                "profile '%s': weights sum to %.2f, not 100 — normalizing automatically (PRD §5).",
+                self.name,
+                total,
+            )
+        # Store normalized-to-100 weights so the scoring engine can rely on them.
+        object.__setattr__(
+            self, "weights", {k: (v / total) * 100.0 for k, v in self.weights.items()}
+        )
+        return self
+
+
+class TelegramChannelConfig(BaseModel):
+    """Telegram credentials are referenced by env-var *name*, never stored in
+    config.json (PRD §20 privacy/security)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    bot_token_env: str = "TELEGRAM_BOT_TOKEN"
+    chat_id_env: str = "TELEGRAM_CHAT_ID"
+
+    def resolve_credentials(self) -> tuple[str, str] | None:
+        """Return (bot_token, chat_id) from the environment, or None if unset.
+
+        This is credential plumbing, not notification logic — the Notifier
+        module decides what to send.
+        """
+        token = os.environ.get(self.bot_token_env, "").strip()
+        chat_id = os.environ.get(self.chat_id_env, "").strip()
+        if token and chat_id:
+            return token, chat_id
+        return None
+
+
+NotificationChannel = Literal["console", "telegram", "desktop", "email", "webhook"]
+
+
+class NotificationConfig(BaseModel):
+    """Notification decision thresholds (PRD §14, §23 "notification")."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    enabled: bool = True
+    minimum_score: float = Field(default=75.0, ge=0, le=100)
+    minimum_nanoreview_cpu_score: float | None = Field(default=None, ge=0)
+    minimum_nanoreview_gpu_score: float | None = Field(default=None, ge=0)
+    notify_only_new_listings: bool = True
+    notify_price_drops: bool = True
+    min_price_drop_percent: float = Field(default=5.0, ge=0, le=100)
+    max_notifications_per_run: int = Field(default=5, ge=1, le=100)
+    batch_notifications: bool = False
+    cooldown_hours: float = Field(default=24.0, ge=0)
+    channels: list[NotificationChannel] = Field(default_factory=lambda: ["console"])
+    telegram: TelegramChannelConfig = Field(default_factory=TelegramChannelConfig)
+
+    @field_validator("channels")
+    @classmethod
+    def _check_channels(cls, v: list[str]) -> list[str]:
+        if not v:
+            raise ValueError("notification.channels must contain at least one channel")
+        dupes = {c for c in v if v.count(c) > 1}
+        if dupes:
+            raise ValueError(f"duplicate notification channels: {sorted(dupes)}")
+        return v
+
+
+class ScoringConfig(BaseModel):
+    """Scoring-engine tuning defaults (PRD §11, §12.2 confidence)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    default_profile: str = Field(min_length=1)
+    missing_spec_confidence_penalty: float = Field(default=0.15, ge=0, le=1)
+    unknown_hardware_confidence_penalty: float = Field(default=0.30, ge=0, le=1)
+    explanation_language: Literal["en", "bs"] = "en"
+
+
+# --------------------------------------------------------------------------- #
+# Root config
+# --------------------------------------------------------------------------- #
+
+
+class AppConfig(BaseModel):
+    """Fully validated application configuration (root of config.json)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    app_name: str = "OLX Laptop Deal Tracker"
+    version: str = "0.1.0"
+    check_interval_minutes: int = Field(default=10, ge=1, le=1440)
+    currency: str = "BAM"
+    timezone: str = "Europe/Sarajevo"
+    database: DatabaseConfig = Field(default_factory=DatabaseConfig)
+    logging: LoggingConfig = Field(default_factory=LoggingConfig)
+    source: SourceConfig = Field(default_factory=SourceConfig)
+    nanoreview: NanoReviewConfig = Field(default_factory=NanoReviewConfig)
+    scoring: ScoringConfig = Field(
+        default_factory=lambda: ScoringConfig(default_profile="Best Value Laptop")
+    )
+    notification: NotificationConfig = Field(default_factory=NotificationConfig)
+    profiles: list[SearchProfile] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _cross_section_checks(self) -> "AppConfig":
+        errors: list[str] = []
+
+        # A default profile that doesn't exist is a config *mistake*; an empty
+        # profile list may simply mean "nothing configured yet" (fresh install,
+        # allow_defaults=True), so we only cross-check when profiles exist.
+        if self.profiles and self.scoring.default_profile not in {p.name for p in self.profiles}:
+            errors.append(
+                f"scoring.default_profile '{self.scoring.default_profile}' does not match "
+                f"any profile name {[p.name for p in self.profiles]}"
+            )
+
+        names = [p.name for p in self.profiles]
+        dupes = sorted({n for n in names if names.count(n) > 1})
+        if dupes:
+            errors.append(f"duplicate profile names: {dupes}")
+
+        if "telegram" in self.notification.channels:
+            if self.notification.telegram.resolve_credentials() is None:
+                logger.warning(
+                    "notification channel 'telegram' enabled but %s/%s are not set in the "
+                    "environment; the Notifier module should skip or degrade this channel.",
+                    self.notification.telegram.bot_token_env,
+                    self.notification.telegram.chat_id_env,
+                )
+
+        if errors:
+            raise ValueError("; ".join(errors))
+        return self
+
+    # -- convenience accessors (pure lookups, no business logic) ------------
+
+    def get_profile(self, name: str) -> SearchProfile | None:
+        return next((p for p in self.profiles if p.name == name), None)
+
+    @property
+    def default_search_profile(self) -> SearchProfile:
+        profile = self.get_profile(self.scoring.default_profile)
+        assert profile is not None  # guaranteed by validator
+        return profile
+
+    @property
+    def active_profiles(self) -> list[SearchProfile]:
+        return [p for p in self.profiles if p.active]
+
+
+# --------------------------------------------------------------------------- #
+# Loading helpers
+# --------------------------------------------------------------------------- #
+
+
+def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    """Recursively merge ``override`` onto ``base`` (override wins).
+
+    Dicts merge key-by-key; all other values (including lists) replace wholesale.
+    """
+    merged = dict(base)
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _deep_merge(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
+
+
+def _read_json(path: Path) -> dict[str, Any]:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError as exc:
+        raise ConfigError(f"config file not found: {path}") from exc
+    except OSError as exc:
+        raise ConfigError(f"could not read config file {path}: {exc}") from exc
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ConfigError(
+            f"invalid JSON in {path} (line {exc.lineno}, col {exc.colno}): {exc.msg}"
+        ) from exc
+    if not isinstance(data, dict):
+        raise ConfigError(f"{path} must contain a JSON object at the top level")
+    return data
+
+
+def load_config(
+    path: str | os.PathLike[str] = DEFAULT_CONFIG_PATH,
+    *,
+    allow_defaults: bool = False,
+) -> AppConfig:
+    """Load, validate, and return :class:`AppConfig`.
+
+    Behaviour:
+      * Reads ``path`` (default ``config.json``).
+      * If ``config.local.json`` sits next to it, deep-merges it on top
+        (gitignored personal overrides such as notification thresholds).
+      * Aggregates *all* validation problems into one :class:`ConfigError`
+        with human-readable messages (PRD §16/§18).
+      * ``allow_defaults=True`` builds a config from schema defaults when the
+        file is missing (useful for tests); otherwise a missing file is an error.
+
+    Raises:
+        ConfigError: missing/unreadable file (unless ``allow_defaults``), or
+            any schema/semantic violation.
+    """
+    path = Path(path)
+
+    try:
+        raw = _read_json(path)
+    except ConfigError:
+        if not allow_defaults:
+            raise
+        logger.warning("config file %s missing — falling back to schema defaults.", path)
+        raw = {}
+
+    local_path = path.parent / LOCAL_OVERRIDE_FILENAME
+    if local_path.is_file():
+        logger.info("applying local config override: %s", local_path)
+        raw = _deep_merge(raw, _read_json(local_path))
+
+    try:
+        cfg = AppConfig.model_validate(raw)
+    except ValidationError as exc:
+        lines = [f"Invalid configuration in {path}:"]
+        for err in exc.errors(include_url=False):
+            loc = ".".join(str(part) for part in err["loc"]) or "<root>"
+            lines.append(f"  - {loc}: {err['msg']}")
+        raise ConfigError("\n".join(lines)) from exc
+
+    if not cfg.profiles:
+        logger.warning(
+            "Config defines no search profiles — the pipeline will score nothing "
+            "until at least one profile is added (PRD §5)."
+        )
+
+    logger.info(
+        "Loaded config: %d profile(s), active=%s, interval=%d min, db=%s",
+        len(cfg.profiles),
+        [p.name for p in cfg.active_profiles] or cfg.scoring.default_profile,
+        cfg.check_interval_minutes,
+        cfg.database.path,
+    )
+    return cfg
+
+
+__all__ = [
+    "AppConfig",
+    "ConfigError",
+    "DatabaseConfig",
+    "LoggingConfig",
+    "NanoReviewConfig",
+    "NotificationChannel",
+    "NotificationConfig",
+    "ProfileFilters",
+    "RetryConfig",
+    "ScoreNormalizationConfig",
+    "ScoringConfig",
+    "SearchProfile",
+    "SourceConfig",
+    "TelegramChannelConfig",
+    "WEIGHT_COMPONENTS",
+    "load_config",
+]
