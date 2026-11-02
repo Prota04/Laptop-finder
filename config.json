@@ -13,19 +13,47 @@
     "console_output": true,
     "max_recent_runs": 50
   },
-  "source": {
-    "base_url": "https://www.olx.ba",
-    "category": "laptops",
-    "region": "BiH",
-    "max_pages": 3,
-    "request_timeout_seconds": 20,
-    "delay_between_requests_seconds": 5,
-    "respect_rate_limits": true,
-    "user_agent": "OLX-Laptop-Deal-Tracker/0.1 (personal use; low frequency)",
-    "retry": {
-      "max_retries": 3,
-      "backoff_seconds": [10, 30, 60]
+  "sources": [
+    {
+      "name": "olx_ba",
+      "adapter_type": "olx",
+      "enabled": true,
+      "base_url": "https://www.olx.ba",
+      "category": "laptops",
+      "region": "BiH",
+      "currency": "BAM",
+      "target_shipping_country": "BA",
+      "international": false,
+      "max_pages": 3,
+      "request_timeout_seconds": 20,
+      "delay_between_requests_seconds": 5,
+      "respect_rate_limits": true,
+      "user_agent": "OLX-Laptop-Deal-Tracker/0.1 (personal use; low frequency)",
+      "retry": {
+        "max_retries": 3,
+        "backoff_seconds": [10, 30, 60]
+      }
     }
+  ],
+  "exchange_rates": {
+    "base_currency": "EUR",
+    "rates": {
+      "EUR": 1.0,
+      "BAM": 0.51129,
+      "USD": 0.92,
+      "GBP": 1.15
+    }
+  },
+  "customs": {
+    "enabled": true,
+    "destination_country": "BA",
+    "rates": {
+      "US": 0.10,
+      "UK": 0.10,
+      "CN": 0.15
+    },
+    "default_rate": 0.10,
+    "exempt_countries": ["BA"]
   },
   "nanoreview": {
     "enabled": true,
