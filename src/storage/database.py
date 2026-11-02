@@ -36,7 +36,22 @@ from src.models.domain import Listing, PricePoint, RunLogEntry, ScoreResult
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2  # v2: listings table realigned to PRD §8 (nested parsed_specs)
+
+# Columns added in schema v2 for the ``listings`` table. Applied idempotently
+# by ``_migrate_v1_to_v2`` so pre-existing databases upgrade in place instead
+# of being dropped (PRD §13 "maintain history"). The old flat spec columns
+# (cpu_model/gpu_model/ram_gb/storage_gb/storage_type/os) are superseded by
+# ``parsed_specs_json`` but left untouched on legacy rows for safety.
+_V2_LISTING_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("category", "TEXT NOT NULL DEFAULT 'laptops'"),
+    ("status", "TEXT NOT NULL DEFAULT 'active'"),
+    ("currency", "TEXT NOT NULL DEFAULT 'BAM'"),
+    ("parsed_specs_json", "TEXT NOT NULL DEFAULT '{}'"),
+    ("images_count", "INTEGER"),
+    ("seller_rating", "REAL"),
+    ("description", "TEXT"),
+)
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS listings (
@@ -44,19 +59,20 @@ CREATE TABLE IF NOT EXISTS listings (
     fingerprint     TEXT NOT NULL DEFAULT '',
     title           TEXT NOT NULL,
     url             TEXT,
+    category        TEXT NOT NULL DEFAULT 'laptops',
     location        TEXT,
     posted_at       TEXT,
     first_seen_at   TEXT NOT NULL,
     last_seen_at    TEXT NOT NULL,
+    status          TEXT NOT NULL DEFAULT 'active',
     price_bam       REAL,
+    currency        TEXT NOT NULL DEFAULT 'BAM',
     price_is_negotiable INTEGER NOT NULL DEFAULT 0,
-    cpu_model       TEXT,
-    gpu_model       TEXT,
-    ram_gb          INTEGER,
-    storage_gb      INTEGER,
-    storage_type    TEXT,
+    parsed_specs_json   TEXT NOT NULL DEFAULT '{}',
     condition       TEXT NOT NULL DEFAULT 'unknown',
-    os              TEXT,
+    images_count    INTEGER,
+    seller_rating   REAL,
+    description     TEXT,
     is_sponsored    INTEGER NOT NULL DEFAULT 0,
     is_active       INTEGER NOT NULL DEFAULT 1,
     confidence      REAL NOT NULL DEFAULT 1.0,
@@ -203,6 +219,8 @@ class Storage:
                         f"supports ({SCHEMA_VERSION}); refusing to downgrade"
                     )
                 cur.executescript(_SCHEMA_SQL)
+                if version < 2:
+                    self._migrate_v1_to_v2(cur)
                 cur.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
                 cur.execute(
                     "INSERT OR IGNORE INTO meta(key, value) VALUES('created_at', ?)",
@@ -210,6 +228,14 @@ class Storage:
                 )
         except sqlite3.Error as exc:
             raise StorageError(f"schema initialization failed: {exc}") from exc
+
+    def _migrate_v1_to_v2(self, cur: sqlite3.Cursor) -> None:
+        """Add the PRD §8 columns introduced in schema v2 to a pre-existing
+        ``listings`` table. Idempotent: skips columns that already exist."""
+        existing = {r["name"] for r in cur.execute("PRAGMA table_info(listings)")}
+        for name, ddl in _V2_LISTING_COLUMNS:
+            if name not in existing:
+                cur.execute(f"ALTER TABLE listings ADD COLUMN {name} {ddl}")
 
     def close(self) -> None:
         with self._lock:
@@ -255,6 +281,7 @@ class Storage:
             listing.posted_at.isoformat(timespec="seconds") if listing.posted_at else None
         )
         raw_json = json.dumps(listing.raw_payload, ensure_ascii=False, default=str)
+        specs_json = listing.parsed_specs.model_dump_json()
         try:
             with self._lock, conn:
                 existing = conn.execute(
@@ -265,18 +292,22 @@ class Storage:
                 if existing is None:
                     conn.execute(
                         """INSERT INTO listings (
-                            listing_id, fingerprint, title, url, location, posted_at,
-                            first_seen_at, last_seen_at, price_bam, price_is_negotiable,
-                            cpu_model, gpu_model, ram_gb, storage_gb, storage_type,
-                            condition, os, is_sponsored, is_active, confidence, raw_json
-                        ) VALUES (?,?,?,?,?,?,?,? ,?,?,?,?,?,?,?,?,?,?,1,?,?)""",
+                            listing_id, fingerprint, title, url, category, location,
+                            posted_at, first_seen_at, last_seen_at, status, price_bam,
+                            currency, price_is_negotiable, parsed_specs_json, condition,
+                            images_count, seller_rating, description, is_sponsored,
+                            is_active, confidence, raw_json
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                                ?, ?, ?, ?, 1, ?, ?)""",
                         (
                             listing.listing_id, fp, listing.title, listing.url,
-                            listing.location, posted_iso, now_iso, now_iso,
-                            listing.price_bam, 1 if listing.price_is_negotiable else 0,
-                            listing.cpu_model, listing.gpu_model, listing.ram_gb,
-                            listing.storage_gb, listing.storage_type, listing.condition,
-                            listing.os, 1 if listing.is_sponsored else 0,
+                            listing.category, listing.location, posted_iso,
+                            now_iso, now_iso, listing.status,
+                            listing.price_bam, listing.currency,
+                            1 if listing.price_is_negotiable else 0,
+                            specs_json, listing.condition,
+                            listing.images_count, listing.seller_rating,
+                            listing.description, 1 if listing.is_sponsored else 0,
                             listing.confidence, raw_json,
                         ),
                     )
@@ -287,18 +318,20 @@ class Storage:
                 old_price: float | None = existing["price_bam"]
                 conn.execute(
                     """UPDATE listings SET
-                        fingerprint=?, title=?, url=?, location=?, posted_at=?,
-                        last_seen_at=?, price_bam=?, price_is_negotiable=?,
-                        cpu_model=?, gpu_model=?, ram_gb=?, storage_gb=?,
-                        storage_type=?, condition=?, os=?, is_sponsored=?,
+                        fingerprint=?, title=?, url=?, category=?, location=?, posted_at=?,
+                        last_seen_at=?, status=?, price_bam=?, currency=?,
+                        price_is_negotiable=?, parsed_specs_json=?, condition=?,
+                        images_count=?, seller_rating=?, description=?, is_sponsored=?,
                         is_active=1, confidence=?, raw_json=?
                     WHERE listing_id=?""",
                     (
-                        fp, listing.title, listing.url, listing.location, posted_iso,
-                        now_iso, listing.price_bam, 1 if listing.price_is_negotiable else 0,
-                        listing.cpu_model, listing.gpu_model, listing.ram_gb,
-                        listing.storage_gb, listing.storage_type, listing.condition,
-                        listing.os, 1 if listing.is_sponsored else 0,
+                        fp, listing.title, listing.url, listing.category,
+                        listing.location, posted_iso, now_iso, listing.status,
+                        listing.price_bam, listing.currency,
+                        1 if listing.price_is_negotiable else 0,
+                        specs_json, listing.condition,
+                        listing.images_count, listing.seller_rating,
+                        listing.description, 1 if listing.is_sponsored else 0,
                         listing.confidence, raw_json, listing.listing_id,
                     ),
                 )

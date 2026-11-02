@@ -6,7 +6,16 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from src.models.domain import ComponentScore, FilterOutcome, Listing, RunLogEntry, ScoreResult
+from src.models.domain import (
+    ComponentScore,
+    CpuSpecs,
+    FilterOutcome,
+    GpuSpecs,
+    Listing,
+    ParsedSpecs,
+    RunLogEntry,
+    ScoreResult,
+)
 from src.storage.database import Storage, StorageError, normalize_fingerprint
 
 
@@ -16,14 +25,26 @@ def make_listing(
     price: float | None = 750.0,
     **kw,
 ) -> Listing:
-    defaults = dict(
-        listing_id=listing_id,
-        title=title,
-        price_bam=price,
-        cpu_model="Intel Core i5-8350U",
+    """Fixture builder using the PRD §8 nested model (parsed_specs)."""
+    specs = kw.pop("parsed_specs", None) or ParsedSpecs(
+        cpu=CpuSpecs(
+            raw="i5 8th",
+            normalized_name="Intel Core i5-8350U",
+            brand="Intel",
+            family="Core i5",
+            generation=8,
+            model="8350U",
+        ),
+        gpu=GpuSpecs(normalized_name="Intel UHD Graphics 620"),
         ram_gb=16,
         storage_gb=512,
         storage_type="SSD",
+    )
+    defaults = dict(
+        listing_id=listing_id,
+        title=title,
+        price=price,
+        parsed_specs=specs,
         condition="used",
         location="Sarajevo",
         seller_name="Alma",
