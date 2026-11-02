@@ -529,10 +529,78 @@ _STORAGE_CAPACITY_RE = re.compile(
 _SSD_RE = re.compile(r"\b(ssd|nvme|m[.\-]?2|sata\s*ssd|pcie)\b", re.IGNORECASE)
 _HDD_RE = re.compile(r"\b(hdd|seagate|toshiba\s*(?:laptop)?\s*h[dk]?d|hard\s*(?:drive|disk)|mecani[sš]ki)\b", re.IGNORECASE)
 
+# --------------------------------------------------------------------------- #
+# Hardware-token masking (PRD §9 "don't confuse CPU/GPU numbers with RAM or
+# storage"). OLX titles are dense: "i5-8350U 16GB 512SSD" — the model number
+# digits (8350), GPU model digits (2060), and laptop model numbers (T480,
+# Latitude 5520, ProBook 450) all look like plausible capacities to a plain
+# numeric scan. Before RAM/storage extraction we replace every such token
+# with an equal-length block of 'X' characters so regex positions stay stable
+# but no hardware digit can be mistaken for a memory/storage size.
+# --------------------------------------------------------------------------- #
+
+_HARDWARE_TOKEN_RES: tuple[re.Pattern[str], ...] = (
+    # Intel Core i3/i5/i7/i9 + optional suffix ("i5 8250U", "i7-10510u", "i5-1135G7")
+    re.compile(r"\bi[3579][\- ]?\d{3,5}[a-z]{0,3}\b", re.IGNORECASE),
+    # AMD Ryzen / Athlon / FX ("ryzen 5 5500u", "Ryzen R5 3500U", "athlon silver 3050u")
+    re.compile(
+        r"\b(?:amd\s+)?(?:ryzen|r\d|athl?on|fx)[\s\-]*(?:[a-z]+\s+\d{3,4}[a-z]{0,3}|\d{3,4}[a-z]{0,3})?",
+        re.IGNORECASE,
+    ),
+    # Apple silicon ("m1", "M2 Pro", "apple m1")
+    re.compile(r"\b(?:apple\s+)?m\d(?:[\s\-](?:pro|max|ultra))?\b", re.IGNORECASE),
+    # NVIDIA GeForce GTX/RTX/MX/T series ("gtx 1650", "rtx3050ti", "mx350", "t500")
+    re.compile(r"\b(?:nvidia\s+)?(?:geforce\s+)?(?:r|g)?tx\s*[- ]?\d{3,4}(?:ti|super|max|lap[t]?op)?\b", re.IGNORECASE),
+    re.compile(r"\bmx\s*\d{3,4}\b", re.IGNORECASE),
+    # AMD Radeon graphics ("rx 5600m", "radeon rx 6600s")
+    re.compile(r"\b(?:amd\s+)?radeon(?:\s+rx)?\s*\d{3,4}[a-z]{0,2}\b", re.IGNORECASE),
+    # Intel integrated graphics ("uhd 620", "hd graphics 620", "iris xe", "iris plus")
+    re.compile(r"\b(?:intel\s+)?(?:uhd|hd)\s*(?:graphics\s*)?\d{3}\b", re.IGNORECASE),
+    re.compile(r"\b(?:intel\s+)?iris(?:\s+(?:xe|plus))(?:\s*\d+)?\b", re.IGNORECASE),
+    # Laptop/model family tokens ending in a 2–4 digit generation code
+    # ("ThinkPad T480", "Latitude 5520", "EliteBook 840 G5", "ProBook 450 G7",
+    #  "IdeaPad 3", "Aspire 5", "VivoBook 14", "Pavilion 15", "Acer TravelMate P2")
+    re.compile(
+        r"\b(?:thinkpad|latitude|elitebook|probook|vostro|ideapad|aspire|vivobook|"
+        r"pavilion|inspiron|travelmate|chromebook|galaxy book|series|magicbook|"
+        r"matebook|xps|yoga|legion|rog|predator|nitro|oxygen|envy|spectre|fabia)\b"
+        r"[\s\-]*(?:[a-z]\s+)?\d{1,4}[a-z]{0,2}(?:\s*g\d+)?",
+        re.IGNORECASE,
+    ),
+    # Screen sizes ("15.6\"", "14 inch", "13,3") — never a capacity
+    re.compile(r"\b1[0-7][.,]\d\s*(?:inche?s?|\"|''|cm)?\b", re.IGNORECASE),
+    # Battery health percentages ("90%", "bat 85 %")
+    re.compile(r"\b(?:bat(?:tery)?\s*)?\d{1,3}\s*%\b", re.IGNORECASE),
+    # Year mentions ("2019 model", "godina 2021")
+    re.compile(r"\b(?:model\s+)?(19|20)\d{2}\b"),
+)
+
+
+def _strip_hardware_tokens(t: str) -> str:
+    """Mask CPU/GPU/model-number tokens with ``X`` runs of identical length."""
+
+    def _mask(m: re.Match[str]) -> str:
+        return "X" * (m.end() - m.start())
+
+    out = t
+    for rx in _HARDWARE_TOKEN_RES:
+        out = rx.sub(_mask, out)
+    return out
+
+
+#: OLX shorthand for the RAM/storage combo — "16/512" means 16 GB RAM + 512 GB
+#  disk (PRD §9 messy-title handling). Rewritten into explicit-unit form so the
+#  unit-based regexes below see unambiguous values.
+_RAM_STORAGE_PAIR_RE = re.compile(r"(?<![\w/.-])(\d{1,3})\s*/\s*(\d{2,4})(?![\w/-])")
+
+
+def _expand_spec_pairs(t: str) -> str:
+    return _RAM_STORAGE_PAIR_RE.sub(lambda m: f"{m.group(1)}GB RAM {m.group(2)}GB", t)
+
 
 def normalize_ram(text: str | None) -> int | None:
     """Return RAM size in GB, or None. Ignores storage numbers via heuristics."""
-    t = clean_text(text)
+    t = _expand_spec_pairs(_strip_hardware_tokens(clean_text(text)))
     if not t:
         return None
     # Prefer explicit "RAM: 16" / "16GB DDR4" forms.
@@ -561,9 +629,10 @@ def normalize_storage(text: str | None) -> StorageNorm:
     """Extract capacity (GB) + type from messy text.
 
     Handles "512SSD", "1TB NVMe", "256 gb m.2 ssd + 1TB HDD" (hybrid → takes
-    the SSD side for scoring, notes the combo), "1000gigabajta".
+    the SSD side for scoring, notes the combo), "1000gigabajta". CPU/GPU/model
+    tokens are masked first so "i5-8350U … 512SSD" never yields 8350 GB.
     """
-    t = clean_text(text)
+    t = _expand_spec_pairs(_strip_hardware_tokens(clean_text(text)))
     if not t:
         return StorageNorm(None, None)
 
@@ -575,6 +644,13 @@ def normalize_storage(text: str | None) -> StorageNorm:
     for m in _STORAGE_CAPACITY_RE.finditer(t):
         num = int(m.group(1))
         unit = (m.group(2) or "").lower()
+        tail = t[m.end():].lower()
+        if not unit:
+            # Unit-less number: accept it only when a drive-type word sits
+            # immediately after ("512 ssd", "256 nvme m.2") — otherwise the
+            # bare number is RAM ("16GB RAM 512"), a screen size, or noise.
+            if not re.match(r"\s*(ssd|hdd|nvme|m[.\-]?2|pcie)\b", tail):
+                continue
         surrounding = t[m.start(): m.end() + 14].lower()
         is_tb = unit.startswith("tb") or unit.startswith("tera") or num in (1, 2, 4) and not unit and "tb" in surrounding
         gb = num * 1000 if is_tb else num
@@ -586,9 +662,9 @@ def normalize_storage(text: str | None) -> StorageNorm:
         candidates.append((gb, side_ssd if (has_ssd or has_hdd) else False))
 
     if not candidates:
-        # "512SSD" with no space
-        m = re.search(r"\b(\d{2,4})\s*(ssd|hdd|nvme)\b", t, re.IGNORECASE)
-        if m:
+        # Glued forms with no space: "512SSD", "1TBHDD" (\b can't fire between
+        # digit and letter, so match explicitly).
+        for m in re.finditer(r"(?<![\w.])(\d{2,4})\s*(ssd|hdd|nvme)\b", t, re.IGNORECASE):
             candidates.append((int(m.group(1)), m.group(2).lower() != "hdd"))
 
     if not candidates:
