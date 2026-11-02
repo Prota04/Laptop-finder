@@ -36,7 +36,7 @@ from src.models.domain import Listing, PricePoint, RunLogEntry, ScoreResult
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 2  # v2: listings table realigned to PRD §8 (nested parsed_specs)
+SCHEMA_VERSION = 3  # v3: multi-source — composite unique (source, listing_id) + EUR normalization columns
 
 # Columns added in schema v2 for the ``listings`` table. Applied idempotently
 # by ``_migrate_v1_to_v2`` so pre-existing databases upgrade in place instead
@@ -53,9 +53,23 @@ _V2_LISTING_COLUMNS: tuple[tuple[str, str], ...] = (
     ("description", "TEXT"),
 )
 
+# Columns added in schema v3 (multi-source refactor): marketplace id plus the
+# EUR-normalized money fields (price/shipping/customs/total). Idempotent ALTERs
+# via ``_migrate_v2_to_v3``; existing rows keep source='olx_ba'.
+_V3_LISTING_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("source", "TEXT NOT NULL DEFAULT 'olx_ba'"),
+    ("price_normalized", "REAL"),
+    ("shipping_cost", "REAL"),
+    ("shipping_cost_normalized", "REAL"),
+    ("estimated_customs_tax", "REAL"),
+    ("total_price_normalized", "REAL"),
+    ("ships_to_target_country", "INTEGER"),
+)
+
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS listings (
-    listing_id      TEXT PRIMARY KEY,
+    listing_id      TEXT NOT NULL,
+    source          TEXT NOT NULL DEFAULT 'olx_ba',
     fingerprint     TEXT NOT NULL DEFAULT '',
     title           TEXT NOT NULL,
     url             TEXT,
@@ -67,6 +81,12 @@ CREATE TABLE IF NOT EXISTS listings (
     status          TEXT NOT NULL DEFAULT 'active',
     price_bam       REAL,
     currency        TEXT NOT NULL DEFAULT 'BAM',
+    price_normalized            REAL,
+    shipping_cost               REAL,
+    shipping_cost_normalized    REAL,
+    estimated_customs_tax       REAL,
+    total_price_normalized      REAL,
+    ships_to_target_country     INTEGER,
     price_is_negotiable INTEGER NOT NULL DEFAULT 0,
     parsed_specs_json   TEXT NOT NULL DEFAULT '{}',
     condition       TEXT NOT NULL DEFAULT 'unknown',
@@ -76,24 +96,29 @@ CREATE TABLE IF NOT EXISTS listings (
     is_sponsored    INTEGER NOT NULL DEFAULT 0,
     is_active       INTEGER NOT NULL DEFAULT 1,
     confidence      REAL NOT NULL DEFAULT 1.0,
-    raw_json        TEXT NOT NULL DEFAULT '{}'
+    raw_json        TEXT NOT NULL DEFAULT '{}',
+    UNIQUE(source, listing_id)
 );
 CREATE INDEX IF NOT EXISTS idx_listings_fingerprint ON listings(fingerprint);
 CREATE INDEX IF NOT EXISTS idx_listings_price ON listings(price_bam);
 CREATE INDEX IF NOT EXISTS idx_listings_last_seen ON listings(last_seen_at);
+CREATE INDEX IF NOT EXISTS idx_listings_source ON listings(source);
 
 CREATE TABLE IF NOT EXISTS price_history (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    listing_id  TEXT NOT NULL REFERENCES listings(listing_id) ON DELETE CASCADE,
+    source      TEXT NOT NULL DEFAULT 'olx_ba',
+    listing_id  TEXT NOT NULL,
     price_bam   REAL NOT NULL,
-    observed_at TEXT NOT NULL
+    observed_at TEXT NOT NULL,
+    FOREIGN KEY(source, listing_id) REFERENCES listings(source, listing_id) ON DELETE CASCADE
 );
-CREATE UNIQUE INDEX IF NOT EXISTS uq_price_history ON price_history(listing_id, observed_at);
-CREATE INDEX IF NOT EXISTS idx_price_history_listing ON price_history(listing_id);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_price_history ON price_history(source, listing_id, observed_at);
+CREATE INDEX IF NOT EXISTS idx_price_history_listing ON price_history(source, listing_id);
 
 CREATE TABLE IF NOT EXISTS scores (
     id                  INTEGER PRIMARY KEY AUTOINCREMENT,
-    listing_id          TEXT NOT NULL REFERENCES listings(listing_id) ON DELETE CASCADE,
+    source              TEXT NOT NULL DEFAULT 'olx_ba',
+    listing_id          TEXT NOT NULL,
     profile_name        TEXT NOT NULL,
     final_score         REAL NOT NULL,
     confidence          REAL NOT NULL DEFAULT 1.0,
@@ -102,9 +127,10 @@ CREATE TABLE IF NOT EXISTS scores (
     hardware_data_source TEXT,
     explanation         TEXT NOT NULL DEFAULT '',
     components_json     TEXT NOT NULL DEFAULT '[]',
-    scored_at           TEXT NOT NULL
+    scored_at           TEXT NOT NULL,
+    FOREIGN KEY(source, listing_id) REFERENCES listings(source, listing_id) ON DELETE CASCADE
 );
-CREATE INDEX IF NOT EXISTS idx_scores_listing ON scores(listing_id);
+CREATE INDEX IF NOT EXISTS idx_scores_listing ON scores(source, listing_id);
 CREATE INDEX IF NOT EXISTS idx_scores_profile_score ON scores(profile_name, final_score DESC);
 
 CREATE TABLE IF NOT EXISTS nanoreview_cache (
@@ -221,6 +247,8 @@ class Storage:
                 cur.executescript(_SCHEMA_SQL)
                 if version < 2:
                     self._migrate_v1_to_v2(cur)
+                if version < 3:
+                    self._migrate_v2_to_v3(cur, version)
                 cur.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
                 cur.execute(
                     "INSERT OR IGNORE INTO meta(key, value) VALUES('created_at', ?)",
@@ -236,6 +264,120 @@ class Storage:
         for name, ddl in _V2_LISTING_COLUMNS:
             if name not in existing:
                 cur.execute(f"ALTER TABLE listings ADD COLUMN {name} {ddl}")
+
+    def _migrate_v2_to_v3(self, cur: sqlite3.Cursor, version: int) -> None:
+        """Multi-source upgrade (schema v3).
+
+        * Fresh/empty databases: the composite ``UNIQUE(source, listing_id)``
+          already came from :data:`_SCHEMA_SQL`; this only backfills the new
+          columns idempotently.
+        * Pre-existing v1/v2 databases whose ``listings`` table still has the
+          old ``listing_id PRIMARY KEY`` (SQLite cannot ALTER a PK away): the
+          table is rebuilt in place preserving all rows — every legacy row is
+          stamped ``source='olx_ba'`` (the only marketplace up to v2). Child
+          tables (price_history/scores) are rebuilt with the composite FK and
+          the same source stamp.
+        """
+        pk_old = any(
+            r["pk"] > 0 and r["name"] == "listing_id"
+            for r in cur.execute("PRAGMA table_info(listings)")
+        )
+        if not pk_old:
+            existing = {r["name"] for r in cur.execute("PRAGMA table_info(listings)")}
+            for name, ddl in _V3_LISTING_COLUMNS:
+                if name not in existing:
+                    cur.execute(f"ALTER TABLE listings ADD COLUMN {name} {ddl}")
+            return
+
+        # --- table rebuild -------------------------------------------------
+        src_cols = [r["name"] for r in cur.execute("PRAGMA table_info(listings)")]
+        carry = [c for c in src_cols if c != "source"]  # 'source' gets DEFAULT
+        carry_list = ", ".join(carry)
+        target = [c for c in src_cols if c != "source"] + ["source"]
+        target_list = ", ".join(target)
+
+        cur.execute("PRAGMA foreign_keys=OFF")
+        cur.execute("BEGIN")
+        cur.execute(
+            f"""CREATE TABLE listings_new (
+                    listing_id      TEXT NOT NULL,
+                    source          TEXT NOT NULL DEFAULT 'olx_ba',
+                    fingerprint     TEXT NOT NULL DEFAULT '',
+                    title           TEXT NOT NULL,
+                    url             TEXT,
+                    category        TEXT NOT NULL DEFAULT 'laptops',
+                    location        TEXT,
+                    posted_at       TEXT,
+                    first_seen_at   TEXT NOT NULL,
+                    last_seen_at    TEXT NOT NULL,
+                    status          TEXT NOT NULL DEFAULT 'active',
+                    price_bam       REAL,
+                    currency        TEXT NOT NULL DEFAULT 'BAM',
+                    price_normalized            REAL,
+                    shipping_cost               REAL,
+                    shipping_cost_normalized    REAL,
+                    estimated_customs_tax       REAL,
+                    total_price_normalized      REAL,
+                    ships_to_target_country     INTEGER,
+                    price_is_negotiable INTEGER NOT NULL DEFAULT 0,
+                    parsed_specs_json   TEXT NOT NULL DEFAULT '{{}}',
+                    condition       TEXT NOT NULL DEFAULT 'unknown',
+                    images_count    INTEGER,
+                    seller_rating   REAL,
+                    description     TEXT,
+                    is_sponsored    INTEGER NOT NULL DEFAULT 0,
+                    is_active       INTEGER NOT NULL DEFAULT 1,
+                    confidence      REAL NOT NULL DEFAULT 1.0,
+                    raw_json        TEXT NOT NULL DEFAULT '{{}}',
+                    UNIQUE(source, listing_id)
+                )"""
+        )
+        cur.execute(
+            f"INSERT INTO listings_new ({target_list}) "
+            f"SELECT {carry_list}, 'olx_ba' FROM listings"
+        )
+        cur.execute("DROP TABLE listings")
+        cur.execute("ALTER TABLE listings_new RENAME TO listings")
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS idx_listings_fingerprint ON listings(fingerprint)"
+        )
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS idx_listings_price ON listings(price_bam)"
+        )
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS idx_listings_last_seen ON listings(last_seen_at)"
+        )
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS idx_listings_source ON listings(source)"
+        )
+
+        # price_history: add source column + composite key semantics
+        ph_cols = {r["name"] for r in cur.execute("PRAGMA table_info(price_history)")}
+        if "source" not in ph_cols:
+            cur.execute(
+                "ALTER TABLE price_history ADD COLUMN source TEXT NOT NULL DEFAULT 'olx_ba'"
+            )
+        cur.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_price_history "
+            "ON price_history(source, listing_id, observed_at)"
+        )
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS idx_price_history_listing "
+            "ON price_history(source, listing_id)"
+        )
+
+        # scores: add source column
+        sc_cols = {r["name"] for r in cur.execute("PRAGMA table_info(scores)")}
+        if "source" not in sc_cols:
+            cur.execute(
+                "ALTER TABLE scores ADD COLUMN source TEXT NOT NULL DEFAULT 'olx_ba'"
+            )
+        cur.execute("COMMIT")
+        cur.execute("PRAGMA foreign_keys=ON")
+        try:
+            cur.execute("PRAGMA foreign_key_check")
+        except sqlite3.Error as exc:  # pragma: no cover - defensive
+            raise StorageError(f"v3 migration left dangling references: {exc}") from exc
 
     def close(self) -> None:
         with self._lock:
@@ -282,28 +424,40 @@ class Storage:
         )
         raw_json = json.dumps(listing.raw_payload, ensure_ascii=False, default=str)
         specs_json = listing.parsed_specs.model_dump_json()
+        ships_flag = (
+            None
+            if listing.ships_to_target_country is None
+            else 1 if listing.ships_to_target_country else 0
+        )
         try:
             with self._lock, conn:
                 existing = conn.execute(
-                    "SELECT price_bam FROM listings WHERE listing_id = ?",
-                    (listing.listing_id,),
+                    "SELECT price_bam FROM listings WHERE source = ? AND listing_id = ?",
+                    (listing.source, listing.listing_id),
                 ).fetchone()
 
                 if existing is None:
                     conn.execute(
                         """INSERT INTO listings (
-                            listing_id, fingerprint, title, url, category, location,
+                            listing_id, source, fingerprint, title, url, category, location,
                             posted_at, first_seen_at, last_seen_at, status, price_bam,
-                            currency, price_is_negotiable, parsed_specs_json, condition,
+                            currency, price_normalized, shipping_cost,
+                            shipping_cost_normalized, estimated_customs_tax,
+                            total_price_normalized, ships_to_target_country,
+                            price_is_negotiable, parsed_specs_json, condition,
                             images_count, seller_rating, description, is_sponsored,
                             is_active, confidence, raw_json
                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                                ?, ?, ?, ?, 1, ?, ?)""",
+                                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)""",
                         (
-                            listing.listing_id, fp, listing.title, listing.url,
-                            listing.category, listing.location, posted_iso,
+                            listing.listing_id, listing.source, fp, listing.title,
+                            listing.url, listing.category, listing.location, posted_iso,
                             now_iso, now_iso, listing.status,
                             listing.price_bam, listing.currency,
+                            listing.price_normalized, listing.shipping_cost,
+                            listing.shipping_cost_normalized,
+                            listing.estimated_customs_tax,
+                            listing.total_price_normalized, ships_flag,
                             1 if listing.price_is_negotiable else 0,
                             specs_json, listing.condition,
                             listing.images_count, listing.seller_rating,
@@ -312,7 +466,7 @@ class Storage:
                         ),
                     )
                     if listing.price_bam is not None:
-                        self._record_price(conn, listing.listing_id, listing.price_bam, now_iso)
+                        self._record_price(conn, listing.source, listing.listing_id, listing.price_bam, now_iso)
                     return "new"
 
                 old_price: float | None = existing["price_bam"]
@@ -320,19 +474,27 @@ class Storage:
                     """UPDATE listings SET
                         fingerprint=?, title=?, url=?, category=?, location=?, posted_at=?,
                         last_seen_at=?, status=?, price_bam=?, currency=?,
+                        price_normalized=?, shipping_cost=?,
+                        shipping_cost_normalized=?, estimated_customs_tax=?,
+                        total_price_normalized=?, ships_to_target_country=?,
                         price_is_negotiable=?, parsed_specs_json=?, condition=?,
                         images_count=?, seller_rating=?, description=?, is_sponsored=?,
                         is_active=1, confidence=?, raw_json=?
-                    WHERE listing_id=?""",
+                    WHERE source=? AND listing_id=?""",
                     (
                         fp, listing.title, listing.url, listing.category,
                         listing.location, posted_iso, now_iso, listing.status,
                         listing.price_bam, listing.currency,
+                        listing.price_normalized, listing.shipping_cost,
+                        listing.shipping_cost_normalized,
+                        listing.estimated_customs_tax,
+                        listing.total_price_normalized, ships_flag,
                         1 if listing.price_is_negotiable else 0,
                         specs_json, listing.condition,
                         listing.images_count, listing.seller_rating,
                         listing.description, 1 if listing.is_sponsored else 0,
-                        listing.confidence, raw_json, listing.listing_id,
+                        listing.confidence, raw_json,
+                        listing.source, listing.listing_id,
                     ),
                 )
                 if (
@@ -340,27 +502,36 @@ class Storage:
                     and old_price is not None
                     and abs(listing.price_bam - old_price) > 1e-9
                 ):
-                    self._record_price(conn, listing.listing_id, listing.price_bam, now_iso)
+                    self._record_price(conn, listing.source, listing.listing_id, listing.price_bam, now_iso)
                     return "updated"
                 return "unchanged"
         except sqlite3.Error as exc:
-            raise StorageError(f"upsert_listing({listing.listing_id}) failed: {exc}") from exc
+            raise StorageError(f"upsert_listing({listing.source}:{listing.listing_id}) failed: {exc}") from exc
 
     def _record_price(
-        self, conn: sqlite3.Connection, listing_id: str, price: float, now_iso: str
+        self, conn: sqlite3.Connection, source: str, listing_id: str, price: float, now_iso: str
     ) -> None:
         conn.execute(
-            "INSERT OR IGNORE INTO price_history(listing_id, price_bam, observed_at) "
-            "VALUES (?,?,?)",
-            (listing_id, price, now_iso),
+            "INSERT OR IGNORE INTO price_history(source, listing_id, price_bam, observed_at) "
+            "VALUES (?,?,?,?)",
+            (source, listing_id, price, now_iso),
         )
 
-    def get_listing(self, listing_id: str) -> dict[str, Any] | None:
+    def get_listing(self, listing_id: str, source: str | None = None) -> dict[str, Any] | None:
+        """Fetch one listing row. With ``source`` given the lookup is exact;
+        without it returns the first match across marketplaces (composite key
+        means ids can collide between sources)."""
         conn = self._require_conn()
         with self._lock:
-            row = conn.execute(
-                "SELECT * FROM listings WHERE listing_id = ?", (listing_id,)
-            ).fetchone()
+            if source is not None:
+                row = conn.execute(
+                    "SELECT * FROM listings WHERE source = ? AND listing_id = ?",
+                    (source, listing_id),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT * FROM listings WHERE listing_id = ?", (listing_id,)
+                ).fetchone()
         return dict(row) if row else None
 
     def find_duplicates(self, listing: Listing) -> list[dict[str, Any]]:
@@ -377,28 +548,78 @@ class Storage:
             ).fetchall()
         return [dict(r) for r in rows]
 
-    def mark_missing_inactive(self, seen_ids: Iterable[str]) -> int:
+    def mark_missing_inactive(
+        self, seen_ids: Iterable[str] | Iterable[tuple[str, str]], source: str | None = None
+    ) -> int:
         """Deactivate listings not seen in this fetch cycle (sold/removed).
 
         Returns number of rows flipped. We never delete — history is preserved
         (PRD §13 "maintain history"). An empty ``seen_ids`` is treated as a
         suspicious/failed fetch and skipped rather than mass-deactivating
         everything (PRD §18 graceful degradation).
+
+        Multi-source: pass ``source`` to scope the sweep to one marketplace
+        (each adapter reports only its own ids; without scoping, an OLX-only
+        run would wrongly expire eBay listings). ``seen_ids`` may also be an
+        iterable of ``(source, listing_id)`` tuples for per-source batches.
         """
         conn = self._require_conn()
-        ids = sorted({str(i) for i in seen_ids})
-        if not ids:
-            logger.warning("mark_missing_inactive called with empty id set; skipping")
-            return 0
+        pairs: set[tuple[str, str]] = set()
+        plain_ids: set[str] = set()
+        for item in seen_ids:
+            if isinstance(item, tuple):
+                pairs.add((str(item[0]), str(item[1])))
+            else:
+                plain_ids.add(str(item))
         try:
             with self._lock, conn:
-                qmarks = ",".join("?" * len(ids))
-                cur = conn.execute(
-                    f"UPDATE listings SET is_active = 0 "
-                    f"WHERE is_active = 1 AND listing_id NOT IN ({qmarks})",
-                    ids,
-                )
-                return cur.rowcount
+                flipped = 0
+                if pairs:
+                    srcs = sorted({s for s, _ in pairs})
+                    sqmarks = ",".join("?" * len(srcs))
+                    # sources not represented in this batch at all -> sweep them
+                    cur = conn.execute(
+                        f"UPDATE listings SET is_active = 0 WHERE is_active = 1 "
+                        f"AND source NOT IN ({sqmarks})",
+                        srcs,
+                    )
+                    flipped += cur.rowcount
+                    # within the seen sources, flip ids absent from their batch
+                    for src in srcs:
+                        seen_for_src = sorted({i for s, i in pairs if s == src})
+                        smarks = ",".join("?" * len(seen_for_src))
+                        cur = conn.execute(
+                            f"UPDATE listings SET is_active = 0 WHERE is_active = 1 "
+                            f"AND source = ? AND listing_id NOT IN ({smarks})",
+                            [src, *seen_for_src],
+                        )
+                        flipped += cur.rowcount
+                elif source is not None:
+                    if not plain_ids:
+                        logger.warning(
+                            "mark_missing_inactive(%s) called with empty id set; skipping",
+                            source,
+                        )
+                        return 0
+                    qmarks = ",".join("?" * len(plain_ids))
+                    cur = conn.execute(
+                        f"UPDATE listings SET is_active = 0 "
+                        f"WHERE is_active = 1 AND source = ? AND listing_id NOT IN ({qmarks})",
+                        [source, *sorted(plain_ids)],
+                    )
+                    flipped = cur.rowcount
+                else:
+                    if not plain_ids:
+                        logger.warning("mark_missing_inactive called with empty id set; skipping")
+                        return 0
+                    qmarks = ",".join("?" * len(plain_ids))
+                    cur = conn.execute(
+                        f"UPDATE listings SET is_active = 0 "
+                        f"WHERE is_active = 1 AND listing_id NOT IN ({qmarks})",
+                        sorted(plain_ids),
+                    )
+                    flipped = cur.rowcount
+                return flipped
         except sqlite3.Error as exc:
             raise StorageError(f"mark_missing_inactive failed: {exc}") from exc
 
@@ -413,14 +634,23 @@ class Storage:
     # Price history
     # ------------------------------------------------------------------ #
 
-    def get_price_history(self, listing_id: str) -> list[PricePoint]:
+    def get_price_history(
+        self, listing_id: str, source: str | None = None
+    ) -> list[PricePoint]:
         conn = self._require_conn()
         with self._lock:
-            rows = conn.execute(
-                "SELECT price_bam, observed_at FROM price_history "
-                "WHERE listing_id = ? ORDER BY observed_at ASC, id ASC",
-                (listing_id,),
-            ).fetchall()
+            if source is not None:
+                rows = conn.execute(
+                    "SELECT price_bam, observed_at FROM price_history "
+                    "WHERE source = ? AND listing_id = ? ORDER BY observed_at ASC, id ASC",
+                    (source, listing_id),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT price_bam, observed_at FROM price_history "
+                    "WHERE listing_id = ? ORDER BY observed_at ASC, id ASC",
+                    (listing_id,),
+                ).fetchall()
         return [
             PricePoint(
                 listing_id=listing_id,
@@ -430,31 +660,39 @@ class Storage:
             for r in rows
         ]
 
-    def get_latest_price(self, listing_id: str) -> float | None:
+    def get_latest_price(self, listing_id: str, source: str | None = None) -> float | None:
         conn = self._require_conn()
         with self._lock:
-            row = conn.execute(
-                "SELECT price_bam FROM price_history WHERE listing_id = ? "
-                "ORDER BY observed_at DESC, id DESC LIMIT 1",
-                (listing_id,),
-            ).fetchone()
+            if source is not None:
+                row = conn.execute(
+                    "SELECT price_bam FROM price_history WHERE source = ? AND listing_id = ? "
+                    "ORDER BY observed_at DESC, id DESC LIMIT 1",
+                    (source, listing_id),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT price_bam FROM price_history WHERE listing_id = ? "
+                    "ORDER BY observed_at DESC, id DESC LIMIT 1",
+                    (listing_id,),
+                ).fetchone()
         return row["price_bam"] if row else None
 
     # ------------------------------------------------------------------ #
     # Scores
     # ------------------------------------------------------------------ #
 
-    def save_score(self, result: ScoreResult) -> None:
+    def save_score(self, result: ScoreResult, source: str = "olx_ba") -> None:
         conn = self._require_conn()
         try:
             with self._lock, conn:
                 conn.execute(
                     """INSERT INTO scores (
-                        listing_id, profile_name, final_score, confidence,
+                        source, listing_id, profile_name, final_score, confidence,
                         nanoreview_cpu_score, nanoreview_gpu_score,
                         hardware_data_source, explanation, components_json, scored_at
-                    ) VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
                     (
+                        source,
                         result.listing_id, result.profile_name, result.final_score,
                         result.confidence, result.nanoreview_cpu_score,
                         result.nanoreview_gpu_score, result.hardware_data_source,
@@ -476,10 +714,11 @@ class Storage:
             rows = conn.execute(
                 """SELECT s.* FROM scores s
                    JOIN (
-                       SELECT listing_id, MAX(id) AS max_id FROM scores
-                       WHERE profile_name = ? GROUP BY listing_id
+                       SELECT source, listing_id, MAX(id) AS max_id FROM scores
+                       WHERE profile_name = ? GROUP BY source, listing_id
                    ) latest ON latest.max_id = s.id
-                   JOIN listings l ON l.listing_id = s.listing_id
+                   JOIN listings l
+                     ON l.source = s.source AND l.listing_id = s.listing_id
                    WHERE l.is_active = 1
                    ORDER BY s.final_score DESC LIMIT ?""",
                 (profile_name, max(1, min(limit, 100))),

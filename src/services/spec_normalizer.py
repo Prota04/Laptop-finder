@@ -518,13 +518,36 @@ def _normalize_gpu_inner(text: str | None) -> GpuNorm:
 # RAM / storage (PRD §8.2 examples: "16GB DDR4" → ram_gb=16)
 # --------------------------------------------------------------------------- #
 
+#: Unit is mandatory: a bare number ("… 512 SSD") is storage, never RAM.
 _RAM_RE = re.compile(
-    r"\b(\d{1,3})\s*(?:gb|g)\b(?![b/s])[^,.;)]{0,14}?\b(ddr[345]lp?|ddr[345]|lpddr[345]x?)?\b",
+    r"\b(\d{1,3})\s*(?:gb|g)(?![b/s])[^,.;)]{0,14}?\b(ddr[345]lp?|ddr[345]|lpddr[345]x?)?\b",
     re.IGNORECASE,
 )
 _RAM_WORD_RE = re.compile(r"\b(?:ram|memori[jy]e?)\s*[:\-]?\s*(\d{1,3})\s*(?:gb|g)?\b", re.IGNORECASE)
+#: NOTE: the capacity group requires a word boundary *after* the digits so a
+#  glued drive form ("512SSD") captures the FULL number (without it the regex
+#  matched num='5' and the value died in the plausible-range check).
 _STORAGE_CAPACITY_RE = re.compile(
-    r"\b(\d{2,4})\s*(tb|gb|terabajta?|gigabajta?)?\b(?!\s*(?:ram|ddr))", re.IGNORECASE
+    # NOTE: the capacity group requires a boundary *after* the digits —
+    # without it "512SSD" matches as num='5' and dies in the range check.
+    # The unit is captured through an optional single-space/separator
+    # ("256 GB", "256GB", "512-GB") but never across multiple spaces; the
+    # lookahead rejects RAM jargon ("16 GB RAM 512"). A "<N>GB" mention is
+    # still seen here so the caller's attach rule can decide whether it is
+    # memory or capacity. TB is listed first so "1TBHDD" captures the unit
+    # instead of leaving a dangling "HDD".
+    # IMPORTANT: the boundary after the digits is the custom negative
+    # lookahead (?![0-9]) rather than \b.  \b between '2' and 'G' (both word
+    # chars) NEVER holds, so with \b this regex matched NO explicit-unit
+    # token at all ("512GB"/"512 GB" were invisible to normalize_storage).
+    # Glued drive forms ("512SSD") are handled by requiring the unit group
+    # itself to end at \b: digits + 'ssd' is allowed through here only as a
+    # unit-less number whose tail carries the drive word (the caller's
+    # attach rule), while digit-truncation ("5" of "512") stays blocked by
+    # (?![0-9]).
+    r"\b(\d{2,4})(?![0-9])(?:([ \t\u00a0-]?)((?:tb|terabajta?|gb|gigabajta?)\b))?"
+    r"(?!\s*(?:ram(?!\s*\d)|ddr))",
+    re.IGNORECASE,
 )
 _SSD_RE = re.compile(r"\b(ssd|nvme|m[.\-]?2|sata\s*ssd|pcie)\b", re.IGNORECASE)
 _HDD_RE = re.compile(r"\b(hdd|seagate|toshiba\s*(?:laptop)?\s*h[dk]?d|hard\s*(?:drive|disk)|mecani[sš]ki)\b", re.IGNORECASE)
@@ -595,7 +618,7 @@ _RAM_STORAGE_PAIR_RE = re.compile(r"(?<![\w/.-])(\d{1,3})\s*/\s*(\d{2,4})(?![\w/
 
 
 def _expand_spec_pairs(t: str) -> str:
-    return _RAM_STORAGE_PAIR_RE.sub(lambda m: f"{m.group(1)}GB RAM {m.group(2)}GB", t)
+    return _RAM_STORAGE_PAIR_RE.sub(lambda m: f"{m.group(1)}GB RAM {m.group(2)}GB SSD", t)
 
 
 def normalize_ram(text: str | None) -> int | None:
@@ -611,14 +634,30 @@ def normalize_ram(text: str | None) -> int | None:
             return val
     best: int | None = None
     for m in _RAM_RE.finditer(t):
-        # Skip matches glued to storage words ("512GB SSD")
-        tail = t[m.end(): m.end() + 12].lower()
-        head = t[max(0, m.start() - 12): m.start()].lower()
-        if "ssd" in tail or "hdd" in tail or "nvme" in tail or "storage" in tail:
-            continue
-        if "ssd" in head or "hdd" in head:
-            continue
         val = int(m.group(1))
+        tail = t[m.end():]
+        # Skip a "<N>GB" mention only when a drive word attaches DIRECTLY to
+        # this very number — glued with no separator ("512GBSSD") or one
+        # space/hyphen away ("512GB SSD"). The old heuristic scanned a fixed
+        # 12-char tail window for any drive word, which silently discarded
+        # valid RAM values in titles like "i5 8250U 8GB 256 SSD" where "SSD"
+        # merely happens to appear near "8GB" but belongs to the separate
+        # "256" storage token.
+        if re.match(r"(?:[ \t\u00a0-]?)(?:ssd|hdd|nvme|m[.\-]?2|pcie)\b", tail, re.IGNORECASE):
+            continue
+        # Glued digit form of a storage token ("8GB256 SSD": the "256" run is
+        # what actually carries the drive word… unless a unit follows it, as
+        # in "8GB256GB SSD" where 256 *is* the storage and 8 must not win).
+        gm = re.match(
+            r"\d{1,4}((?:[ \t\u00a0-])?(?:tb|terabajta?|gb|gigabajta?))?"
+            r"(?:[ \t\u00a0-]?)(?:ssd|hdd|nvme|m[.\-]?2|pcie)\b",
+            tail, re.IGNORECASE)
+        if gm:
+            # Glued run WITHOUT a unit ("8GB256 SSD") is the drive's own
+            # capacity → this "<N>GB" is not RAM. WITH a unit ("8GB256GB
+            # SSD") the run is a separate storage token → keep evaluating.
+            if not gm.group(1):
+                continue
         # Plausible RAM sizes are powers of two between 1 and 192.
         if val in (1, 2, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192):
             best = max(best or 0, val)
@@ -643,14 +682,60 @@ def normalize_storage(text: str | None) -> StorageNorm:
     candidates: list[tuple[int, bool]] = []  # (gb, is_ssd_side)
     for m in _STORAGE_CAPACITY_RE.finditer(t):
         num = int(m.group(1))
-        unit = (m.group(2) or "").lower()
+        unit = (m.group(3) or "").lower()
+        # a captured unit must not sit behind real whitespace ("16 GB RAM")
+        if m.group(2) and m.group(2).strip():
+            unit = ""
         tail = t[m.end():].lower()
         if not unit:
             # Unit-less number: accept it only when a drive-type word sits
             # immediately after ("512 ssd", "256 nvme m.2") — otherwise the
             # bare number is RAM ("16GB RAM 512"), a screen size, or noise.
-            if not re.match(r"\s*(ssd|hdd|nvme|m[.\-]?2|pcie)\b", tail):
+            if not re.match(
+                r"(?:\s|-)?(?:(?:ssd|hdd|nvme|m[.\-]?2|pcie)\b"
+                r"|(?:tb|terabajta?)\s*(?:h[dk]d)?(?:\b|$))",
+                tail,
+            ):
                 continue
+        elif re.fullmatch(r"gb|gigabajta?", unit):
+            # Same attach rule as normalize_ram: a drive word glued to the
+            # number ("512GBSSD") or one space/hyphen away ("512GB SSD")
+            # unambiguously marks this token as capacity.
+            attached = bool(re.match(
+                r"(?:[ \t\u00a0-]?)(?:ssd|hdd|nvme|m[.\-]?2|pcie)\b",
+                tail,
+                re.IGNORECASE,
+            ))
+            if not attached:
+                # Not attached (e.g. "RTX 3060 16GB 512GB").  The old code
+                # discarded every such token as "a memory mention", which
+                # silently lost the storage half of explicit-unit pairs.
+                # Accept it instead when BOTH:
+                #   * the value is a plausible disk size — a power of two in
+                #     [128, 2048] (128/256/512/1024/2048), so RAM-sized tokens
+                #     like 16GB stay RAM and GPU/model numbers like 2060 can
+                #     never qualify here anyway (they are masked upstream); and
+                #   * another GB token in the same text is clearly RAM: either
+                #     an explicit "RAM"/memory-word mention, or a smaller RAM-
+                #     sized power-of-two GB token ("16GB … 512GB").
+                # Without such corroboration a bare "512GB" stays ambiguous
+                # and is skipped, preserving the false-positive guards.
+                is_disk_size = num in (128, 256, 512, 1024, 2048)
+                has_ram_word = bool(
+                    re.search(
+                        r"\b\d{1,3}\s*(?:gb|g)\b[^,.;)]{0,14}?\b(?:ram|memori[jy]e?)\b",
+                        t, re.IGNORECASE,
+                    )
+                )
+                has_smaller_ram_gb = any(
+                    other.group(1) != m.group(1)
+                    and int(other.group(1)) < num
+                    and int(other.group(1)) in (1, 2, 4, 8, 16, 32, 64)
+                    for other in _STORAGE_CAPACITY_RE.finditer(t)
+                    if (other.group(3) or "").lower() in ("gb", "gigabajta", "gigabajt")
+                )
+                if not (is_disk_size and (has_ram_word or has_smaller_ram_gb)):
+                    continue
         surrounding = t[m.start(): m.end() + 14].lower()
         is_tb = unit.startswith("tb") or unit.startswith("tera") or num in (1, 2, 4) and not unit and "tb" in surrounding
         gb = num * 1000 if is_tb else num
@@ -662,8 +747,7 @@ def normalize_storage(text: str | None) -> StorageNorm:
         candidates.append((gb, side_ssd if (has_ssd or has_hdd) else False))
 
     if not candidates:
-        # Glued forms with no space: "512SSD", "1TBHDD" (\b can't fire between
-        # digit and letter, so match explicitly).
+        # Safety net for exotic glued spellings the main regex missed.
         for m in re.finditer(r"(?<![\w.])(\d{2,4})\s*(ssd|hdd|nvme)\b", t, re.IGNORECASE):
             candidates.append((int(m.group(1)), m.group(2).lower() != "hdd"))
 
