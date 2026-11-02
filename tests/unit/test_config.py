@@ -1,0 +1,215 @@
+"""Unit tests for Module 1: Config Loader (src/config.py, PRD §23 schema)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from src.config import (
+    AppConfig,
+    ConfigError,
+    SearchProfile,
+    WEIGHT_COMPONENTS,
+    _deep_merge,
+    load_config,
+)
+
+
+# --------------------------------------------------------------------------- #
+# Happy path
+# --------------------------------------------------------------------------- #
+
+
+class TestLoadValidConfig:
+    def test_loads_repo_config(self, repo_config_path: Path) -> None:
+        cfg = load_config(repo_config_path)
+        assert cfg.app_name == "OLX Laptop Deal Tracker"
+        assert cfg.check_interval_minutes == 10
+        assert cfg.currency == "BAM"
+        assert cfg.timezone == "Europe/Sarajevo"
+        assert cfg.database.path == "data/deals.db"
+        assert cfg.source.base_url == "https://www.olx.ba"
+        assert cfg.nanoreview.cpu_cache_ttl_days == 365
+        assert cfg.nanoreview.request_delay_seconds == 3.0
+        assert cfg.notification.minimum_score == 75
+        assert len(cfg.profiles) == 3
+
+    def test_repo_config_weight_sums_normalized_to_100(self, repo_config_path: Path) -> None:
+        cfg = load_config(repo_config_path)
+        for profile in cfg.profiles:
+            assert sum(profile.weights.values()) == pytest.approx(100.0)
+
+    def test_defaults_applied_for_missing_sections(self, tmp_path: Path) -> None:
+        data = {"profiles": [{"name": "Best Value Laptop", "weights": {"ram": 100}}]}
+        path = tmp_path / "config.json"
+        path.write_text(json.dumps(data), encoding="utf-8")
+        cfg = load_config(path)
+        assert cfg.check_interval_minutes == 10
+        assert cfg.source.retry.backoff_seconds == [10.0, 30.0, 60.0]  # PRD §18
+        assert cfg.nanoreview.max_new_lookups_per_run == 20  # PRD §9.4
+        assert cfg.scoring.missing_spec_confidence_penalty == 0.15
+
+    def test_allow_defaults_when_file_missing(self, tmp_path: Path) -> None:
+        with pytest.raises(ConfigError, match="not found"):
+            load_config(tmp_path / "nope.json")
+        cfg = load_config(tmp_path / "nope.json", allow_defaults=True)
+        assert isinstance(cfg, AppConfig)
+
+
+# --------------------------------------------------------------------------- #
+# Malformed input → clear errors (PRD §18)
+# --------------------------------------------------------------------------- #
+
+
+class TestInvalidInput:
+    def test_missing_file_raises(self, tmp_path: Path) -> None:
+        with pytest.raises(ConfigError, match="not found"):
+            load_config(tmp_path / "absent.json")
+
+    def test_invalid_json_reports_line(self, tmp_path: Path) -> None:
+        path = tmp_path / "config.json"
+        path.write_text('{"a": 1,\n"b": }', encoding="utf-8")
+        with pytest.raises(ConfigError, match="invalid JSON"):
+            load_config(path)
+
+    def test_non_object_top_level_rejected(self, tmp_path: Path) -> None:
+        path = tmp_path / "config.json"
+        path.write_text("[1, 2]", encoding="utf-8")
+        with pytest.raises(ConfigError, match="JSON object"):
+            load_config(path)
+
+    def test_unknown_keys_are_forbidden(self, base_config_dict, write_config) -> None:
+        base_config_dict["typo_section"] = {"x": 1}
+        with pytest.raises(ConfigError, match="typo_section"):
+            load_config(write_config(base_config_dict))
+
+    def test_aggregates_multiple_errors(self, base_config_dict, write_config) -> None:
+        base_config_dict["check_interval_minutes"] = 0
+        base_config_dict["source"]["max_pages"] = 999
+        with pytest.raises(ConfigError) as excinfo:
+            load_config(write_config(base_config_dict))
+        message = str(excinfo.value)
+        assert "check_interval_minutes" in message
+        assert "max_pages" in message
+
+    def test_bad_base_url_scheme(self, base_config_dict, write_config) -> None:
+        base_config_dict["source"]["base_url"] = "ftp://example.com"
+        with pytest.raises(ConfigError, match="base_url"):
+            load_config(write_config(base_config_dict))
+
+    def test_empty_profiles_allowed_but_warned(self, base_config_dict, write_config, caplog) -> None:
+        """Empty profiles = valid "nothing configured yet" state; the loader
+        warns so users know the pipeline will find no deals (PRD §16)."""
+        base_config_dict["profiles"] = []
+        with caplog.at_level("WARNING", logger="src.config"):
+            cfg = load_config(write_config(base_config_dict))
+        assert cfg.profiles == []
+        assert any("no search profiles" in r.getMessage() for r in caplog.records)
+
+    def test_duplicate_profile_names_rejected(self, base_config_dict, write_config) -> None:
+        base_config_dict["profiles"].append(dict(base_config_dict["profiles"][0]))
+        with pytest.raises(ConfigError, match="duplicate profile names"):
+            load_config(write_config(base_config_dict))
+
+    def test_default_profile_must_exist(self, base_config_dict, write_config) -> None:
+        base_config_dict["scoring"]["default_profile"] = "Ghost Profile"
+        with pytest.raises(ConfigError, match="Ghost Profile"):
+            load_config(write_config(base_config_dict))
+
+
+# --------------------------------------------------------------------------- #
+# Profile semantics (PRD §5)
+# --------------------------------------------------------------------------- #
+
+
+class TestProfiles:
+    def test_weights_auto_normalized(self) -> None:
+        p = SearchProfile(name="X", weights={"price_value": 1, "ram": 3})
+        assert p.weights["price_value"] == pytest.approx(25.0)
+        assert p.weights["ram"] == pytest.approx(75.0)
+
+    def test_unknown_weight_component_rejected(self) -> None:
+        with pytest.raises(ValueError, match="unknown weight component"):
+            SearchProfile(name="X", weights={"vibes": 100})
+
+    def test_all_allowed_components_accepted(self) -> None:
+        p = SearchProfile(name="X", weights={k: 1 for k in WEIGHT_COMPONENTS})
+        assert len(p.weights) == len(WEIGHT_COMPONENTS)
+
+    def test_zero_sum_weights_rejected(self) -> None:
+        with pytest.raises(ValueError, match="positive value"):
+            SearchProfile(name="X", weights={"ram": 0})
+
+    def test_negative_weight_rejected(self) -> None:
+        with pytest.raises(ValueError, match="must be >= 0"):
+            SearchProfile(name="X", weights={"ram": -5})
+
+    def test_inverted_price_range_rejected(self, base_config_dict, write_config) -> None:
+        base_config_dict["profiles"][0]["filters"] = {"price_min": 900, "price_max": 300}
+        with pytest.raises(ConfigError, match="price_min"):
+            load_config(write_config(base_config_dict))
+
+    def test_invalid_condition_enum_rejected(self, base_config_dict, write_config) -> None:
+        base_config_dict["profiles"][0]["filters"] = {"condition_allowed": ["mint"]}
+        with pytest.raises(ConfigError, match="condition_allowed"):
+            load_config(write_config(base_config_dict))
+
+    def test_active_profiles_and_lookup(self, repo_config_path: Path) -> None:
+        cfg = load_config(repo_config_path)
+        assert [p.name for p in cfg.active_profiles] == ["Best Value Laptop"]
+        assert cfg.default_search_profile.name == "Best Value Laptop"
+        assert cfg.get_profile("Gaming Budget") is not None
+        assert cfg.get_profile("Nope") is None
+
+
+# --------------------------------------------------------------------------- #
+# Notification / credentials plumbing (PRD §20)
+# --------------------------------------------------------------------------- #
+
+
+class TestNotificationSection:
+    def test_minimum_score_bounds(self, base_config_dict, write_config) -> None:
+        base_config_dict["notification"]["minimum_score"] = 150
+        with pytest.raises(ConfigError, match="minimum_score"):
+            load_config(write_config(base_config_dict))
+
+    def test_empty_channels_rejected(self, base_config_dict, write_config) -> None:
+        base_config_dict["notification"]["channels"] = []
+        with pytest.raises(ConfigError, match="channels"):
+            load_config(write_config(base_config_dict))
+
+    def test_telegram_credentials_from_env(self, monkeypatch) -> None:
+        monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+        monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
+        cfg = AppConfig.model_validate(
+            {"profiles": [{"name": "Best Value Laptop", "weights": {"ram": 100}}]}
+        )
+        assert cfg.notification.telegram.resolve_credentials() is None
+        monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "tok")
+        monkeypatch.setenv("TELEGRAM_CHAT_ID", "123")
+        assert cfg.notification.telegram.resolve_credentials() == ("tok", "123")
+
+
+# --------------------------------------------------------------------------- #
+# Local override merge (config.local.json)
+# --------------------------------------------------------------------------- #
+
+
+class TestLocalOverride:
+    def test_deep_merge_semantics(self) -> None:
+        base = {"a": {"b": 1, "c": 2}, "l": [1, 2]}
+        over = {"a": {"c": 3}, "l": [9]}
+        merged = _deep_merge(base, over)
+        assert merged == {"a": {"b": 1, "c": 3}, "l": [9]}
+
+    def test_local_file_overrides_base(self, base_config_dict, write_config, tmp_path) -> None:
+        write_config(base_config_dict)
+        local = {"notification": {"minimum_score": 60}, "check_interval_minutes": 30}
+        (tmp_path / "config.local.json").write_text(json.dumps(local), encoding="utf-8")
+        cfg = load_config(tmp_path / "config.json")
+        assert cfg.notification.minimum_score == 60
+        assert cfg.check_interval_minutes == 30
+        # untouched keys survive the merge
+        assert cfg.currency == "BAM"
