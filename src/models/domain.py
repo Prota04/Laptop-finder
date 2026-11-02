@@ -57,6 +57,12 @@ class CpuSpecs(BaseModel):
     nanoreview_score: float | None = None
     nanoreview_source_url: str | None = None
 
+    def with_nanoreview(
+        self, score: float | None, source_url: str | None = None
+    ) -> "CpuSpecs":
+        """Return a copy populated with NanoReview data (Module 4 contract)."""
+        return self.model_copy(update={"nanoreview_score": score, "nanoreview_source_url": source_url})
+
 
 class GpuSpecs(BaseModel):
     """GPU block of PRD §8 ``parsed_specs.gpu``."""
@@ -65,8 +71,18 @@ class GpuSpecs(BaseModel):
 
     raw: str | None = None
     normalized_name: str | None = None           # e.g. "NVIDIA GeForce RTX 3050 Laptop"
+    brand: str | None = None                     # "NVIDIA" | "AMD" | "Intel" | ...
+    gpu_type: Literal["integrated", "dedicated", "unknown"] = "unknown"
+    vram_gb: int | None = Field(default=None, ge=0)
+    is_dedicated: bool | None = None             # filled by the Spec Normalizer (§9)
     nanoreview_score: float | None = None
     nanoreview_source_url: str | None = None
+
+    def with_nanoreview(
+        self, score: float | None, source_url: str | None = None
+    ) -> "GpuSpecs":
+        """Return a copy populated with NanoReview data (Module 4 contract)."""
+        return self.model_copy(update={"nanoreview_score": score, "nanoreview_source_url": source_url})
 
 
 class ParsedSpecs(BaseModel):
@@ -96,18 +112,25 @@ class NanoReviewComparison(BaseModel):
 
 
 class RawListing(BaseModel):
-    """Unparsed listing exactly as returned by an OLX source adapter (PRD §6.1).
+    """Unparsed listing exactly as returned by a marketplace source adapter (PRD §6.1).
 
     The Adapter fills this; the Parser reads it. Keeping it separate means the
     raw payload can be persisted for debugging/layout-change detection without
     polluting the normalized model.
+
+    Multi-source: ``marketplace`` is the configured source id ("olx_ba",
+    "ekupi_ba", "laptopi_ba", "ebay_com") and travels with every raw record so
+    downstream stages stamp :attr:`Listing.source` consistently. ``fetch_context``
+    carries site-specific extras (shipping info, import duties, seller country)
+    that international adapters surface for the Parser.
     """
 
     model_config = ConfigDict(frozen=True)
 
     listing_id: str
     title: str
-    price_text: str | None = None          # e.g. "900 KM", "Po dogovoru"
+    price_text: str | None = None          # e.g. "900 KM", "Po dogovoru", "$450"
+    currency_hint: str | None = None       # native ISO code if known ("BAM"/"EUR"/"USD")
     location: str | None = None
     posted_text: str | None = None       # human text like "Danas u 14:32"
     url: str | None = None
@@ -118,7 +141,9 @@ class RawListing(BaseModel):
     seller_type: Literal["private", "business", "unknown"] = "unknown"
     images: list[str] = Field(default_factory=list)
     fetched_at: datetime
-    source: SourceKind = "olx_html"
+    source: SourceKind = "olx_html"        # acquisition method (§6.5 fallback modes)
+    marketplace: str = "olx_ba"            # configured source id (multi-source key)
+    fetch_context: dict[str, Any] = Field(default_factory=dict)
 
 
 class Listing(BaseModel):
@@ -131,6 +156,13 @@ class Listing(BaseModel):
     (:class:`NanoReviewComparison`), ``price_history``, ``first_seen_at`` /
     ``last_seen_at``.
 
+    Multi-source additions (architecture pivot): every listing carries its
+    marketplace ``source`` id ("olx_ba", "ekupi_ba", "laptopi_ba", "ebay_com").
+    The storage unique key is the composite ``(source, listing_id)`` because
+    ids collide across marketplaces. International purchases (eBay) add
+    shipping/customs components normalized to EUR so the Scoring Engine can
+    compare deals across sites on one money scale (``total_price_normalized``).
+
     Pure data container — no heuristics. Recognition of dedicated GPUs,
     family fallbacks, etc. belongs to the Spec Normalizer / Scoring Engine.
     ``confidence`` (0..1) reflects how complete/clean the parsed data is; the
@@ -141,6 +173,7 @@ class Listing(BaseModel):
 
     # Identity & location (PRD §8)
     listing_id: str
+    source: str = "olx_ba"                     # marketplace id (composite key part)
     title: str
     url: str | None = None
     category: str = "laptops"
@@ -151,10 +184,20 @@ class Listing(BaseModel):
     status: ListingStatus = "active"
 
     # Price (PRD §8 "price", "currency", "negotiable")
-    price: float | None = None                 # amount in ``currency``
-    currency: str = "BAM"                      # ISO-4217; OLX.ba ads are BAM
+    price: float | None = None                 # amount in native ``currency``
+    currency: str = "BAM"                      # ISO-4217 (BAM/EUR/USD/GBP/...)
     negotiable: bool = False
     price_raw_text: str | None = None          # e.g. "900 KM", "Po dogovoru"
+
+    # Multi-source / international normalization (EUR reference scale)
+    price_normalized: float | None = Field(default=None, ge=0.0)         # EUR
+    shipping_cost: float | None = Field(default=None, ge=0.0)           # native
+    shipping_cost_normalized: float | None = Field(default=None, ge=0.0) # EUR
+    estimated_customs_tax: float | None = Field(default=None, ge=0.0)    # EUR
+    total_price_normalized: float | None = Field(   # EUR: price+shipping+customs
+        default=None, ge=0.0                        # <-- Scoring Engine input
+    )
+    ships_to_target_country: bool | None = None     # ships to BA (config target)
 
     # Condition & specs (PRD §8 "condition", "parsed_specs")
     condition: Condition = "unknown"
@@ -188,8 +231,20 @@ class Listing(BaseModel):
 
     @property
     def price_bam(self) -> float | None:
-        """Alias for ``price`` kept for the storage layer's column name."""
-        return self.price
+        """Native price when the source currency is BAM (storage column alias)."""
+        return self.price if self.currency == "BAM" else None
+
+    @property
+    def effective_price_eur(self) -> float | None:
+        """Best single EUR figure for cross-source scoring.
+
+        Prefers ``total_price_normalized`` (price+shipping+customs); falls back
+        to ``price_normalized``, then a native BAM price (1 KM ≈ 0.5113 EUR is
+        applied upstream by the adapter, never here — this is pure lookup).
+        """
+        if self.total_price_normalized is not None:
+            return self.total_price_normalized
+        return self.price_normalized
 
     @property
     def price_is_negotiable(self) -> bool:
