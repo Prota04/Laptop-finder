@@ -29,8 +29,9 @@ malformed listings must never crash the pipeline (PRD §18).
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from src.models.domain import Condition
 
@@ -76,13 +77,37 @@ class PriceNorm:
 
 _WS_RE = re.compile(r"\s+")
 _PAREN_RE = re.compile(r"\(([^()]*)\)")
+#: C0/C1 control chars, DEL, and the Unicode "control/format/surrogate/private"
+# families that OLX scrapes pick up from HTML entities or mojibake. Kept \t\n\r
+# out of the removal set because \s+ collapsing below handles them uniformly.
+_CTRL_RE = re.compile(r"[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]")
+#: Replacement chars / mojibake artifacts commonly seen in scraped Bosnian text.
+_MOJIBAKE_RE = re.compile(r"[\ufffd\u00a0\u200b\u200e\u200f\ufeff]")
 
 
 def clean_text(text: str | None) -> str:
-    """Collapse whitespace, drop empty parentheses, trim."""
-    if not text:
+    """Normalize *text* for safe regex matching (PRD §9, §17).
+
+    Steps: accept bytes/None gracefully → NFKC Unicode normalization (so
+    fullwidth digits, ligatures and compatibility decompositions fold to a
+    canonical form) → strip control characters, zero-width joiners and
+    replacement glyphs → map typographic dashes/quotes to ASCII equivalents →
+    collapse whitespace → drop empty parentheses → trim separators.
+    """
+    if text is None:
         return ""
-    t = _WS_RE.sub(" ", text.replace("\u00a0", " ")).strip()
+    if isinstance(text, bytes):  # tolerate raw bytes from an adapter layer
+        try:
+            text = text.decode("utf-8", errors="replace")
+        except Exception:
+            return ""
+    t = unicodedata.normalize("NFKC", text)
+    t = _MOJIBAKE_RE.sub(" ", t)
+    t = _CTRL_RE.sub("", t)
+    # Bosnian/EU typography → ASCII so word-boundary regexes behave.
+    t = t.replace("\u2013", "-").replace("\u2014", "-").replace("\u2019", "'")
+    t = t.replace("\u201c", '"').replace("\u201d", '"')
+    t = _WS_RE.sub(" ", t).strip()
     t = _PAREN_RE.sub(lambda m: m.group(1).strip(), t)
     return t.strip(" ,;|/-\t")
 
@@ -143,21 +168,38 @@ _AMD_ATHLON_RE = re.compile(r"\bathlon\s+(silver|gold|black)?[\- ]?(\d{3,4})?\b"
 _MOBILE_SUFFIXES = {"u", "y", "h", "hx", "hs", "p", "g7", "g6"}
 
 
+#: Master tokenizer for CPU mentions. Notes on the patterns:
+#:  * Intel model numbers are 4-5 digits ("i5-8250U", "i7-12700H") — the old
+#:    `\d{4}` silently failed every 5-digit part and pushed those listings
+#:    into the bare-series fallback, which then corrupted output (§9 rescue).
+#:  * The trailing suffix group must never eat a digit ([a-z]{0,2} after
+#:    \d{4,5} is safe because the quantifier is greedy over letters only).
+#:  * Xeon/Pentium/Celeron/Atom accept letter-led SKU numbers ("E5-2670",
+#:    "N3540", "G6950", "J1900").
 _CPU_TOKEN_RE = re.compile(
     r"\b(?:"
     r"(?P<intel_ultra>core[\- ]+ultra[\- ]+[579][\- ]?\d{3}[a-z]{0,2})"
-    r"|(?P<xeon>xeon[\- ]?[a-z]?\d*[a-z0-9]*)"
-    r"|(?P<pentium>pentium[\- ]?\d*[a-z0-9]*)"
-    r"|(?P<celeron>celeron[\- ]?\d*[a-z0-9]*)"
-    r"|(?P<atom>atom[\- ]?\d*[a-z0-9]*)"
+    r"|(?P<xeon>xeon[\- ]+[a-z]\d(?:[\- ]?\d{3,4}[a-z]{0,3})?)"
+    r"|(?P<pentium>pentium[\- ]+(?:[a-z]\d{3,4}|n\d{3,4}|g\d{3,4}|j\d{3,4})\b)"
+    r"|(?P<celeron>celeron[\- ]+(?:[a-z]?\d{3,4}[a-z]{0,2})\b)"
+    r"|(?P<atom>atom[\- ]+(?:[a-z]\d{3,4}|\d{3,4})\b)"
     r"|(?P<ryzen>ryzen[\- ]?[3579][\- ]?\d{4}[a-z]{0,3})"
     r"|(?P<athl>athlon(?:[\- ]+(?:silver|gold|black))?(?:[\- ]?\d{3,4})?)"
-    r"|(?P<epyc>epyc[\- ]?\d*[a-z0-9]*)"
-    r"|(?P<corei>(?:core[\- ]?)?i[3579][\- ]?\d{4}[a-z]{0,2})"
+    r"|(?P<epyc>epyc[\- ]+[a-z]?\d{3,4}[a-z0-9]*)"
+    r"|(?P<corei>(?:core[\- ]?)?i[3579][\s\-]?\d{4,5}[a-z0-9]{0,2}(?![a-z0-9]))"
     r"|(?P<ryshort>[ry]([3579])[\- ]\d{4}[a-z]{0,3})"
-    r")\b",
+    r")(?![a-z0-9])",
     re.IGNORECASE,
 )
+
+
+def _intel_gen(num: str) -> int | None:
+    """Derive Intel generation from the model number (PRD §9: best-effort)."""
+    if num.startswith(("10", "11", "12", "13", "14")):
+        return int(num[:2])
+    if len(num) == 4 and num[0] in "6789":
+        return int(num[0])
+    return None
 
 
 def normalize_cpu(text: str | None) -> CpuNorm:
@@ -165,7 +207,16 @@ def normalize_cpu(text: str | None) -> CpuNorm:
 
     Returns recognized=False with a raw candidate when something CPU-like was
     seen but didn't match known patterns (PRD §8.3 "flag as unknown hardware").
+    Never raises: any internal failure degrades to an unrecognized result so
+    malformed listings cannot crash the pipeline (PRD §18).
     """
+    try:
+        return _normalize_cpu_inner(text)
+    except Exception:  # defensive: parsing must not take down a run (§18)
+        return CpuNorm(None, False)
+
+
+def _normalize_cpu_inner(text: str | None) -> CpuNorm:
     t = clean_text(text)
     if not t:
         return CpuNorm(None, False)
@@ -175,7 +226,7 @@ def normalize_cpu(text: str | None) -> CpuNorm:
     # Apple silicon first — never confusable with PC parts.
     m = re.search(r"\bm([1-4])(?:[\- ](pro|max|ultra))?\b", low)
     if m and ("macbook" in low or "mac" in low or "apple" in low or m.group(2)):
-        tier = f"-{m.group(2).title()}" if m.group(2) else ""
+        tier = f" {m.group(2).title()}" if m.group(2) else ""
         return CpuNorm(f"Apple M{m.group(1)}{tier}", True, "Apple Silicon", None)
 
     # Core 2 Duo legacy
@@ -188,30 +239,35 @@ def normalize_cpu(text: str | None) -> CpuNorm:
 
         if kind == "intel_ultra":
             mm = re.match(r"core[\- ]+ultra[\- ]+([579])[\- ]?(\d{3})([a-z]{0,2})", tok)
+            if not mm:
+                continue
             tier, num, suf = mm.group(1), mm.group(2), mm.group(3)
             canon = f"Intel Core Ultra {tier} {num}{suf.upper()}"
             return CpuNorm(canon, True, f"Intel Core Ultra {tier}", None)
 
         if kind == "corei":
-            mm = re.search(r"i([3579])[\- ]?(\d{4})([a-z]{0,2})", tok)
+            # Capture the FULL alphanumeric tail ("1005g1" → num='1005',
+            # suf='G1'); the old 4-digit-only split silently dropped trailing
+            # SKU digits. Generation is read from the leading digits only.
+            mm = re.search(r"i([3579])[\s\-]?(\d{4,5})([a-z0-9]{0,2})", tok)
+            if not mm:
+                continue
             tier, num, suf = mm.groups()
-            if num.startswith(("10", "11", "12", "13", "14")):
-                gen: int | None = int(num[:2])
-            elif num[0] in "6789":
-                gen = int(num[0])
-            else:
-                gen = None
             canon = f"Intel Core i{tier}-{num}{suf.upper()}"
-            return CpuNorm(canon, True, f"Intel Core i{tier}", gen)
+            return CpuNorm(canon, True, f"Intel Core i{tier}", _intel_gen(num))
 
         if kind == "ryzen":
             mm = re.search(r"ryzen[\- ]?([3579])[\- ]?(\d{4})([a-z]{0,3})", tok)
+            if not mm:
+                continue
             tier, num, suf = mm.groups()
             canon = f"AMD Ryzen {tier} {num}{suf.upper()}"
             return CpuNorm(canon, True, f"AMD Ryzen {tier}", int(num[0]))
 
         if kind == "ryshort":
             mm = re.search(r"[ry]([3579])[\- ](\d{4})([a-z]{0,3})", tok)
+            if not mm:
+                continue
             tier, num, suf = mm.groups()
             canon = f"AMD Ryzen {tier} {num}{suf.upper()}"
             return CpuNorm(canon, True, f"AMD Ryzen {tier}", int(num[0]))
@@ -221,36 +277,41 @@ def normalize_cpu(text: str | None) -> CpuNorm:
                     "pentium": "Intel Pentium", "celeron": "Intel Celeron",
                     "atom": "Intel Atom"}[kind]
             rest = re.sub(r"^(?:" + kind + r")[\- ]*", "", tok).strip()
-            rest = re.sub(r"(?i)\b(n|g|i)?(\d{2,4}[a-z]{0,2})\b", lambda mm: (mm.group(1) or "").upper() + mm.group(2), rest)
-            return CpuNorm(f"{word} {rest}".strip(), True, word, None)
+            # Uppercase the SKU letter prefix ("e5"/"n3540" → "E5"/"N3540"),
+            # keep model digits as-is.
+            rest = re.sub(
+                r"^([a-z])(\d.*)$", lambda mm: mm.group(1).upper() + mm.group(2), rest
+            )
+            canon = f"{word} {rest}".strip() if rest else word
+            return CpuNorm(canon, True, word, None)
 
         if kind == "athl":
             mm = re.search(r"athlon(?:[\- ]+(silver|gold|black))?(?:[\- ]?(\d{3,4}))?", tok)
+            if not mm:
+                continue
             tier_word = (mm.group(1) or "").title()
             num = mm.group(2) or ""
             canon = " ".join(x for x in ["AMD Athlon", tier_word, num] if x)
             return CpuNorm(canon, True, "AMD Athlon", None)
 
     # Bare series mention without a model number ("Intel i5", "Ryzen 7").
+    # NOTE: plain string concatenation — the previous implementation used
+    # re.sub backreferences against a template and injected literal \x01
+    # control characters into the canonical name.
     bare = [
-        (r"\bcore[\- ]?ultra[\- ]?([579])\b", "Intel Core Ultra \1", "Intel Core Ultra"),
-        (r"\bi([3579])\b", "Intel Core i\1", "Intel Core i"),
-        (r"\b(?:amd[\- ]+)?ryzen[\- ]?([3579])\b", "AMD Ryzen \1", "AMD Ryzen"),
+        (r"\bcore[\- ]?ultra[\- ]?([579])\b", "Intel Core Ultra ", "Intel Core Ultra"),
+        (r"\bi([3579])\b", "Intel Core i", "Intel Core i"),
+        (r"\b(?:amd[\- ]+)?ryzen[\- ]?([3579])\b", "AMD Ryzen ", "AMD Ryzen"),
         (r"\bpentium\b", "Intel Pentium", "Intel Pentium"),
         (r"\bceleron\b", "Intel Celeron", "Intel Celeron"),
         (r"\bathlon\b", "AMD Athlon", "AMD Athlon"),
         (r"\bxeon\b", "Intel Xeon", "Intel Xeon"),
     ]
-    for rx, tmpl, family in bare:
+    for rx, prefix, family in bare:
         m = re.search(rx, low)
         if m:
-            groups = [g for g in m.groups()]
-            canon = re.sub(
-                r"\\(\d)",
-                lambda mm: groups[int(mm.group(1)) - 1] or "",
-                tmpl,
-            )
-            canon = re.sub(r"\s+", " ", canon).strip()
+            captured = next((g for g in m.groups() if g), "")
+            canon = re.sub(r"\s+", " ", prefix + captured).strip()
             return CpuNorm(canon, True, family, None)
 
     # Something Intel/AMD-ish but unrecognized → keep raw candidate, flag it.
@@ -287,17 +348,54 @@ def cpu_is_apple_silicon(cpu: CpuNorm) -> bool:
 
 
 # --------------------------------------------------------------------------- #
-# GPU normalization
+# GPU normalization (PRD §9: GTX ≠ RTX ≠ "better just because NVIDIA")
 # --------------------------------------------------------------------------- #
 
-_RADEON_RX_RE = re.compile(r"\bradeon\s+rx\s*(\d{3,4})\s*(xt|m|laptop)?\b", re.IGNORECASE)
-_RADEON_VEGA_RE = re.compile(r"\bvega\s*(\d{2,3})\b", re.IGNORECASE)
-_INTEGRADED_RE = re.compile(
-    r"\b(intel\s+(?:hd|uhd|iris(?:\s?xe)?|arc)\s*[a-z0-9]*|"
-    r"uhd\s+graphics|hd\s+graphics\s*\d*|iris\s+xe(?:\s+graphics)?|"
-    r"radeon\s+(?:vega|r\d{2,3})\s*graphics|asus\s+nvidia)\b",
+_RTX_RE = re.compile(r"\brtx[\s\-]*(\d{3,4})\s*(ti|super)?\b", re.IGNORECASE)
+_GTX_RE = re.compile(r"\bgtx[\s\-]*(\d{3,4})\s*(ti|max)?\b", re.IGNORECASE)
+_MX_RE = re.compile(r"\bmx[\s\-]*(\d{3})\b", re.IGNORECASE)
+_QUADRO_RE = re.compile(r"\bquadro[\s\-]+([a-z]?\d{2,4}[a-z]?)\b", re.IGNORECASE)
+_TESLA_RE = re.compile(r"\btesla[\s\-]+([a-z]?\d{2,4})\b", re.IGNORECASE)
+_RADEON_RX_RE = re.compile(
+    r"\bradeon[\s\-]+rx[\s\-]*(\d{3,4})\s*(xt\s*xx|xt|xe|m|laptop)?\b", re.IGNORECASE
+)
+#: AMD iGPUs: "Radeon Vega 8 Graphics", "AMD Radeon R5 Graphics",
+#: "Radeon 610 Graphics", bare "Vega 10" / "Ryzen with Radeon Graphics".
+#: (No trailing \b — the match legitimately ends inside the word "Graphics";
+#: RX dGPUs are matched earlier so they never reach this pattern.)
+_AMD_IGPU_RE = re.compile(
+    r"\b(?:(?:radeon[\s\-]+)?vega[\s\-]*(\d{2,3})(?:[\s\-]+graphics)?"
+    r"|radeon[\s\-]+r(\d{2})[\s\-]+graphics"
+    r"|radeon[\s\-]+(\d{2,3}m?)[\s\-]+graphics)",
     re.IGNORECASE,
 )
+_INTEL_IGPU_RE = re.compile(
+    r"\bintel[\s\-]+"
+    r"(?:(hd|uhd|iris\s*xe|iris|arc)[\s\-]*(?:graphics[\s\-]*)?(\d{2,4}[a-z]{0,3})?"
+    r"|(?:uhd|hd)\s+graphics)",
+    re.IGNORECASE,
+)
+_IRIS_XE_RE = re.compile(r"\biris[\s\-]+xe(?:[\s\-]+graphics)?\b", re.IGNORECASE)
+_ARC_RE = re.compile(r"\bintel[\s\-]*arc[\s\-]*(a\d{3})?\b", re.IGNORECASE)
+
+#: Canonical spellings for bare integrated-graphics mentions.
+_CANON_INTEL_GPU = {
+    "hd": "Intel HD Graphics",
+    "uhd": "Intel UHD Graphics",
+    "iris": "Intel Iris Graphics",
+    "iris xe": "Intel Iris Xe Graphics",
+}
+
+
+def _rtx_family(model: str) -> str:
+    """RTX generation family: 3050→'RTX 30', 4060→'RTX 40', 2070→'RTX 20'.
+
+    Bug fixed: the old code did f\"RTX {model[:2]}0\" which produced 'RTX 300'
+    for a 3050 and mangled every 4-digit model.
+    """
+    if len(model) >= 3:
+        return f"RTX {model[:-2]}" if len(model) == 4 else f"RTX {model[:2]}"
+    return "RTX"
 
 
 def normalize_gpu(text: str | None) -> GpuNorm:
@@ -305,53 +403,112 @@ def normalize_gpu(text: str | None) -> GpuNorm:
 
     Absence of any GPU mention → (None, recognized=False, is_dedicated=None):
     the caller must treat this as *unknown*, not as "no GPU" (PRD §8.3).
+    Integrated parts are explicitly flagged ``is_dedicated=False`` so that no
+    downstream heuristic mistakes Iris Xe/UHD/HD/Vega for a discrete card.
+    Never raises (§18).
     """
+    try:
+        return _normalize_gpu_inner(text)
+    except Exception:
+        return GpuNorm(None, False, None)
+
+
+def _normalize_gpu_inner(text: str | None) -> GpuNorm:
     t = clean_text(text)
     if not t:
         return GpuNorm(None, False, None)
 
-    # Dedicated NVIDIA RTX/GTX (normalize spacing: "RTX3050" → RTX 3050)
-    squished = re.sub(r"(?i)\b(rtx|gtx)\s*(\d{3,4})", r"\1 \2", t)
-    m = re.search(r"\brtx\s*(\d{3,4})\s*(ti|super)?\b", squished, re.IGNORECASE)
-    if m:
-        model = m.group(1)
-        variant = (m.group(2) or "").title()
-        suffix = " Laptop" if "laptop" not in squished.lower() and "mobile" not in squished.lower() else ""
-        canonical = f"NVIDIA GeForce RTX {model}{' ' + variant if variant else ''}{suffix}"
-        return GpuNorm(canonical, True, True, f"RTX {model[:2]}0")
+    low = t.lower()
+    # Normalize spacing so "RTX3050"/"RTX-3050" all match ("PRD §8.2").
+    squished = re.sub(r"\b(rtx|gtx|mx)[\s\-]*(\d{3,4})", r"\1 \2", t, flags=re.IGNORECASE)
+    is_laptop_ctx = "laptop" in low or "mobile" in low
 
-    m = re.search(r"\bgtx\s*(\d{3,4})\s*(ti|max)?\b", squished, re.IGNORECASE)
+    # --- Dedicated NVIDIA -------------------------------------------------- #
+    m = _RTX_RE.search(squished)
     if m:
         model, variant = m.group(1), (m.group(2) or "").title()
-        canonical = f"NVIDIA GeForce GTX {model}{' ' + variant if variant else ''} Laptop"
-        return GpuNorm(canonical, True, True, f"GTX {model}")
+        suffix = " Laptop" if not is_laptop_ctx else ""
+        canonical = f"NVIDIA GeForce RTX {model}{' ' + variant if variant else ''}{suffix}"
+        return GpuNorm(canonical, True, True, _rtx_family(model))
 
-    m = _RADEON_RX_RE.search(squished)
+    m = _GTX_RE.search(squished)
+    if m:
+        model, variant = m.group(1), (m.group(2) or "").title()
+        suffix = " Laptop" if not is_laptop_ctx else ""
+        canonical = f"NVIDIA GeForce GTX {model}{' ' + variant if variant else ''}{suffix}"
+        # GTX family = hundreds digit series ("GTX 16", "GTX 10"), not full model.
+        return GpuNorm(canonical, True, True, f"GTX {model[:-2]}" if len(model) >= 3 else "GTX")
+
+    m = _MX_RE.search(squished)
+    if m:  # MX150/MX250/MX350/MX450 — entry-level but genuinely *dedicated*.
+        return GpuNorm(f"NVIDIA GeForce MX{m.group(1)}", True, True, "GeForce MX")
+
+    m = _QUADRO_RE.search(t)
+    if m:
+        return GpuNorm(f"NVIDIA Quadro {m.group(1).upper()}", True, True, "Quadro")
+
+    m = _TESLA_RE.search(t)
+    if m:
+        return GpuNorm(f"NVIDIA Tesla {m.group(1).upper()}", True, True, "Tesla")
+
+    # --- Dedicated AMD ----------------------------------------------------- #
+    m = _RADEON_RX_RE.search(t)
     if m:
         model, variant = m.group(1), (m.group(2) or "")
-        canonical = f"AMD Radeon RX {model}{' ' + variant.upper() if variant else ''}"
-        return GpuNorm(canonical, True, True, f"RX {model}")
+        v = variant.upper().replace(" ", "")
+        disp = f"{model}{variant.replace('xt xx', 'XTX').title() if 'xt' in variant.lower() else ''}"
+        # rebuild cleanly: number + spaced capitalized suffix ("6600M", "6600 XT")
+        canon_num = model
+        canon = f"AMD Radeon RX {canon_num}{' ' + v.title().replace('Xtx', 'XTX') if v else ''}"
+        return GpuNorm(canon, True, True, f"RX {canon_num[:2]}")
 
-    m = re.search(r"\bquadro\s+([a-z0-9 ]{2,12})\b", squished, re.IGNORECASE)
+    # --- Integrated graphics (must be checked BEFORE generic word fallbacks) - #
+    # Order matters: "iris xe" first so it isn't flattened to plain Iris.
+    m = _IRIS_XE_RE.search(t)
     if m:
-        return GpuNorm(f"NVIDIA Quadro {m.group(1).strip().upper()}", True, True, "Quadro")
+        return GpuNorm("Intel Iris Xe Graphics", True, False, "Intel Iris Xe")
 
-    # Integrated graphics explicitly named
-    m = _INTEGRADED_RE.search(t)
+    m = _INTEL_IGPU_RE.search(t)
     if m:
-        raw = clean_text(m.group(0)).title().replace("Iris Xe", "Iris Xe")
-        canonical = raw if raw.lower().startswith("intel") else f"Intel {raw}" if "hd " in raw.lower() or "uhd" in raw.lower() else raw
+        kind = (m.group(1) or "").lower().replace("  ", " ").strip()
+        num = (m.group(2) or "").upper()
+        if kind.startswith("iris"):
+            kind = "iris xe" if "xe" in kind else "iris"
+        base = _CANON_INTEL_GPU.get(kind, "Intel Graphics")
+        canonical = f"{base} {num}".strip() if num and base != "Intel Iris Xe Graphics" else base
         return GpuNorm(canonical, True, False, canonical)
 
-    m = _RADEON_VEGA_RE.search(t)
-    if m:
-        return GpuNorm(f"AMD Vega {m.group(1)} (integrated)", True, False, "Vega")
+    m = _ARC_RE.search(t)
+    if m:  # Intel Arc A-series in laptops is a discrete dGPU.
+        num = (m.group(1) or "").upper()
+        canon = f"Intel Arc{' ' + num if num else ''}"
+        return GpuNorm(canon, True, bool(num), canon)
 
-    # "dedicated gpu"/"dual graphics" hints without a model
-    low = t.lower()
-    if re.search(r"\bdedicirana|dedicated\s+gpu\b|\beksterna\s+grafika\b", low):
+    m = _AMD_IGPU_RE.search(t)
+    if m:
+        vega, rnum, plain = m.group(1), m.group(2), m.group(3)
+        if rnum:
+            return GpuNorm(f"AMD Radeon R{rnum} Graphics", True, False, f"Radeon R{rnum}")
+        if vega and len(vega) <= 2:  # "Vega 8", "Vega 10" — AMD iGPU generation
+            return GpuNorm(f"AMD Radeon Vega {vega} Graphics", True, False, "Radeon Vega")
+        if vega:                     # "Radeon 610 Graphics"-style number
+            return GpuNorm(f"AMD Radeon {vega} Graphics", True, False, "Radeon Graphics")
+        if plain:
+            return GpuNorm(f"AMD Radeon {plain.upper()} Graphics", True, False, "Radeon Graphics")
+
+    # Bare "radeon graphics" with no model number → modern AMD iGPU branding.
+    if re.search(r"\bradeon\s+graphics\b", low):
+        return GpuNorm("AMD Radeon Graphics", True, False, "Radeon Graphics")
+
+    # Any other bare "radeon" mention without a model → ambiguous family;
+    # flag integrated-likely but unrecognized-model (never claim it's dGPU).
+    if "radeon" in low and not _RADEON_RX_RE.search(t):
+        return GpuNorm("AMD Radeon Graphics", False, False, "Radeon Graphics")
+
+    # --- Language hints without a model ------------------------------------ #
+    if re.search(r"\bdedicirana\b|\bdedicated\s+gpu\b|\beksterna\s+grafika\b|\bdiscrete\s+graphic", low):
         return GpuNorm(None, True, True)
-    if re.search(r"\bintegr(i|is)ran(a|o)\b|integrated\s+graphics", low):
+    if re.search(r"\bintegr(i|is)ran(a|o)\b|integrated\s+graphics|\bintegrisana\b", low):
         return GpuNorm(None, True, False)
 
     return GpuNorm(None, False, None)
@@ -684,7 +841,8 @@ def parse_posted_datetime(text: str | None, *, now: datetime | None = None) -> d
         return None
 
 
-_UTC = __import__("datetime").timezone.utc
+_UTC = timezone.utc  # module-level constant (was defined *after* its uses via a
+                     # runtime __import__ hack — NameError-class bug, PRD §18)
 
 
 def _utcnow() -> datetime:
