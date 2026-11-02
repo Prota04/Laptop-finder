@@ -518,13 +518,27 @@ def _normalize_gpu_inner(text: str | None) -> GpuNorm:
 # RAM / storage (PRD §8.2 examples: "16GB DDR4" → ram_gb=16)
 # --------------------------------------------------------------------------- #
 
+#: Unit is mandatory: a bare number ("… 512 SSD") is storage, never RAM.
 _RAM_RE = re.compile(
-    r"\b(\d{1,3})\s*(?:gb|g)\b(?![b/s])[^,.;)]{0,14}?\b(ddr[345]lp?|ddr[345]|lpddr[345]x?)?\b",
+    r"\b(\d{1,3})\s*(?:gb|g)(?![b/s])[^,.;)]{0,14}?\b(ddr[345]lp?|ddr[345]|lpddr[345]x?)?\b",
     re.IGNORECASE,
 )
 _RAM_WORD_RE = re.compile(r"\b(?:ram|memori[jy]e?)\s*[:\-]?\s*(\d{1,3})\s*(?:gb|g)?\b", re.IGNORECASE)
+#: NOTE: the capacity group requires a word boundary *after* the digits so a
+#  glued drive form ("512SSD") captures the FULL number (without it the regex
+#  matched num='5' and the value died in the plausible-range check).
 _STORAGE_CAPACITY_RE = re.compile(
-    r"\b(\d{2,4})\s*(tb|gb|terabajta?|gigabajta?)?\b(?!\s*(?:ram|ddr))", re.IGNORECASE
+    # NOTE: the capacity group requires a word boundary *after* the digits —
+    # without it "512SSD" matches as num='5' and dies in the range check.
+    # The unit is captured through an optional single-space/separator
+    # ("256 GB", "256GB", "512-GB") but never across multiple spaces
+    # ("16 GB RAM" must stay out); the lookahead rejects RAM jargon.
+    # The unit may glue straight onto the digits ("512GBSSD") or sit behind
+    # one space/hyphen ("256 GB"); TB is listed first so "1TBHDD" captures
+    # the unit instead of leaving a dangling "HDD".
+    r"\b(\d{2,4})\b(?:([ \t-]?)(?:tb|terabajta?|gb|gigabajta?))?"
+    r"(?!\s*(?:ram|ddr))",
+    re.IGNORECASE,
 )
 _SSD_RE = re.compile(r"\b(ssd|nvme|m[.\-]?2|sata\s*ssd|pcie)\b", re.IGNORECASE)
 _HDD_RE = re.compile(r"\b(hdd|seagate|toshiba\s*(?:laptop)?\s*h[dk]?d|hard\s*(?:drive|disk)|mecani[sš]ki)\b", re.IGNORECASE)
@@ -616,17 +630,48 @@ def normalize_ram(text: str | None) -> int | None:
     # window for any drive word, which silently discarded valid RAM values in
     # titles like "i5 8250U 8GB 256 SSD" where "SSD" merely happens to appear
     # near "8GB" but belongs to the separate "256" storage token.
-    _GLUED_DRIVE_TAIL_RE = re.compile(r"\s*(?:ssd|hdd|nvme|m[.\-]?2|pcie)\b", re.IGNORECASE)
+    _GLUED_DRIVE_TAIL_RE = re.compile(
+        r"(?:\s|-)?(?:tb|gb|terabajta?|gigabajta?)?\s*(?:ssd|hdd|nvme|m[.\-]?2|pcie)\b",
+        re.IGNORECASE,
+    )
+
+    def _tail_is_drive_capacity(tail: str) -> bool:
+        """True iff a drive word attaches *directly* to this number's tail.
+
+        Accepts "", "SSD", " SSD", " GB SSD", "-SSD", " 2.5 HDD", " 1TB"
+        (the drive word attaches directly to this number, or a TB unit
+        follows it). Rejects " 256 SSD" — there the drive word belongs to
+        the separate "256" token, so "<N>GB" remains valid RAM.
+        """
+        return bool(re.match(
+            r"(?:[ \t\u00a0-]?)(?:ssd|hdd|nvme|m[.\-]?2|pcie)\b"          # " SSD"/"SSD"
+            r"|(?:[ \t\u00a0-]?)(?:tb|terabajta?)\s*(?:h[dk]d)?(?:\b|$)"  # " 1TB"
+            r"|\s*(?:tb|terabajta?|gb|gigabajta?)?\s*"                     # " GB SSD"
+            r"(?:ssd|hdd|nvme|m[.\-]?2|pcie)\b"
+            r"|\s*[\d.,]+\s*(?:\"|''|in\b|[\"”])",                        # " 2.5\" screen
+            tail,
+            re.IGNORECASE,
+        ))
 
     best: int | None = None
     for m in _RAM_RE.finditer(t):
         val = int(m.group(1))
-        if _GLUED_DRIVE_TAIL_RE.match(t[m.end():]):
+        tail = t[m.end():]
+        if _GLUED_DRIVE_TAIL_RE.match(tail):
             continue
-        # Bare-number form of the same token ("8GB256 SSD": the "256" run is
-        # what actually carries the drive word, so keep the 8).
-        if re.match(r"\d{1,4}(?=\s*(?:ssd|hdd|nvme|m[.\-]?2|pcie)\b)", t[m.end():], re.IGNORECASE):
-            continue
+        # Glued digit form of a storage token ("8GB256 SSD": the "256" run is
+        # what actually carries the drive word… unless a unit follows it, as
+        # in "8GB256GB SSD" where 256 *is* the storage and 8 must not win).
+        gm = re.match(
+            r"\d{1,4}((?:[ \t\u00a0-])?(?:tb|terabajta?|gb|gigabajta?))?"
+            r"(?:[ \t\u00a0-]?)(?:ssd|hdd|nvme|m[.\-]?2|pcie)\b",
+            tail, re.IGNORECASE)
+        if gm:
+            # Glued run WITHOUT a unit ("8GB256 SSD") is the drive's own
+            # capacity → this "<N>GB" is not RAM. WITH a unit ("8GB256GB
+            # SSD") the run is a separate storage token → keep evaluating.
+            if not gm.group(1):
+                continue
         # Plausible RAM sizes are powers of two between 1 and 192.
         if val in (1, 2, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192):
             best = max(best or 0, val)
@@ -651,13 +696,48 @@ def normalize_storage(text: str | None) -> StorageNorm:
     candidates: list[tuple[int, bool]] = []  # (gb, is_ssd_side)
     for m in _STORAGE_CAPACITY_RE.finditer(t):
         num = int(m.group(1))
-        unit = (m.group(2) or "").lower()
+        unit = (m.group(3) or "").lower()
+        # a captured unit must not sit behind real whitespace ("16 GB RAM")
+        if m.group(2) and m.group(2).strip():
+            unit = ""
         tail = t[m.end():].lower()
         if not unit:
             # Unit-less number: accept it only when a drive-type word sits
             # immediately after ("512 ssd", "256 nvme m.2") — otherwise the
             # bare number is RAM ("16GB RAM 512"), a screen size, or noise.
-            if not re.match(r"\s*(ssd|hdd|nvme|m[.\-]?2|pcie)\b", tail):
+            if not re.match(
+                r"(?:\s|-)?(?:(?:ssd|hdd|nvme|m[.\-]?2|pcie)\b"
+                r"|(?:tb|terabajta?)\s*(?:h[dk]d)?(?:\b|$))",
+                tail,
+            ):
+                continue
+        elif re.fullmatch(r"gb|gigabajta?", unit):
+            # A "<N>GB" run with no drive word attached directly to *it* is a
+            # memory mention, not capacity ("8GB 256 SSD": the SSD belongs to
+            # the separate 256 token). Same attach rule as normalize_ram:
+            # glued ("512GBSSD"), adjacent ("512GB SSD") or qualifying the
+            # immediately-following capacity ("512GB 2.5 HDD") stay valid.
+            gm = re.match(
+                r"\d{1,4}((?:[ \t\u00a0-])?(?:tb|terabajta?|gb|gigabajta?))?"
+                r"(?:[ \t\u00a0-]?)(?:ssd|hdd|nvme|m[.\-]?2|pcie)\b",
+                tail, re.IGNORECASE)
+            if gm:
+                # Glued run WITH its own unit ("8GB256GB SSD") is separate
+                # storage → keep this "<N>GB" candidate; without a unit
+                # ("8GB256 SSD") it *is* this number's drive → skip.
+                if not gm.group(1):
+                    continue
+            elif not (
+                # drive word attaches directly ("512GB SSD", "512GBSSD")
+                re.match(r"(?:[ \t\u00a0-]?)(?:ssd|hdd|nvme|m[.\-]?2|pcie)\b",
+                         tail, re.IGNORECASE)
+                # TB form follows ("3TB HDD", "1TB", "2 terabajta hdd")
+                or re.match(r"(?:[ \t\u00a0-]?)(?:tb|terabajta?)\s*(?:h[dk]d)?(?:\b|$)",
+                            tail, re.IGNORECASE)
+                # disk geometry right after the unit ("512 GB 2.5 HDD")
+                or re.match(r"\s*[\d.,]+\s*(?:\"|''|in\b|[\"”])",
+                            tail, re.IGNORECASE)
+            ):
                 continue
         surrounding = t[m.start(): m.end() + 14].lower()
         is_tb = unit.startswith("tb") or unit.startswith("tera") or num in (1, 2, 4) and not unit and "tb" in surrounding
@@ -670,8 +750,7 @@ def normalize_storage(text: str | None) -> StorageNorm:
         candidates.append((gb, side_ssd if (has_ssd or has_hdd) else False))
 
     if not candidates:
-        # Glued forms with no space: "512SSD", "1TBHDD" (\b can't fire between
-        # digit and letter, so match explicitly).
+        # Safety net for exotic glued spellings the main regex missed.
         for m in re.finditer(r"(?<![\w.])(\d{2,4})\s*(ssd|hdd|nvme)\b", t, re.IGNORECASE):
             candidates.append((int(m.group(1)), m.group(2).lower() != "hdd"))
 
