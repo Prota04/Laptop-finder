@@ -38,7 +38,18 @@ def base_config_dict() -> dict:
         "currency": "BAM",
         "timezone": "Europe/Sarajevo",
         "database": {"path": "data/test.db"},
-        "source": {"base_url": "https://www.olx.ba"},
+        "sources": [
+            {
+                "name": "olx_ba",
+                "adapter_type": "olx",
+                "enabled": True,
+                "base_url": "https://www.olx.ba",
+                "currency": "BAM",
+                "target_shipping_country": "BA",
+            }
+        ],
+        "exchange_rates": {"base_currency": "EUR", "rates": {"EUR": 1.0, "BAM": 0.51129}},
+        "customs": {"enabled": True, "destination_country": "BA"},
         "nanoreview": {"enabled": True},
         "scoring": {"default_profile": "Best Value Laptop"},
         "notification": {"enabled": True, "channels": ["console"]},

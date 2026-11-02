@@ -30,7 +30,15 @@ class TestLoadValidConfig:
         assert cfg.currency == "BAM"
         assert cfg.timezone == "Europe/Sarajevo"
         assert cfg.database.path == "data/deals.db"
-        assert cfg.source.base_url == "https://www.olx.ba"
+        assert len(cfg.sources) >= 1
+        olx = cfg.get_source("olx_ba")
+        assert olx is not None
+        assert olx.base_url == "https://www.olx.ba"
+        assert olx.adapter_type == "olx"
+        assert olx.enabled is True
+        assert olx.currency == "BAM"
+        assert olx.target_shipping_country == "BA"
+        assert cfg.primary_source.name == "olx_ba"
         assert cfg.nanoreview.cpu_cache_ttl_days == 365
         assert cfg.nanoreview.request_delay_seconds == 3.0
         assert cfg.notification.minimum_score == 75
