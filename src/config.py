@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from pathlib import Path
 from typing import Any, Literal
 
@@ -84,13 +85,25 @@ class RetryConfig(BaseModel):
 
 
 class SourceConfig(BaseModel):
-    """OLX source settings (PRD §6, §23 "source")."""
+    """One marketplace source (multi-source architecture; PRD §23 "source").
+
+    Each entry describes a single site the Scheduler should poll — olx.ba,
+    ekupi.ba, laptopi.ba, ebay.com … Concrete adapters bind to ``adapter_type``.
+    Rate limits are per-site so enabling more sources never turns into
+    aggressive scraping against any one host (PRD §3.1/§6.5).
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    name: str = Field(min_length=1)            # unique id, e.g. "olx_ba"
+    adapter_type: Literal["olx", "ekupi", "laptopi", "ebay"] = "olx"
+    enabled: bool = True
     base_url: str = "https://www.olx.ba"
     category: str = "laptops"
     region: str = "BiH"
+    currency: str = "BAM"                      # native ad currency (ISO-4217)
+    target_shipping_country: str = "BA"        # ship-to filter for intl sites
+    international: bool = False                # cross-border -> customs/shipping logic
     max_pages: int = Field(default=3, ge=1, le=20)
     request_timeout_seconds: float = Field(default=20.0, gt=0, le=120)
     delay_between_requests_seconds: float = Field(default=5.0, ge=0)
@@ -98,12 +111,40 @@ class SourceConfig(BaseModel):
     user_agent: str = "OLX-Laptop-Deal-Tracker/0.1 (personal use; low frequency)"
     retry: RetryConfig = Field(default_factory=RetryConfig)
 
+    @field_validator("name")
+    @classmethod
+    def _check_name(cls, v: str) -> str:
+        cleaned = v.strip().lower().replace("-", "_").replace(".", "_")
+        if not re.fullmatch(r"[a-z0-9_]+", cleaned):
+            raise ValueError(
+                f"sources[].name '{v}' must be a slug ([a-z0-9_], e.g. 'olx_ba')"
+            )
+        return cleaned
+
     @field_validator("base_url")
     @classmethod
     def _check_base_url(cls, v: str) -> str:
         v = v.rstrip("/")
         if not v.startswith(("http://", "https://")):
-            raise ValueError("source.base_url must start with http:// or https://")
+            raise ValueError("sources[].base_url must start with http:// or https://")
+        return v
+
+    @field_validator("currency")
+    @classmethod
+    def _check_currency(cls, v: str) -> str:
+        v = v.strip().upper()
+        if not re.fullmatch(r"[A-Z]{3}", v):
+            raise ValueError("sources[].currency must be a 3-letter ISO-4217 code")
+        return v
+
+    @field_validator("target_shipping_country")
+    @classmethod
+    def _check_country(cls, v: str) -> str:
+        v = v.strip().upper()
+        if not re.fullmatch(r"[A-Z]{2}", v):
+            raise ValueError(
+                "sources[].target_shipping_country must be a 2-letter ISO-3166 code"
+            )
         return v
 
     @field_validator("delay_between_requests_seconds")
@@ -116,6 +157,79 @@ class SourceConfig(BaseModel):
                 v,
             )
         return v
+
+
+class ExchangeRatesConfig(BaseModel):
+    """Static FX table normalizing every source currency to EUR (base=1.0).
+
+    MVP keeps rates in config (no live FX API); values are "1 <unit> = X EUR".
+    BAM peg ≈ 0.51129. Missing currencies make adapters leave normalized
+    prices null rather than guessing (fail-safe, PRD §18).
+    """
+
+    model_config = ConfigDict(extra="allow", frozen=True)
+
+    base_currency: str = "EUR"
+    rates: dict[str, float] = Field(
+        default_factory=lambda: {"EUR": 1.0, "BAM": 0.51129, "USD": 0.92, "GBP": 1.15}
+    )
+
+    @field_validator("rates")
+    @classmethod
+    def _check_rates(cls, v: dict[str, float]) -> dict[str, float]:
+        bad = {k: x for k, x in v.items() if x <= 0}
+        if bad:
+            raise ValueError(f"exchange rate(s) must be > 0: {bad}")
+        return {k.upper(): float(x) for k, x in v.items()}
+
+    def to_eur(self, amount: float | None, currency: str) -> float | None:
+        """Pure lookup conversion; returns None when unknown/negative."""
+        if amount is None or amount < 0:
+            return None
+        rate = self.rates.get(currency.upper())
+        if rate is None:
+            return None
+        return round(amount * rate, 2)
+
+
+class CustomsConfig(BaseModel):
+    """Import-duty/VAT buffer for international purchases into BiH.
+
+    Flat percentage estimates only (PRD §12.5 reseller intuition applies the
+    same conservatism): US/UK ≈ 10%, CN ≈ 15%; EU-origin defaults to 0 since
+    EU→BiH laptop imports typically carry no duty for personal use. Adapters
+    pick the origin rate by seller country; unknown origins use ``default_rate``.
+    """
+
+    model_config = ConfigDict(extra="allow", frozen=True)
+
+    enabled: bool = True
+    destination_country: str = "BA"
+    #: Origin-country ISO-2 -> combined customs+VAT buffer as a fraction.
+    rates: dict[str, float] = Field(
+        default_factory=lambda: {"US": 0.10, "UK": 0.10, "CN": 0.15}
+    )
+    default_rate: float = Field(default=0.10, ge=0.0, le=1.0)
+    exempt_countries: list[str] = Field(
+        default_factory=lambda: ["BA"]  # domestic listings pay nothing
+    )
+
+    @field_validator("rates")
+    @classmethod
+    def _check_rates(cls, v: dict[str, float]) -> dict[str, float]:
+        bad = {k: x for k, x in v.items() if not (0.0 <= x <= 1.0)}
+        if bad:
+            raise ValueError(f"customs rates must be fractions in [0,1]: {bad}")
+        return {k.upper(): float(x) for k, x in v.items()}
+
+    def rate_for_origin(self, origin_country: str | None) -> float:
+        """Pure lookup: buffer fraction for goods shipped from ``origin_country``."""
+        if not self.enabled or origin_country is None:
+            return 0.0 if origin_country is None else self.default_rate
+        oc = origin_country.strip().upper()
+        if oc in {c.upper() for c in self.exempt_countries}:
+            return 0.0
+        return self.rates.get(oc, self.default_rate)
 
 
 class ScoreNormalizationConfig(BaseModel):
@@ -324,7 +438,11 @@ class AppConfig(BaseModel):
     timezone: str = "Europe/Sarajevo"
     database: DatabaseConfig = Field(default_factory=DatabaseConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
-    source: SourceConfig = Field(default_factory=SourceConfig)
+    # --- multi-source pivot ------------------------------------------------
+    sources: list[SourceConfig] = Field(default_factory=list)
+    exchange_rates: ExchangeRatesConfig = Field(default_factory=ExchangeRatesConfig)
+    customs: CustomsConfig = Field(default_factory=CustomsConfig)
+    # ------------------------------------------------------------------------
     nanoreview: NanoReviewConfig = Field(default_factory=NanoReviewConfig)
     scoring: ScoringConfig = Field(
         default_factory=lambda: ScoringConfig(default_profile="Best Value Laptop")
@@ -332,9 +450,42 @@ class AppConfig(BaseModel):
     notification: NotificationConfig = Field(default_factory=NotificationConfig)
     profiles: list[SearchProfile] = Field(default_factory=list)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _upgrade_legacy_source(cls, data: Any) -> Any:
+        """Accept the pre-pivot single ``source`` object as one-element list."""
+        if isinstance(data, dict) and "source" in data and "sources" not in data:
+            data = dict(data)
+            legacy = data.pop("source") or {}
+            if isinstance(legacy, dict):
+                legacy = {**legacy, "name": legacy.get("name", "olx_ba")}
+            else:  # already a SourceConfig instance
+                legacy = legacy.model_copy(update={"name": "olx_ba"}).model_dump()
+            data["sources"] = [legacy]
+        return data
+
     @model_validator(mode="after")
     def _cross_section_checks(self) -> "AppConfig":
         errors: list[str] = []
+
+        names = [s.name for s in self.sources]
+        dupes = sorted({n for n in names if names.count(n) > 1})
+        if dupes:
+            errors.append(f"duplicate source names: {dupes}")
+
+        enabled = [s for s in self.sources if s.enabled]
+        if not enabled:
+            logger.warning(
+                "No enabled sources in config — the pipeline will fetch nothing."
+            )
+        for s in enabled:
+            if s.international and s.currency not in self.exchange_rates.rates:
+                logger.warning(
+                    "source '%s' currency %s missing from exchange_rates; its prices "
+                    "cannot be normalized to EUR.",
+                    s.name,
+                    s.currency,
+                )
 
         # A default profile that doesn't exist is a config *mistake*; an empty
         # profile list may simply mean "nothing configured yet" (fresh install,
@@ -345,10 +496,10 @@ class AppConfig(BaseModel):
                 f"any profile name {[p.name for p in self.profiles]}"
             )
 
-        names = [p.name for p in self.profiles]
-        dupes = sorted({n for n in names if names.count(n) > 1})
-        if dupes:
-            errors.append(f"duplicate profile names: {dupes}")
+        pnames = [p.name for p in self.profiles]
+        pdupes = sorted({n for n in pnames if pnames.count(n) > 1})
+        if pdupes:
+            errors.append(f"duplicate profile names: {pdupes}")
 
         if "telegram" in self.notification.channels:
             if self.notification.telegram.resolve_credentials() is None:
@@ -377,6 +528,22 @@ class AppConfig(BaseModel):
     @property
     def active_profiles(self) -> list[SearchProfile]:
         return [p for p in self.profiles if p.active]
+
+    def get_source(self, name: str) -> SourceConfig | None:
+        return next((s for s in self.sources if s.name == name), None)
+
+    @property
+    def enabled_sources(self) -> list[SourceConfig]:
+        return [s for s in self.sources if s.enabled]
+
+    #: Back-compat accessor used by Module 4 / early code paths.
+    @property
+    def primary_source(self) -> SourceConfig:
+        """First enabled source (falls back to defaults when none configured)."""
+        for s in self.sources:
+            if s.enabled:
+                return s
+        return SourceConfig(name="olx_ba")
 
 
 # --------------------------------------------------------------------------- #
@@ -479,7 +646,9 @@ def load_config(
 __all__ = [
     "AppConfig",
     "ConfigError",
+    "CustomsConfig",
     "DatabaseConfig",
+    "ExchangeRatesConfig",
     "LoggingConfig",
     "NanoReviewConfig",
     "NotificationChannel",
