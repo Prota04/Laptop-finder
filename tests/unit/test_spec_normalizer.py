@@ -23,15 +23,12 @@ class TestRamStorageTailWindow:
         assert stor.type == "SSD"
 
     def test_paired_ram_slash_storage(self):
-        """'Ryzen 5 5500U 16/512' — the pair expands to '16GB RAM 512GB'.
-        RAM=16 parses; the storage half is currently dropped because the
-        GB-branch in normalize_storage demands an attached drive word even
-        for explicit-unit numbers (see TODO)."""
+        """'Ryzen 5 5500U 16/512' — the OLX pair shorthand expands to
+        '16GB RAM 512GB SSD'; RAM=16 and Storage=512 must both parse."""
         text = "Ryzen 5 5500U 16/512"
         assert sn.normalize_ram(text) == 16
-        # TODO(normalizer): expected 512 once the GB branch accepts
-        # explicit-unit numbers without an adjacent drive word.
-        assert sn.normalize_storage(text).capacity_gb is None
+        stor = sn.normalize_storage(text)
+        assert stor.capacity_gb == 512
 
 
 class TestStorageFalsePositives:
@@ -55,9 +52,10 @@ class TestGpuWithRamAndStorage:
         assert gpu.recognized is True
         assert gpu.canonical is not None and "RTX 3060" in gpu.canonical
         assert sn.normalize_ram(text) == 16
-        # TODO(normalizer): expected 512 — same GB-branch limitation as the
-        # 16/512 pair case (bare '512GB' with no attached drive word).
-        assert sn.normalize_storage(text).capacity_gb is None
+        # The bare '512GB' (no attached drive word) is accepted as storage
+        # because it is a plausible disk size corroborated by the smaller
+        # RAM-sized token '16GB'.
+        assert sn.normalize_storage(text).capacity_gb == 512
 
 
 if __name__ == "__main__":
