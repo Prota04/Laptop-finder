@@ -689,16 +689,42 @@ def normalize_storage(text: str | None) -> StorageNorm:
             ):
                 continue
         elif re.fullmatch(r"gb|gigabajta?", unit):
-            # A "<N>GB" run with no drive word attached directly to *it* is a
-            # memory mention, not capacity ("8GB 256 SSD": the SSD belongs to
-            # the separate 256 token). Same attach rule as normalize_ram:
-            # glued ("512GBSSD") or one space/hyphen away ("512GB SSD").
-            if not re.match(
+            # Same attach rule as normalize_ram: a drive word glued to the
+            # number ("512GBSSD") or one space/hyphen away ("512GB SSD")
+            # unambiguously marks this token as capacity.
+            attached = bool(re.match(
                 r"(?:[ \t\u00a0-]?)(?:ssd|hdd|nvme|m[.\-]?2|pcie)\b",
                 tail,
                 re.IGNORECASE,
-            ):
-                continue
+            ))
+            if not attached:
+                # Not attached (e.g. "…16GB RAM 512GB" from the pair shorthand,
+                # or "RTX 3060 16GB 512GB").  The old code discarded every such
+                # token as "a memory mention", which silently lost the storage
+                # half of explicit-unit pairs.  Accept it instead when BOTH:
+                #   * the value is a plausible disk size — a power of two in
+                #     [128, 2048] (128/256/512/1024/2048), so RAM-sized tokens
+                #     like 16GB stay RAM and GPU/model numbers like 2060 can
+                #     never qualify here anyway (they are masked upstream); and
+                #   * another GB token in the same text is clearly RAM: either
+                #     an explicit "RAM"/memory-word mention, or a smaller RAM-
+                #     sized power-of-two GB token ("16GB … 512GB").
+                # Without such corroboration a bare "512GB" stays ambiguous
+                # and is skipped, preserving the false-positive guards.
+                is_disk_size = num in (128, 256, 512, 1024, 2048)
+                has_ram_word = re.search(
+                    r"\b\d{1,3}\s*(?:gb|g)\b[^,.;)]{0,14}?\b(?:ram|memori[jy]e?)\b",
+                    t, re.IGNORECASE,
+                )
+                has_smaller_ram_gb = any(
+                    other.group(1) != m.group(1)
+                    and int(other.group(1)) < num
+                    and int(other.group(1)) in (1, 2, 4, 8, 16, 32, 64)
+                    for other in _STORAGE_CAPACITY_RE.finditer(t)
+                    if (other.group(3) or "").lower() in ("gb", "gigabajta", "gigabajt")
+                )
+                if not (is_disk_size and (has_ram_word or has_smaller_ram_gb)):
+                    continue
         surrounding = t[m.start(): m.end() + 14].lower()
         is_tb = unit.startswith("tb") or unit.startswith("tera") or num in (1, 2, 4) and not unit and "tb" in surrounding
         gb = num * 1000 if is_tb else num
