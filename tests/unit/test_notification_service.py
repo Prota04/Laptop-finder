@@ -54,7 +54,12 @@ def make_app_cfg(notification: dict | None = None) -> AppConfig:
         "nanoreview": {"enabled": True},
         "scoring": {"default_profile": "Best Value Laptop"},
         "notification": {"enabled": True, "channels": ["console"]},
-        "profiles": [{"name": "Best Value Laptop", "active": True}],
+        # SearchProfile requires weights summing to a positive value (PRD §5.2,
+        # enforced by src/config validation — do not weaken it). Minimal valid
+        # single-component weight for these notifier tests.
+        "profiles": [
+            {"name": "Best Value Laptop", "active": True, "weights": {"price_value": 100}}
+        ],
     }
     if notification is not None:
         data["notification"].update(notification)
@@ -131,13 +136,25 @@ class FakeStorage:
     raise_on_check: bool = False
     raise_on_write: bool = False
 
-    def was_notified(self, listing_id: str, channel: str | None = None) -> bool:
+    def was_notified(
+        self, listing_id: str, channel: str | None = None, source: str | None = None
+    ) -> bool:
         if self.raise_on_check:
             raise RuntimeError("db locked")
+        if source is not None:
+            return any(
+                r["listing_id"] == listing_id and r.get("source") == source
+                for r in self.rows
+            )
         return listing_id in self.notified_ids
 
+    def notification_history(self, listing_id: str) -> list[dict]:
+        """Row-level history scoped to one listing id (mirrors real Storage)."""
+        return [r for r in self.rows if r["listing_id"] == listing_id]
+
     def log_notification(
-        self, listing_id, profile_name, channel, score, price_bam, reason="new"
+        self, listing_id, profile_name, channel, score, price_bam, reason="new",
+        source=None,
     ):
         if self.raise_on_write:
             raise RuntimeError("disk full")
@@ -145,6 +162,7 @@ class FakeStorage:
         self.rows.append(
             {
                 "listing_id": listing_id,
+                "source": source,
                 "profile_name": profile_name,
                 "channel": channel,
                 "score": score,
@@ -205,6 +223,7 @@ def test_duplicate_new_deal_is_skipped():
     assert store.rows == []  # nothing re-logged
 
 
+@pytest.mark.asyncio
 async def test_duplicate_batch_skips_only_the_seen_one():
     store = FakeStorage(notified_ids={"L1"})
     svc = NotificationService(make_app_cfg(), store, channels=["console"])
@@ -241,6 +260,7 @@ def test_price_drop_bypasses_duplicate_suppression():
 # --------------------------------------------------------------------------- #
 
 
+@pytest.mark.asyncio
 async def test_telegram_http_error_logged_no_crash(telegram_env, caplog):
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(500, json={"ok": False})
@@ -257,6 +277,7 @@ async def test_telegram_http_error_logged_no_crash(telegram_env, caplog):
     assert store.rows == []
 
 
+@pytest.mark.asyncio
 async def test_telegram_network_exception_logged_no_crash(telegram_env, caplog):
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("telegram unreachable", request=request)
@@ -271,6 +292,7 @@ async def test_telegram_network_exception_logged_no_crash(telegram_env, caplog):
     assert "telegram delivery error" in caplog.text
 
 
+@pytest.mark.asyncio
 async def test_channel_failure_console_still_delivers(telegram_env, caplog):
     """Multi-channel isolation: telegram dies, console still sends + logs."""
 
@@ -294,6 +316,7 @@ async def test_channel_failure_console_still_delivers(telegram_env, caplog):
 # --------------------------------------------------------------------------- #
 
 
+@pytest.mark.asyncio
 async def test_telegram_unconfigured_falls_back_to_console(monkeypatch, caplog):
     monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
     monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
@@ -314,6 +337,7 @@ async def test_telegram_unconfigured_falls_back_to_console(monkeypatch, caplog):
 # --------------------------------------------------------------------------- #
 
 
+@pytest.mark.asyncio
 async def test_telegram_success_sends_payload_and_logs_history(telegram_env):
     seen: list[httpx.Request] = []
 
@@ -372,6 +396,7 @@ def _run_report(coro):
 # --------------------------------------------------------------------------- #
 
 
+@pytest.mark.asyncio
 async def test_sqlite_history_roundtrip_and_per_profile_scope(tmp_path):
     db = Storage(tmp_path / "notifs.db")
     try:
@@ -423,6 +448,10 @@ def test_disabled_notifications_skip_everything():
 
 
 def test_unsupported_channel_is_skipped_not_crash(caplog):
+    # The ctor `channels=` argument deliberately bypasses AppConfig's
+    # Literal channel whitelist — the service must still degrade gracefully
+    # for an unknown channel name passed programmatically (PRD §18 fault
+    # isolation). Config validation itself stays untouched.
     svc = NotificationService(make_app_cfg(), FakeStorage(), channels=["carrier_pigeon"])
     with caplog.at_level(logging.WARNING, logger="olx_tracker.notifier"):
         report = svc.notify(make_candidate())

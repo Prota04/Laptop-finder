@@ -147,7 +147,13 @@ class NotificationService:
         return bool(getattr(self._notif_cfg, "enabled", True))
 
     def _should_send(self, cand: Any) -> tuple[bool, str]:
-        """Duplicate prevention (PRD §13/§"prevent repeated notifications").
+        """Duplicate prevention (PRD §13/"prevent repeated notifications").
+
+        Suppression is scoped to the composite ``(source, listing_id)`` key
+        *and* the matched profile — two marketplaces may share a listing id,
+        and two profiles each get their own first alert for one listing.
+        ``price_drop`` events always bypass suppression (PRD §13: notify
+        again when the price changes).
 
         Returns ``(allowed, reason_if_blocked)``.
         """
@@ -158,79 +164,84 @@ class NotificationService:
         listing = getattr(cand, "listing", None)
         listing_id = getattr(listing, "listing_id", None)
         source = getattr(listing, "source", None)
-        profile = getattr(cand, "profile_name", "")
+        profile = getattr(cand, "profile_name", "") or ""
         if not listing_id:
-            return True, ""
-        checker = getattr(self.storage, "was_notified", None)
-        if not callable(checker):
-            return True, ""
-        try:
-            already = checker(listing_id)
-        except Exception as exc:  # history check must never crash the run
-            log.warning("notification history check failed: %s", exc)
-            return True, ""
-        if not already:
             return True, ""
         if getattr(cand, "event_type", "new_deal") == "price_drop":
             # Price change overrides the once-per-listing rule (PRD §13).
             return True, ""
-        # Scope the suppression to this (source, listing_id, profile) triple
-        # when row-level history is available.
         rows_fn = getattr(self.storage, "notification_history", None)
-        if not callable(rows_fn):
-            # Real Storage keeps rows in the `notifications` table; read them
-            # directly (without touching Module 7) so suppression can be
-            # scoped per profile.
-            rows_fn = self._history_rows
-        try:
-            rows = rows_fn(listing_id)
-        except Exception:
-            rows = None
-        if rows is not None:
-            same_profile = any(
-                (r.get("profile_name") or "") == (profile or "")
+        if callable(rows_fn):
+            # Preferred path: row-level history lets us scope by
+            # (source, listing_id, profile) exactly.
+            try:
+                rows = rows_fn(listing_id)
+            except Exception as exc:  # history check must never crash the run
+                log.warning("notification history check failed: %s", exc)
+                return True, ""
+            if rows is None:
+                return True, ""
+            same_scope = any(
+                (r.get("profile_name") or "") == profile
                 and (source is None or r.get("source") in (None, source))
                 for r in rows
             )
-            if not same_profile:
+            return (False, "duplicate") if same_scope else (True, "")
+        checker = getattr(self.storage, "was_notified", None)
+        if not callable(checker):
+            return True, ""
+        try:
+            already = checker(listing_id, source=source)
+        except TypeError:
+            # Older storage fakes/implementations without the `source` kwarg.
+            try:
+                already = checker(listing_id)
+            except Exception as exc:
+                log.warning("notification history check failed: %s", exc)
                 return True, ""
-        return False, "duplicate"
+        except Exception as exc:
+            log.warning("notification history check failed: %s", exc)
+            return True, ""
+        if already:
+            return False, "duplicate"
+        return True, ""
 
     def _message(self, cand: Any) -> str:
         return format_notification_message(cand)
-
-    def _history_rows(self, listing_id: str) -> list[dict]:
-        getter = getattr(self.storage, "_require_conn", None)
-        conn = getter() if callable(getter) else getattr(self.storage, "_conn", None)
-        if conn is None:
-            return []
-        try:
-            cur = conn.execute(
-                "SELECT profile_name, channel, reason FROM notifications "
-                "WHERE listing_id = ?",
-                (listing_id,),
-            )
-            return [dict(zip(("profile_name", "channel", "reason"), row)) for row in cur]
-        except Exception as exc:
-            log.warning("notification history read failed: %s", exc)
-            return []
 
     def _log_history(self, cand: Any, channel: str) -> None:
         writer = getattr(self.storage, "log_notification", None)
         if not callable(writer):
             return
         listing = getattr(cand, "listing", None)
+        price = (
+            getattr(listing, "price_bam", None)
+            if listing is not None and getattr(listing, "price_bam", None) is not None
+            else getattr(listing, "price", None)
+        )
+        source = getattr(listing, "source", None)
         try:
-            writer(
-                getattr(listing, "listing_id", "?"),
-                getattr(cand, "profile_name", ""),
-                channel,
-                float(getattr(cand, "final_score", 0.0) or 0.0),
-                getattr(listing, "price_bam", None)
-                if listing is not None and hasattr(listing, "price_bam")
-                else getattr(listing, "price", None),
-                reason=getattr(cand, "event_type", "new_deal"),
-            )
+            try:
+                writer(
+                    getattr(listing, "listing_id", "?"),
+                    getattr(cand, "profile_name", ""),
+                    channel,
+                    float(getattr(cand, "final_score", 0.0) or 0.0),
+                    price,
+                    reason=getattr(cand, "event_type", "new_deal"),
+                    source=source,
+                )
+            except TypeError:
+                # Storage implementations predating the multi-source `source`
+                # kwarg — fall back to the legacy positional signature.
+                writer(
+                    getattr(listing, "listing_id", "?"),
+                    getattr(cand, "profile_name", ""),
+                    channel,
+                    float(getattr(cand, "final_score", 0.0) or 0.0),
+                    price,
+                    reason=getattr(cand, "event_type", "new_deal"),
+                )
         except Exception as exc:  # history failure must not crash the service
             log.error("notification history write failed (%s): %s", channel, exc)
 

@@ -24,12 +24,27 @@ def _fmt_num(value: float | int | None) -> str:
     return str(int(f)) if f == int(f) else f"{f:.1f}"
 
 
+def _fmt_price_number(value: float | int) -> str:
+    """Price-aware number rendering: whole values stay compact ('750'),
+    sub-unit amounts keep full cent precision ('499.99', never '500.0')."""
+    f = float(value)
+    if f == int(f):
+        return str(int(f))
+    # repr() round-trips the exact decimal value (e.g. 499.99), which a
+    # fixed .1f format would silently round away.
+    return repr(f)
+
+
 def format_price(price: float | None, currency: str | None) -> str:
     """Render a native price with its currency, e.g. ``'750 BAM'``."""
     if price is None:
         return "price N/A"
+    try:
+        rendered = _fmt_price_number(price)
+    except (TypeError, ValueError):
+        rendered = str(price)
     cur = (currency or "").strip()
-    return f"{_fmt_num(price)} {cur}".strip()
+    return f"{rendered} {cur}".strip()
 
 
 def _hardware_scores(candidate: Any) -> tuple[float | None, float | None]:

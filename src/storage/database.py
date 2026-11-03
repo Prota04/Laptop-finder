@@ -36,7 +36,7 @@ from src.models.domain import Listing, PricePoint, RunLogEntry, ScoreResult
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 3  # v3: multi-source — composite unique (source, listing_id) + EUR normalization columns
+SCHEMA_VERSION = 4  # v4: notifications gains `source` for composite (source, listing_id) dedupe scope
 
 # Columns added in schema v2 for the ``listings`` table. Applied idempotently
 # by ``_migrate_v1_to_v2`` so pre-existing databases upgrade in place instead
@@ -145,6 +145,7 @@ CREATE TABLE IF NOT EXISTS nanoreview_cache (
 CREATE TABLE IF NOT EXISTS notifications (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     listing_id   TEXT NOT NULL,
+    source       TEXT NOT NULL DEFAULT 'olx_ba',  -- v4: composite (source, listing_id) dedupe scope
     profile_name TEXT NOT NULL,
     channel      TEXT NOT NULL,
     score        REAL NOT NULL,
@@ -153,6 +154,7 @@ CREATE TABLE IF NOT EXISTS notifications (
     reason       TEXT NOT NULL DEFAULT 'new'   -- 'new' | 'price_drop' | 'recheck'
 );
 CREATE INDEX IF NOT EXISTS idx_notifications_listing ON notifications(listing_id, sent_at);
+CREATE INDEX IF NOT EXISTS idx_notifications_source_listing ON notifications(source, listing_id);
 
 CREATE TABLE IF NOT EXISTS run_logs (
     id                   INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -249,6 +251,8 @@ class Storage:
                     self._migrate_v1_to_v2(cur)
                 if version < 3:
                     self._migrate_v2_to_v3(cur, version)
+                if version < 4:
+                    self._migrate_v3_to_v4(cur)
                 cur.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
                 cur.execute(
                     "INSERT OR IGNORE INTO meta(key, value) VALUES('created_at', ?)",
@@ -264,6 +268,25 @@ class Storage:
         for name, ddl in _V2_LISTING_COLUMNS:
             if name not in existing:
                 cur.execute(f"ALTER TABLE listings ADD COLUMN {name} {ddl}")
+
+    def _migrate_v3_to_v4(self, cur: sqlite3.Cursor) -> None:
+        """Notification-history multi-source upgrade (schema v4).
+
+        The ``notifications`` table keyed dedupe on bare ``listing_id``, which
+        collides across marketplaces once composite ``(source, listing_id)``
+        keys arrived in v3. Add the ``source`` column (legacy rows stamped
+        'olx_ba', the only marketplace up to v3) plus a lookup index.
+        Idempotent: skips an already-present column."""
+        existing = {r["name"] for r in cur.execute("PRAGMA table_info(notifications)")}
+        if "source" not in existing:
+            cur.execute(
+                "ALTER TABLE notifications ADD COLUMN "
+                "source TEXT NOT NULL DEFAULT 'olx_ba'"
+            )
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS idx_notifications_source_listing "
+            "ON notifications(source, listing_id)"
+        )
 
     def _migrate_v2_to_v3(self, cur: sqlite3.Cursor, version: int) -> None:
         """Multi-source upgrade (schema v3).
@@ -767,15 +790,42 @@ class Storage:
     # Notification log
     # ------------------------------------------------------------------ #
 
-    def was_notified(self, listing_id: str, channel: str | None = None) -> bool:
+    def was_notified(
+        self,
+        listing_id: str,
+        channel: str | None = None,
+        source: str | None = None,
+    ) -> bool:
+        """Whether a notification was logged for ``listing_id``.
+
+        Multi-source (schema v4): pass ``source`` to scope the check to one
+        marketplace via the composite ``(source, listing_id)`` key; omitting
+        it keeps the legacy id-only semantics."""
         conn = self._require_conn()
         q = "SELECT 1 FROM notifications WHERE listing_id = ?"
         args: list[Any] = [listing_id]
         if channel:
             q += " AND channel = ?"
             args.append(channel)
+        if source:
+            q += " AND source = ?"
+            args.append(source)
         with self._lock:
             return conn.execute(q + " LIMIT 1", args).fetchone() is not None
+
+    def notification_history(self, listing_id: str) -> list[dict[str, Any]]:
+        """All notification rows for one listing id (any source), oldest
+        first. Used by the Notifier to scope duplicate suppression by
+        ``(source, listing_id)`` and profile."""
+        conn = self._require_conn()
+        with self._lock:
+            rows = conn.execute(
+                "SELECT listing_id, source, profile_name, channel, score, "
+                "price_bam, sent_at, reason FROM notifications "
+                "WHERE listing_id = ? ORDER BY sent_at ASC",
+                (listing_id,),
+            ).fetchall()
+        return [dict(r) for r in rows]
 
     def last_notification_at(self, listing_id: str) -> datetime | None:
         conn = self._require_conn()
@@ -795,15 +845,30 @@ class Storage:
         score: float,
         price_bam: float | None,
         reason: str = "new",
+        source: str | None = None,
     ) -> None:
+        """Write one notification-history row.
+
+        ``source`` defaults to the legacy 'olx_ba' when omitted so pre-v4
+        callers keep working; multi-source callers should always pass it."""
         conn = self._require_conn()
         try:
             with self._lock, conn:
                 conn.execute(
                     """INSERT INTO notifications
-                       (listing_id, profile_name, channel, score, price_bam, sent_at, reason)
-                       VALUES (?,?,?,?,?,?,?)""",
-                    (listing_id, profile_name, channel, score, price_bam, _utcnow_iso(), reason),
+                       (listing_id, source, profile_name, channel, score,
+                        price_bam, sent_at, reason)
+                       VALUES (?,?,?,?,?,?,?,?)""",
+                    (
+                        listing_id,
+                        source or "olx_ba",
+                        profile_name,
+                        channel,
+                        score,
+                        price_bam,
+                        _utcnow_iso(),
+                        reason,
+                    ),
                 )
         except sqlite3.Error as exc:
             raise StorageError(f"log_notification({listing_id}) failed: {exc}") from exc
