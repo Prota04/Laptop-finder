@@ -140,7 +140,7 @@ async def test_successful_run_counts(base_config_dict):
     storage = DictStorage()
     adapters = {"olx_ba": FakeAdapter(listings=two_raw())}
     sched = scheduler_for(cfg, storage, adapters=adapters,
-                          score_provider_factory=provider_map({"intel core i5-8350u": 65.0}))
+                          score_provider_factory=provider_map({"intel core i5-8350u": 6.5}))
 
     result = await sched.run_once()
 
@@ -201,16 +201,33 @@ async def test_disabled_source_is_skipped_not_fetched(base_config_dict):
 
 
 async def test_unknown_adapter_type_records_error_and_continues(base_config_dict):
-    cfg = make_app_cfg(base_config_dict, sources=[sc("weird_site", adapter_type="zipray")])
+    """SourceConfig.adapter_type is a Literal whitelist, so an unknown *string*
+    like "zipray" cannot even be constructed. The realistic runtime failure is
+    a whitelisted type whose class is missing from the registry (e.g. "ekupi"
+    before Module 12 ships it): the default factory raises LookupError, the
+    scheduler records the error, isolates the source and finishes the run."""
+    cfg = make_app_cfg(base_config_dict, sources=[sc("weird_site", adapter_type="ekupi")])
     storage = DictStorage()
-    sched = scheduler_for(cfg, storage, adapters={})
+    sched = PipelineScheduler(
+        cfg,
+        storage,
+        adapter_factory=make_default_adapter_factory(),  # registry knows only "olx"
+        now_fn=lambda: NOW,
+    )
 
     result = await sched.run_once()
 
     assert result.failed_sources == ["weird_site"]
-    assert any("unknown adapter_type 'zipray'" in e for e in result.errors)
+    assert any("unknown adapter_type 'ekupi'" in e for e in result.errors)
     assert result.status == "partial"
     assert result.raw_listings_fetched == 0  # did not crash
+
+
+def test_source_config_rejects_unlisted_adapter_type_literal(base_config_dict):
+    """Config-layer guard: a typo'd adapter_type fails validation at load time."""
+    with pytest.raises(Exception):
+        sc_cfg = {"name": "weird_site", "adapter_type": "zipray", "enabled": True}
+        make_app_cfg(base_config_dict, sources=[sc_cfg])
 
 
 async def test_default_registry_maps_olx_to_olx_adapter():
@@ -241,7 +258,7 @@ async def test_one_source_failure_does_not_block_another(base_config_dict):
     sched = scheduler_for(
         cfg, storage,
         adapters={"olx_ba": FakeAdapter(listings=two_raw()), "laptopi_ba": boom},
-        score_provider_factory=provider_map({"intel core i5-8350u": 65.0}),
+        score_provider_factory=provider_map({"intel core i5-8350u": 6.5}),
     )
 
     result = await sched.run_once()
@@ -274,7 +291,8 @@ async def test_blocked_partial_result_surfaces_warning(base_config_dict):
 async def test_invalid_raw_listing_recorded_not_fatal(base_config_dict):
     cfg = make_app_cfg(base_config_dict)
     storage = DictStorage()
-    bad = make_raw_listing("L1", "Office chair ergonomic", 50, cpu="", ram_gb=0, storage_gb=0, storage_type=None)
+    bad = make_raw_listing("", "Office chair ergonomic", 50, cpu="", ram_gb=0,
+                           storage_gb=0, storage_type=None)  # missing listing_id
     good = make_raw_listing("L2", "ThinkPad T480", 700)
     sched = scheduler_for(cfg, storage, adapters={"olx_ba": FakeAdapter(listings=[bad, good])})
 
@@ -283,7 +301,27 @@ async def test_invalid_raw_listing_recorded_not_fatal(base_config_dict):
     assert result.parsed_listings == 1
     assert result.skipped_parse_errors >= 1
     assert len(result.parse_errors) >= 1
+    assert any(e.reason == "missing_listing_id" for e in result.parse_errors)
     assert result.errors == []  # parse skips are not run failures
+    assert result.new_listings == 1  # the valid listing still made it through
+
+
+async def test_accessory_title_is_parsed_but_flagged_and_never_notified(base_config_dict):
+    """The parser keeps accessory ads (warning + is_accessory flag) rather than
+    dropping them; the scheduler must at least never treat one as a deal."""
+    cfg = make_app_cfg(base_config_dict)
+    storage = DictStorage()
+    acc = make_raw_listing("A1", "Laptop baterij nova", 50)
+    sched = scheduler_for(cfg, storage, adapters={"olx_ba": FakeAdapter(listings=[acc])},
+                          notifier=RecordingNotifier())
+
+    result = await sched.run_once()
+
+    assert result.parsed_listings == 1
+    stored = storage.listings[("olx_ba", "A1")]["listing"]
+    assert stored.is_accessory_or_parts is True
+    assert any("accessory" in w for w in stored.parse_warnings)
+    assert result.notification_candidates == []  # low-value junk never alerts
 
 
 # --------------------------------------------------------------------------- #
@@ -444,13 +482,34 @@ async def test_score_provider_factory_failure_degrades_to_none(base_config_dict)
 async def test_cache_only_provider_reads_storage_cache(base_config_dict):
     cfg = make_app_cfg(base_config_dict)
     storage = DictStorage()
+    # Cache payload on the NanoReview native 0-10 scale; the scoring engine
+    # normalizes it onto the internal 0-100 scale (6.5 -> 65.0).
     storage.cache_put("cpu::intel core i5-8350u", "cpu", "Intel Core i5-8350u",
-                      {"kind": "cpu", "query_name": "Intel Core i5-8350U", "score": 65.0})
+                      {"kind": "cpu", "query_name": "Intel Core i5-8350U", "score": 6.5})
     sched = scheduler_for(cfg, storage, adapters={"olx_ba": FakeAdapter(listings=two_raw())})
     result = await sched.run_once()
     scored = {sl.listing.listing_id: sl for pr in result.profile_results for sl in pr.scored}
     assert scored["L1"].component_scores["nanoreview_cpu_score"] == pytest.approx(65.0)
     assert scored["L2"].component_scores["nanoreview_cpu_score"] is None  # different CPU, miss
+
+
+async def test_nanoreview_warmup_populates_cache_for_scoring(base_config_dict):
+    """End-to-end seam: injected service resolves names -> scheduler persists
+    them into the storage cache -> the default cache-only provider reads them
+    back during scoring (native 0-10 payload scaled to internal 0-100)."""
+    cfg = make_app_cfg(base_config_dict)
+    storage = DictStorage()
+    nr = FakeNanoReviewService(mode="ok", cpu_score=6.5, gpu_score=5.5)
+    sched = scheduler_for(cfg, storage,
+                          adapters={"olx_ba": FakeAdapter(listings=two_raw())},
+                          nr=nr)  # no score_provider_factory -> _CacheScoreProvider
+
+    result = await sched.run_once()
+
+    assert ("cpu::intel core i5-8350u" in dict(storage.cache))
+    scored = {sl.listing.listing_id: sl for pr in result.profile_results for sl in pr.scored}
+    assert scored["L1"].component_scores["nanoreview_cpu_score"] == pytest.approx(65.0)
+    assert scored["L2"].component_scores["nanoreview_cpu_score"] == pytest.approx(65.0)
 
 
 # --------------------------------------------------------------------------- #
@@ -467,7 +526,7 @@ async def test_new_high_score_produces_candidate_low_score_does_not(base_config_
     sched = scheduler_for(cfg, storage,
                           adapters={"olx_ba": FakeAdapter(listings=[hot, cold])},
                           notifier=notifier,
-                          score_provider_factory=provider_map({"intel core i5-8350u": 65.0}))
+                          score_provider_factory=provider_map({"intel core i5-8350u": 6.5}))
 
     result = await sched.run_once()
 
@@ -491,7 +550,7 @@ async def test_threshold_from_notification_config_is_used(base_config_dict):
     storage = DictStorage()
     sched = scheduler_for(cfg, storage,
                           adapters={"olx_ba": FakeAdapter(listings=[make_raw_listing("L1", "T480", 600)])},
-                          score_provider_factory=provider_map({"intel core i5-8350u": 65.0}))
+                          score_provider_factory=provider_map({"intel core i5-8350u": 6.5}))
     result = await sched.run_once()
     assert result.notification_candidates == []  # nothing clears 99
 
@@ -502,7 +561,7 @@ async def test_per_profile_threshold_when_present(base_config_dict):
     storage = DictStorage()
     sched = scheduler_for(cfg, storage,
                           adapters={"olx_ba": FakeAdapter(listings=[make_raw_listing("L1", "T480", 600)])},
-                          score_provider_factory=provider_map({"intel core i5-8350u": 65.0}))
+                          score_provider_factory=provider_map({"intel core i5-8350u": 6.5}))
     result = await sched.run_once()
     # AppConfig has no per-profile notify field today -> falls back sensibly.
     # Candidate should still respect app minimum (75) or default 75.
@@ -522,7 +581,7 @@ async def test_dry_run_builds_candidates_but_sends_nothing(base_config_dict):
     sched = scheduler_for(cfg, storage,
                           adapters={"olx_ba": FakeAdapter(listings=[make_raw_listing("L1", "T480", 600)])},
                           notifier=notifier,
-                          score_provider_factory=provider_map({"intel core i5-8350u": 65.0}))
+                          score_provider_factory=provider_map({"intel core i5-8350u": 6.5}))
 
     result = await sched.run_once(dry_run=True)
 
@@ -547,7 +606,7 @@ async def test_notifier_failure_recorded_run_completes(base_config_dict):
     sched = scheduler_for(cfg, storage,
                           adapters={"olx_ba": FakeAdapter(listings=[make_raw_listing("L1", "T480", 600)])},
                           notifier=FailingNotifier(),
-                          score_provider_factory=provider_map({"intel core i5-8350u": 65.0}))
+                          score_provider_factory=provider_map({"intel core i5-8350u": 6.5}))
 
     result = await sched.run_once()
 
@@ -565,7 +624,7 @@ async def test_async_notifier_is_awaited(base_config_dict):
     sched = scheduler_for(cfg, storage,
                           adapters={"olx_ba": FakeAdapter(listings=[make_raw_listing("L1", "T480", 600)])},
                           notifier=notifier,
-                          score_provider_factory=provider_map({"intel core i5-8350u": 65.0}))
+                          score_provider_factory=provider_map({"intel core i5-8350u": 6.5}))
     result = await sched.run_once()
     assert result.notifications_sent >= 1
     assert len(notifier.sent) == result.notifications_sent
@@ -576,7 +635,7 @@ async def test_no_notifier_yields_warning(base_config_dict):
     storage = DictStorage()
     sched = scheduler_for(cfg, storage,
                           adapters={"olx_ba": FakeAdapter(listings=[make_raw_listing("L1", "T480", 600)])},
-                          score_provider_factory=provider_map({"intel core i5-8350u": 65.0}))
+                          score_provider_factory=provider_map({"intel core i5-8350u": 6.5}))
     result = await sched.run_once()
     assert result.notification_candidates
     assert any("no notifier configured" in w for w in result.warnings)
@@ -636,11 +695,11 @@ async def test_sqlite_integration_scores_history_and_run_log(base_config_dict, t
     cfg = make_app_cfg(base_config_dict)
     db = Storage(tmp_path / "deals.db")
     try:
+        # Native NanoReview 0-10 rating; engine scales to internal 0-100.
         db.cache_put("cpu::intel core i5-8350u", "cpu", "Intel Core i5-8350U",
-                     {"kind": "cpu", "query_name": "Intel Core i5-8350U", "score": 65.0,
+                     {"kind": "cpu", "query_name": "Intel Core i5-8350U", "score": 6.5,
                       "confidence": "high"})
-        storage_view = db  # real Storage: cache_get returns (payload, fetched_at)
-        sched = scheduler_for(cfg, storage_view,
+        sched = scheduler_for(cfg, db,
                               adapters={"olx_ba": FakeAdapter(listings=two_raw())},
                               notifier=RecordingNotifier(),
                               score_provider_factory=None)
@@ -648,11 +707,13 @@ async def test_sqlite_integration_scores_history_and_run_log(base_config_dict, t
 
         assert result.new_listings == 2
         assert result.errors == []
-        rows = db.get_recent_runs(limit=5)
+        rows = db.recent_runs(limit=5)
         assert rows and rows[0]["listings_new"] == 2
         # score history saved for the L1 listing whose CPU was cached
-        hist = db.get_scores_by_listing("L1", "olx_ba")
-        assert hist and hist[0]["profile_name"] == "Best Value Laptop"
+        hist = db.top_scores("Best Value Laptop", limit=10)
+        l1_hist = [h for h in hist if h["listing_id"] == "L1" and h["source"] == "olx_ba"]
+        assert l1_hist, f"L1 score not persisted: {hist}"
+        assert l1_hist[0]["nanoreview_cpu_score"] == pytest.approx(65.0)
         # notification history written after send
         assert db.was_notified("L1") or db.was_notified("L2")
     finally:
@@ -662,21 +723,15 @@ async def test_sqlite_integration_scores_history_and_run_log(base_config_dict, t
 async def test_storage_without_score_history_reports_gap(base_config_dict):
     cfg = make_app_cfg(base_config_dict)
 
-    class MinimalStorage(DictStorage):
-        def save_score(self, *a, **k):  # simulate absence by raising AttributeError path
-            raise AttributeError("no such method")
-
-    storage = MinimalStorage()
-    # Remove attributes entirely to emulate missing support:
-    del storage.save_score  # instance attr shadows class? -> use subclass override below
-
     class NoHistory(DictStorage):
-        save_score = None  # type: ignore[assignment]
+        """Storage variant that does not implement score history at all."""
+
+        save_score = None  # getattr() -> None -> scheduler must report the gap
 
     storage2 = NoHistory()
     sched = scheduler_for(cfg, storage2,
                           adapters={"olx_ba": FakeAdapter(listings=[make_raw_listing("L1", "T480", 600)])},
-                          score_provider_factory=provider_map({"intel core i5-8350u": 65.0}))
+                          score_provider_factory=provider_map({"intel core i5-8350u": 6.5}))
     result = await sched.run_once()
     assert any("score-history" in w for w in result.warnings)
     assert result.scored_count == 1  # results kept in RunResult despite gap

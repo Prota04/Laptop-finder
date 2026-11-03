@@ -211,6 +211,8 @@ class DictStorage:
             "price_normalized": listing.price_normalized,
             "total_price_normalized": listing.total_price_normalized,
             "status": listing.status,
+            # full domain object so tests can inspect parser output end-to-end
+            "listing": listing,
         }
         outcome = "new" if key not in self.listings else "updated"
         self.listings[key] = row

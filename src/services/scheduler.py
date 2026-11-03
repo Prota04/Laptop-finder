@@ -511,6 +511,7 @@ class PipelineScheduler:
         )
         attempted = 0
         stopped_reason: str | None = None
+        cache_put = getattr(self.storage, "cache_put", None)
         for kind, pool, spec_cls in (
             ("cpu", sorted(cpus), CpuSpecs),
             ("gpu", sorted(gpus), GpuSpecs),
@@ -524,10 +525,23 @@ class PipelineScheduler:
                     break
                 attempted += 1
                 try:
-                    await _maybe_await(resolver(spec_cls(normalized_name=name)))
+                    score = await _maybe_await(resolver(spec_cls(normalized_name=name)))
                 except Exception as exc:
                     stopped_reason = f"lookup error: {exc}"
                     break
+                # Persist the result into the storage hardware-score cache so
+                # the cache-only scoring provider can read it back. Keys match
+                # NanoReviewService.cache_key / _CacheScoreProvider._lookup.
+                if callable(cache_put) and isinstance(score, Mapping):
+                    value = score.get("score")
+                    if isinstance(value, (int, float)):
+                        key = f"{kind}::{name.strip().lower()}"
+                        payload = dict(score)
+                        payload.setdefault("resolved_name", name)
+                        try:
+                            cache_put(key, kind, name, payload)
+                        except Exception as exc:  # defensive: cache write must not kill run
+                            r.warnings.append(f"nanoreview cache write failed: {exc}")
             if stopped_reason:
                 break
         if stopped_reason is not None:
