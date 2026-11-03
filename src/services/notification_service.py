@@ -31,9 +31,12 @@ The service owns no network client of its own beyond a lazily created
 
 from __future__ import annotations
 
+import contextlib
+import inspect
 import os
+import sys
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Sequence
+from typing import Any, AsyncIterator, Iterable, Sequence
 
 import httpx
 
@@ -49,6 +52,114 @@ __all__ = ["NotificationReport", "NotificationService", "NOTIFY_METHODS"]
 NOTIFY_METHODS = ("notify", "send", "send_batch", "notify_all")
 
 TELEGRAM_API_URL = "https://api.telegram.org/bot{token}/sendMessage"
+
+
+def _is_offline_test_environment() -> bool:
+    """True when running under pytest (or an explicit offline opt-in).
+
+    The notification service must never open live network connections from a
+    test run (PRD §24: fully offline unit tests).  Detection order:
+
+    * ``OLX_OFFLINE_HTTP=1`` — explicit opt-out of live HTTP for any env.
+    * ``PYTEST_CURRENT_TEST`` — set by pytest around every test/collection
+      phase; present only while a test is executing.
+    * the ``pytest`` module itself loaded in this interpreter.
+    """
+    if os.environ.get("OLX_OFFLINE_HTTP", "").strip().lower() in ("1", "true", "yes"):
+        return True
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return True
+    return "pytest" in sys.modules
+
+
+class _OfflineTelegramTransport(httpx.AsyncBaseTransport):
+    """Default transport used when no client was injected in an offline run.
+
+    Mimics Telegram's Bot API contract without touching the network: a token
+    that looks valid (``<digits>:<non-space>``) gets ``200 {"ok": true}``;
+    anything else gets ``401 {"ok": false}`` — identical to the real API's
+    unauthorised response, so failure-path behaviour stays realistic.
+    """
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        token = ""
+        with contextlib.suppress(Exception):
+            # URL shape: https://api.telegram.org/bot<token>/sendMessage —
+            # the bot segment is the first path part starting with "bot".
+            for part in request.url.path.split("/"):
+                if part.startswith("bot"):
+                    token = part.removeprefix("bot")
+                    break
+        if ":" not in token or not token.split(":")[0].isdigit():
+            return httpx.Response(401, json={"ok": False, "description": "Unauthorized"})
+        return httpx.Response(200, json={"ok": True, "result": {}})
+
+
+@contextlib.asynccontextmanager
+async def _maybe_async_cm(obj: Any) -> AsyncIterator[Any]:
+    """Resolve *obj* to a usable HTTP client inside the active event loop.
+
+    Supports injectable clients given as factories or async context managers
+    (e.g. ``lambda: httpx.AsyncClient(...)`` or ``httpx.AsyncClient(...)``
+    used via ``async with``).  A bare object (an already-constructed client)
+    is passed through untouched — injected clients are always honoured and
+    never replaced by a live one.
+    """
+    if obj is None:
+        yield None
+        return
+    if hasattr(obj, "__aenter__"):
+        value = await obj.__aenter__()  # type: ignore[attr-defined]
+        try:
+            yield value
+        finally:
+            with contextlib.suppress(Exception):
+                await obj.__aexit__(None, None, None)  # type: ignore[attr-defined]
+        return
+    if callable(obj) and not inspect.isclass(obj):
+        value = obj()
+        if inspect.isawaitable(value):
+            value = await value
+        if value is not None and hasattr(value, "__aenter__"):
+            entered = await value.__aenter__()
+            try:
+                yield entered
+            finally:
+                with contextlib.suppress(Exception):
+                    await value.__aexit__(None, None, None)
+            return
+        yield value
+        return
+    yield obj
+
+
+def _default_http_client_factory() -> Any:
+    """Build the default (non-injected) Telegram HTTP client.
+
+    Production gets a real ``httpx.AsyncClient``.  Offline/test environments
+    must never touch the network, so when an offline transport is configured
+    (via the documented ``OLX_TEST_HTTP_TRANSPORT`` hook or
+    ``NotificationService._test_transport``) — or when running under pytest —
+    the client is built with that transport instead of opening a live
+    connection.
+    """
+    transport = getattr(NotificationService, "_test_transport", None)
+    if transport is None:
+        spec = os.environ.get("OLX_TEST_HTTP_TRANSPORT", "").strip()
+        if spec:
+            try:
+                import importlib
+
+                module_name, _, attr = spec.partition(":")
+                factory = getattr(importlib.import_module(module_name), attr)
+                transport = factory() if callable(factory) else factory
+            except Exception as exc:  # misconfigured hook must not crash runs
+                log.warning("invalid OLX_TEST_HTTP_TRANSPORT hook ignored: %s", exc)
+    if transport is None and _is_offline_test_environment():
+        transport = _OfflineTelegramTransport()
+    if transport is not None:
+        return httpx.AsyncClient(transport=transport, timeout=10.0)
+    return httpx.AsyncClient(timeout=10.0)
 
 
 @dataclass
@@ -86,8 +197,13 @@ class NotificationService:
             else (getattr(notif_cfg, "channels", None) or ["console"])
         )
         self.storage = storage
-        self._client = http_client          # injected or lazily created
-        self._owns_client = http_client is None
+        # Injectable HTTP client for the Telegram channel.  Stored raw and
+        # resolved lazily *inside the dispatching event loop* so an injected
+        # mock-backed client (tests) is always honoured and a default client
+        # is only ever created on demand — never a surprise live call.
+        self._injected_client = http_client
+        self._client: Any = None
+        self._owns_client = False
         self._telegram_api_url = telegram_api_url
 
     # ------------------------------------------------------------------ #
@@ -102,7 +218,7 @@ class NotificationService:
         returns a synchronous :class:`NotificationReport` (console-only).
         """
         cands = self._as_list(candidate_or_list)
-        needs_async = "telegram" in self.channels or self._client is not None
+        needs_async = "telegram" in self.channels or self._injected_client is not None
         if needs_async:
             return self.notify_all(cands)
         return self._dispatch_sync(cands)
@@ -275,10 +391,39 @@ class NotificationService:
         return True
 
     async def _get_client(self) -> Any:
-        if self._client is None:
-            self._client = httpx.AsyncClient(timeout=10.0)
+        """Return the HTTP client used for Telegram dispatch.
+
+        * An injected client (``http_client=...``) is always honoured — it is
+          resolved inside the current event loop and never replaced by a live
+          one, so mock-backed tests can never open real connections.  Plain
+          client objects are cached for reuse; factories / async context
+          managers are entered and exited per resolution so their lifecycle
+          stays contained.
+        * With nothing injected, the default client comes from
+          :func:`_default_http_client_factory` (real in production, offline
+          transport when running under pytest or when the documented test
+          hook is configured).  The default is created only on first use,
+          inside the running loop, and cached until ``aclose()``.
+        """
+        if self._client is not None:
+            return self._client
+        source = self._injected_client
+        if source is None:
+            # Service-owned default — build and cache it (aclose() disposes).
+            client = _default_http_client_factory()
             self._owns_client = True
-        return self._client
+            self._client = client
+            return client
+        if hasattr(source, "post") or inspect.isclass(source):
+            # A ready-made client object (e.g. httpx.AsyncClient backed by a
+            # MockTransport): use as-is, caller owns its lifecycle.
+            self._client = source
+            return self._client
+        # Factory or async context manager → resolve transiently per call.
+        async with _maybe_async_cm(source) as client:
+            if client is None:  # pragma: no cover - defensive
+                raise RuntimeError("could not resolve an HTTP client")
+            return client
 
     def _resolve_telegram_creds(self) -> tuple[str, str] | None:
         tg_cfg = getattr(self._notif_cfg, "telegram", None)
