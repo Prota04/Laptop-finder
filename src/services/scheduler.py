@@ -741,18 +741,31 @@ class PipelineScheduler:
 
         sent = 0
         for cand in candidates:
-            checker = getattr(self.storage, "was_notified", None)
-            if callable(checker):
-                try:
-                    if checker(cand.listing.listing_id):
-                        r.warnings.append(
-                            f"skipping re-notification for "
-                            f"{cand.listing.source}:{cand.listing.listing_id} "
-                            "(notification history says already notified)"
-                        )
-                        continue
-                except Exception as exc:  # defensive
-                    r.warnings.append(f"notification history check failed: {exc}")
+            # price_drop events always re-notify (PRD §13); new_deal alerts
+            # are once per listing. Cross-run suppression therefore only
+            # applies to new_deal candidates — the Notification Service
+            # (Module 9) enforces the same semantics, incl. per-profile and
+            # composite (source, listing_id) scoping.
+            if getattr(cand, "event_type", "new_deal") == "price_drop":
+                pass
+            else:
+                checker = getattr(self.storage, "was_notified", None)
+                if callable(checker):
+                    try:
+                        try:
+                            already = checker(cand.listing.listing_id,
+                                              source=cand.listing.source)
+                        except TypeError:  # older storages lack `source` kwarg
+                            already = checker(cand.listing.listing_id)
+                        if already:
+                            r.warnings.append(
+                                f"skipping re-notification for "
+                                f"{cand.listing.source}:{cand.listing.listing_id} "
+                                "(notification history says already notified)"
+                            )
+                            continue
+                    except Exception as exc:  # defensive
+                        r.warnings.append(f"notification history check failed: {exc}")
             try:
                 await _maybe_await(self._dispatch_notification(cand))
             except Exception as exc:
@@ -788,14 +801,25 @@ class PipelineScheduler:
         if not callable(writer):
             return
         try:
-            writer(
-                cand.listing.listing_id,
-                cand.profile_name,
-                "scheduler",
-                cand.final_score,
-                cand.listing.price_bam,
-                reason=cand.event_type,
-            )
+            try:
+                writer(
+                    cand.listing.listing_id,
+                    cand.profile_name,
+                    "scheduler",
+                    cand.final_score,
+                    cand.listing.price_bam,
+                    reason=cand.event_type,
+                    source=cand.listing.source,
+                )
+            except TypeError:  # storages predating the multi-source `source` kwarg
+                writer(
+                    cand.listing.listing_id,
+                    cand.profile_name,
+                    "scheduler",
+                    cand.final_score,
+                    cand.listing.price_bam,
+                    reason=cand.event_type,
+                )
         except Exception as exc:  # defensive
             log.warning("notification history write failed: %s", exc)
 
