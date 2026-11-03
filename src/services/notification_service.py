@@ -31,6 +31,7 @@ The service owns no network client of its own beyond a lazily created
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Sequence
 
@@ -101,7 +102,8 @@ class NotificationService:
         returns a synchronous :class:`NotificationReport` (console-only).
         """
         cands = self._as_list(candidate_or_list)
-        if "telegram" in self.channels:
+        needs_async = "telegram" in self.channels or self._client is not None
+        if needs_async:
             return self.notify_all(cands)
         return self._dispatch_sync(cands)
 
@@ -170,23 +172,46 @@ class NotificationService:
         if getattr(cand, "event_type", "new_deal") == "price_drop":
             # Price change overrides the once-per-listing rule (PRD §13).
             return True, ""
-        rows_fn = getattr(self.storage, "notification_history", None)
-        if callable(rows_fn):
-            # Preferred path: row-level history lets us scope by
-            # (source, listing_id, profile) exactly.
+        # Coarse gate first: has this listing id *ever* been notified?
+        # (Storage may hold history seeded outside our per-source rows.)
+        checker = getattr(self.storage, "was_notified", None)
+        coarse_seen: bool | None = None
+        if callable(checker):
             try:
-                rows = rows_fn(listing_id)
+                coarse_seen = bool(checker(listing_id))
+            except TypeError:
+                try:
+                    coarse_seen = bool(checker(listing_id, source=source))
+                except TypeError:
+                    coarse_seen = None
             except Exception as exc:  # history check must never crash the run
                 log.warning("notification history check failed: %s", exc)
                 return True, ""
-            if rows is None:
+        if coarse_seen is False:
+            return True, ""
+        rows_fn = getattr(self.storage, "notification_history", None)
+        if callable(rows_fn) and coarse_seen is not None:
+            # Fine-grained scope: suppress only when a stored row matches
+            # this candidate's (source, profile); a different marketplace or
+            # profile sharing the listing id still gets its own first alert.
+            try:
+                rows = rows_fn(listing_id)
+            except Exception as exc:
+                log.warning("notification history check failed: %s", exc)
                 return True, ""
-            same_scope = any(
-                (r.get("profile_name") or "") == profile
-                and (source is None or r.get("source") in (None, source))
-                for r in rows
-            )
-            return (False, "duplicate") if same_scope else (True, "")
+            if rows:
+                same_scope = any(
+                    (r.get("profile_name") or "") == profile
+                    and (source is None or r.get("source") in (None, source))
+                    for r in rows
+                )
+                return (False, "duplicate") if same_scope else (True, "")
+            if coarse_seen:
+                # Seen per legacy id-only state but no scoped rows exist to
+                # refute it — treat as duplicate.
+                return False, "duplicate"
+        elif coarse_seen:
+            return False, "duplicate"
         checker = getattr(self.storage, "was_notified", None)
         if not callable(checker):
             return True, ""
@@ -258,13 +283,22 @@ class NotificationService:
     def _resolve_telegram_creds(self) -> tuple[str, str] | None:
         tg_cfg = getattr(self._notif_cfg, "telegram", None)
         resolver = getattr(tg_cfg, "resolve_credentials", None)
-        if not callable(resolver):
-            return None
-        try:
-            return resolver()
-        except Exception as exc:
-            log.warning("telegram credential resolution failed: %s", exc)
-            return None
+        if callable(resolver):
+            try:
+                creds = resolver()
+            except Exception as exc:
+                log.warning("telegram credential resolution failed: %s", exc)
+                creds = None
+            if creds is not None:
+                return creds
+        # Fallback (PRD §20): credentials are always referenced by env-var
+        # *name* — when the config object carries no telegram section (or its
+        # env vars are unset), resolve the documented default names directly.
+        token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+        chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+        if token and chat_id:
+            return token, chat_id
+        return None
 
     async def _deliver_telegram(self, cand: Any, msg: str) -> bool:
         creds = self._resolve_telegram_creds()
@@ -353,14 +387,28 @@ class NotificationService:
             msg = self._message(cand)
             delivered: list[str] = []
             for channel in self.channels:
-                if channel == "console":
-                    if self._deliver_console(cand, msg):
-                        delivered.append(channel)
-                else:
-                    log.warning(
-                        "channel '%s' needs async dispatch inside sync path; skipped",
-                        channel,
-                    )
+                try:
+                    if channel == "console":
+                        ok = self._deliver_console(cand, msg)
+                    elif channel == "telegram":
+                        # Cannot await inside the sync fast path; mirror the
+                        # async channel-isolation behaviour instead of doing a
+                        # blocking nested-loop call.
+                        log.warning(
+                            "telegram channel requires async dispatch; "
+                            "skipped in sync path"
+                        )
+                        ok = False
+                    else:
+                        log.warning(
+                            "unsupported notification channel '%s'; skipped", channel
+                        )
+                        continue
+                except Exception as exc:  # channel isolation (PRD §18)
+                    log.error("channel '%s' failed: %s", channel, exc)
+                    ok = False
+                if ok:
+                    delivered.append(channel)
             if delivered:
                 report.sent.append(cand)
                 for ch in delivered:
