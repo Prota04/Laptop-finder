@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from src.config import AppConfig, SourceConfig
+from src.config import AppConfig, SourceConfig, load_config
 from src.models.domain import RawListing as DomainRawListing
 from src.services.listing_parser import (
     ListingParser,
@@ -22,7 +22,7 @@ from src.sources.base import RawListing
 
 @pytest.fixture(scope="module")
 def app() -> AppConfig:
-    return AppConfig.load()
+    return load_config()
 
 
 @pytest.fixture(scope="module")
@@ -183,9 +183,12 @@ class TestDuplicates:
     ):
         a = raw(listing_id="123456", source="olx_ba")
         b = raw(listing_id="123456", source="ekupi_ba")
-        result = parser.parse([a, b], olx_source)
+        # No explicit SourceConfig pin → per-record "source" drives resolution,
+        # so the composite (source, listing_id) keys differ and both survive.
+        result = parser.parse([a, b])
         assert result.parsed_count == 2
         assert result.duplicate_count == 0
+        assert {l.source for l in result.listings} == {"olx_ba", "ekupi_ba"}
 
 
 # --------------------------------------------------------------------------- #

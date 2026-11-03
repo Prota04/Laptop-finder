@@ -25,7 +25,13 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
-from src.config import AppConfig, ExchangeRatesConfig, SourceConfig
+from src.config import (
+    DEFAULT_CONFIG_PATH,
+    AppConfig,
+    ExchangeRatesConfig,
+    SourceConfig,
+    load_config,
+)
 from src.models.domain import (
     CpuSpecs,
     GpuSpecs,
@@ -208,6 +214,15 @@ class ListingParser:
                 continue
 
             sconfig = self._resolve_source(data, source_config)
+            # An explicit SourceConfig pins the whole batch (adapters stamp it
+            # on every record); only when none was given do we trust the
+            # per-record "source" field, so mixed-source batches dedupe on the
+            # true composite key instead of collapsing same-id listings from
+            # different sources into one.
+            if not isinstance(source_config, SourceConfig):
+                raw_source = str(data.get("source") or "").strip()
+                if raw_source:
+                    sconfig = self._sources.get(raw_source) or sconfig
             listing, error = self._parse_one(data, sconfig)
 
             if error is not None:
@@ -505,5 +520,5 @@ def parse_raw_listings(
     :class:`src.models.domain.RawListing` records (and plain dicts).
     """
     if app_config is None:
-        app_config = AppConfig.load()
+        app_config = load_config(DEFAULT_CONFIG_PATH)
     return ListingParser(app_config).parse(raw_listings, source_config)
