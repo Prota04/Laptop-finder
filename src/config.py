@@ -320,6 +320,7 @@ class SearchProfile(BaseModel):
     description: str | None = None
     filters: ProfileFilters = Field(default_factory=ProfileFilters)
     weights: dict[str, float] = Field(default_factory=dict)
+    notify_min_score: float | None = None
 
     @field_validator("weights")
     @classmethod

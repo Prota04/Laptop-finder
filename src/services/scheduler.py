@@ -668,12 +668,23 @@ class PipelineScheduler:
                 if cur is None or sl.final_score > cur.final_score:
                     best_by_key[key] = sl
 
+        # Per-profile overrides (notify_min_score) take precedence over the
+        # app-wide notification.minimum_score when present (PRD §14).
+        profile_thresholds: dict[str, float] = {}
+        for prof in getattr(self.config, "profiles", []) or []:
+            override = getattr(prof, "notify_min_score", None)
+            if override is not None:
+                profile_thresholds[prof.name] = float(override)
+
         candidates: list[NotificationCandidate] = []
         seen_events: set[tuple[str, str, str, str]] = set()  # exact in-run dedupe
         for key, sl in best_by_key.items():
-            if sl.final_score < threshold:
-                continue
             listing = sl.listing
+            if getattr(listing, "is_accessory_or_parts", False):
+                continue  # accessory/parts ads are never deals (PRD §7/§14)
+            eff_threshold = profile_thresholds.get(sl.profile_name, threshold)
+            if sl.final_score < eff_threshold:
+                continue
             old_eur = self._previous_effective_eur(listing)
             pct = 0.0
             if key in drop_keys and old_eur:
@@ -683,13 +694,13 @@ class PipelineScheduler:
                 event = "price_drop"
                 reason = (
                     f"price dropped {pct:.1f}% (was ~{old_eur:.0f} EUR); score "
-                    f"{sl.final_score:.1f} >= {threshold:.0f}"
+                    f"{sl.final_score:.1f} >= {eff_threshold:.0f}"
                 )
             elif key in new_keys:
                 event = "new_deal"
                 reason = (
                     f"new listing above score threshold "
-                    f"({sl.final_score:.1f} >= {threshold:.0f})"
+                    f"({sl.final_score:.1f} >= {eff_threshold:.0f})"
                 )
             else:
                 continue
