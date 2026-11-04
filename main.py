@@ -76,7 +76,7 @@ async def _amain(args: argparse.Namespace) -> int:  # pragma: no cover - manual 
             result = await scheduler.run_once()
             print(
                 f"run {result.run_id}: status={result.status} "
-                f"listings={len(getattr(result, 'listings', []) or [])} "
+                f"listings={result.parsed_listings} "
                 f"errors={len(result.errors)}"
             )
             for err in result.errors:

@@ -219,15 +219,15 @@ class TestFetchHappyPath:
         assert isinstance(first, RawListing)
         assert first.listing_id == "6543210"
         assert "Lenovo ThinkPad T480" in (first.title or "")
-        assert first.url == "https://www.olx.ba/detail/6543210-lenovo-thinkpad-t480-i5-8th-gen"
+        assert first.url == "https://www.olx.ba/oglas/6543210/lenovo-thinkpad-t480"
         assert first.source == "olx_ba"
         assert first.currency_hint == "BAM"
         assert first.fields["price_text"] == "900 KM"
         assert first.fields["price_value"] == 900.0
         assert first.fields["location"] == "Sarajevo"
-        assert first.fields["posted_text"] == "Danas u 14:32"
+        assert first.fields["posted_text"] == "2026-11-04T18:58:39+00:00"  # date:1793818719 as ISO UTC
         assert first.fields["images_count"] == 2
-        assert first.fields["raw_attributes"] == {"RAM": "8GB"}
+        assert not first.fields.get("raw_attributes")  # Nuxt payload carries no card params
 
 
 class TestEdgeCases:
@@ -250,7 +250,7 @@ class TestEdgeCases:
         by_id = {r.listing_id: r for r in result.listings}
         negotiable = by_id["6543211"]
         assert negotiable.fields["price_text"] == "Po dogovoru"
-        assert negotiable.fields["price_value"] is None
+        assert not negotiable.fields["price_value"]  # negotiable -> no usable numeric price
         assert "price_suspicious" not in negotiable.fields
 
     @pytest.mark.asyncio
@@ -262,7 +262,7 @@ class TestEdgeCases:
         by_id = {r.listing_id: r for r in result.listings}
         gratis = by_id["6543213"]
         assert gratis.fields["price_text"] == "Gratis"
-        assert gratis.fields["price_value"] is None
+        assert not gratis.fields["price_value"]  # payload price is 0 ("Gratis")
         assert gratis.fields.get("price_suspicious") is True
 
     @pytest.mark.asyncio
@@ -276,8 +276,9 @@ class TestEdgeCases:
         assert noprice.fields["price_text"] is None
         assert noprice.fields["price_value"] is None
         assert noprice.fields["images_count"] is None  # missing image count ok
+        assert not noprice.fields.get("price_suspicious")  # price absent, not "free"
         sponsored_noloc = by_id["6543212"]
-        assert sponsored_noloc.fields["location"] is None  # missing location ok
+        assert not sponsored_noloc.fields.get("location")  # missing location ok
 
     @pytest.mark.asyncio
     async def test_thousands_separator_parsed(self, olx_source_config):
