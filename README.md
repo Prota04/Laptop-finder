@@ -1,2 +1,344 @@
-# Laptop-finder
-Searches through OLX.ba to find the best laptop deals based on user requirements
+# OLX Laptop Deal Tracker
+
+Automated laptop deal tracker for the Bosnian market (extensible to others).
+
+## 1. Overview
+
+This application continuously monitors classified-listing sources for used and
+refurbished laptops, benchmarks their hardware against **NanoReview** scores,
+ranks every listing with a **weighted scoring engine** per search profile,
+persists everything in **SQLite**, alerts you through **Telegram / console**
+notifications when a genuine deal appears, and serves a read-only
+**FastAPI web dashboard** for browsing deals, profiles, run logs and settings.
+
+Key features:
+
+- **Multi-source monitoring** — pluggable adapter pattern (`BaseSourceAdapter`); OLX.ba live today, more sources scaffolded.
+- **NanoReview hardware benchmarking** — offline-first cache with TTLs, rate limiting, block detection and internal-benchmark fallbacks.
+- **Weighted scoring engine** — pure-function scoring with per-profile weights (price value, CPU/GPU scores, RAM, storage, condition, freshness) plus confidence penalties for missing specs.
+- **SQLite persistence** — listings, parsed specs, scores, price history, notification history, NanoReview cache and run logs with versioned schema migrations.
+- **FastAPI web dashboard** — server-rendered Jinja2 pages: overview, filterable deals table, deal detail, profiles, logs, masked settings.
+- **Notifications** — console and Telegram channels, duplicate suppression per `(source, listing_id, profile)`, price-drop re-alerts, minimum-score thresholds and per-run caps.
+
+## 2. Prerequisites
+
+- **Python 3.12+** (developed and tested on 3.12; `requirements.txt` targets it)
+- **SQLite 3** (bundled with Python's standard library — no separate install needed)
+- **Internet connection** (for source fetching and NanoReview lookups; the app degrades gracefully offline thanks to caching)
+- Optional: a [Telegram bot token](https://core.telegram.org/bots/api#authorizing-your-bot) if you want Telegram notifications
+
+## 3. Installation
+
+```bash
+# Clone the repository
+git clone <your-repo-url> olx-laptop-tracker
+cd olx-laptop-tracker
+
+# Create and activate a virtual environment
+python3 -m venv .venv
+source .venv/bin/activate          # Linux/macOS
+# .venv\Scripts\activate           # Windows
+
+# Install dependencies
+pip install -r requirements.txt
+```
+
+> **Ubuntu/Debian note:** `python3 -m venv` and `pip` are often shipped as
+> separate packages. If either command fails, install them first:
+>
+> ```bash
+> sudo apt update && sudo apt install -y python3-venv python3-pip
+> ```
+
+## 4. Configuration
+
+All behaviour is driven by **`config.json`** at the project root. A gitignored
+`config.local.json` placed next to it is deep-merged on top for personal
+overrides (e.g. real notification thresholds). The config is validated by
+Pydantic at load time; all problems are aggregated into one readable error.
+
+### Basic settings
+
+```json
+{
+  "check_interval_minutes": 10,
+  "currency": "BAM",
+  "timezone": "Europe/Sarajevo"
+}
+```
+
+### Sources
+
+Each source is an entry in the `sources` array. Only enabled sources run:
+
+```json
+{
+  "sources": [
+    {
+      "name": "olx_ba",
+      "adapter_type": "olx",
+      "enabled": true,
+      "base_url": "https://www.olx.ba",
+      "category": "laptops",
+      "currency": "BAM",
+      "max_pages": 3,
+      "delay_between_requests_seconds": 5,
+      "retry": { "max_retries": 3, "backoff_seconds": [10, 30, 60] }
+    }
+  ]
+}
+```
+
+### Search profiles
+
+A profile = filters + scoring weights. Weights must sum to a positive value
+(validation enforces this). Example "Best Value Laptop" profile:
+
+```json
+{
+  "profiles": [
+    {
+      "name": "Best Value Laptop",
+      "active": true,
+      "filters": {
+        "price_min": 300,
+        "price_max": 900,
+        "ram_min_gb": 16,
+        "storage_min_gb": 256,
+        "storage_type_required": "SSD",
+        "condition_allowed": ["used", "refurbished"],
+        "max_listing_age_hours": 48
+      },
+      "weights": {
+        "price_value": 35,
+        "nanoreview_cpu_score": 20,
+        "nanoreview_gpu_score": 15,
+        "ram": 10,
+        "storage": 10,
+        "condition": 10,
+        "freshness": 5
+      }
+    }
+  ]
+}
+```
+
+Inactive examples included in the default config: **Gaming Budget** (GPU-heavy,
+dedicated-GPU required) and **Student Basic** (cheap, RAM/storage-focused).
+
+### Notifications
+
+```json
+{
+  "notification": {
+    "enabled": true,
+    "minimum_score": 75,
+    "notify_only_new_listings": true,
+    "notify_price_drops": true,
+    "min_price_drop_percent": 5.0,
+    "max_notifications_per_run": 5,
+    "channels": ["console", "telegram"],
+    "telegram": {
+      "bot_token_env": "TELEGRAM_BOT_TOKEN",
+      "chat_id_env": "TELEGRAM_CHAT_ID"
+    }
+  }
+}
+```
+
+The bot token and chat id are **never stored in config files** — set them as
+environment variables (`export TELEGRAM_BOT_TOKEN="123456:ABC..."`). If they
+are unset, delivery automatically falls back to the console channel.
+
+### Exchange rates & customs
+
+Foreign-currency prices are converted using fixed rates pegged to EUR
+(`exchange_rates.rates`, e.g. `"BAM": 0.51129` — the BAM/EUR conversion ratio
+of the official currency peg). International listings additionally get a tax
+buffer applied via `customs.rates` (e.g. 10% for US/UK, 15% for CN imports
+into BA) so cross-border "deals" are scored on their realistic landed cost.
+
+## 5. Running the Application
+
+The CLI entry point is **`main.py`** in the project root:
+
+```bash
+# One-time pipeline run (fetch → parse → benchmark → score → notify), then exit
+python main.py --run-now
+
+# Continuous monitoring — runs the pipeline every check_interval_minutes (default 10)
+python main.py
+
+# Web dashboard only (no scheduler): http://127.0.0.1:8000
+python main.py --web-only
+
+# Combined mode — scheduler loop AND dashboard together
+python main.py --with-web
+```
+
+Useful flags: `--config path/to/config.json`, `--host`, `--port`. Stop any
+long-running mode with `Ctrl+C`.
+
+## 6. Web Dashboard
+
+Server-rendered, read-only, no login (binds to `127.0.0.1` by default):
+
+| Route | Description |
+|---|---|
+| `/` | **Overview** — total active listings, profile count, last successful/failed run, recent notification count, top deals preview. |
+| `/deals` | **Filterable deals table** — query params `sort_by` (`score`, `price`, `age`, `cpu_score`, `gpu_score`), `order` (`asc`/`desc`), `profile_name`, `min_score`. Columns include score, price, CPU/GPU with NanoReview scores, RAM, storage, condition, age, confidence and source link. |
+| `/deals/{source}/{listing_id}` | **Deal detail** — full listing info, parsed specs, per-profile scores with recommendation reasons, price history, direct source link. Returns 404 for unknown listings. |
+| `/profiles` | Active and inactive search profiles with their filters and weights. |
+| `/logs` | Recent fetch/run logs including statuses (`success`, `partial`, `failed`, …) and errors. |
+| `/settings` | Read-only summary of config sources, notification thresholds and exchange/customs settings. Secrets (Telegram token/chat id) are always masked. |
+
+## 7. Architecture Overview
+
+```
+sources/adapters ──► parser / spec normalizer ──► NanoReview service ──► scoring engine ──► storage (SQLite)
+        │                    │                          │                     │                  │
+        └──── async I/O ─────┴── pydantic validation ───┴── pure functions ───┴── migrations ────┤
+                                                                                                 ▼
+                                                            scheduler (APScheduler loop) ──► notification service
+                                                            web dashboard (FastAPI, read-only joins)
+```
+
+- **Multi-source adapter pattern** — every site implements
+  `src/sources/base.BaseSourceAdapter`; the scheduler instantiates adapters
+  from the `ADAPTER_REGISTRY` keyed by `adapter_type` in config.
+- **Async I/O fetching** — `httpx.AsyncClient` throughout (adapters,
+  NanoReview, Telegram), with injectable clients for offline testing.
+- **Offline-first NanoReview caching** — benchmark lookups hit the SQLite
+  cache first (per-kind TTLs); new lookups are budgeted per run, rate-limited,
+  and stop on block detection, falling back to internal benchmarks.
+- **Pydantic config validation** — `src/config.py` aggregates *all* schema and
+  semantic errors (unknown fields, bad weight sums, etc.) into one
+  `ConfigError` before anything runs.
+- **Pure-function scoring engine** — `src/services/scoring_engine.py` takes
+  normalized specs + benchmark scores + profile weights and returns scores and
+  human-readable explanations; no I/O, trivially testable.
+- **Versioned SQLite schema** — single `Storage` facade with forward
+  migrations (currently v4) covering listings, specs, scores, price history,
+  notification history (source-scoped), cache and run logs.
+
+## 8. Adding New Sources
+
+1. **Create an adapter** in `src/sources/` inheriting from `BaseSourceAdapter`
+   and implement `fetch_raw_listings` (plus the parsing hooks your site needs):
+
+   ```python
+   from .base import BaseSourceAdapter
+
+   class EkupiAdapter(BaseSourceAdapter):
+       name = "ekupi_ba"
+
+       async def fetch_raw_listings(self, ...):
+           ...  # page through ekupi.ba category results, yield raw dicts
+   ```
+
+2. **Register it** in the adapter registry (`src/services/scheduler.py`):
+
+   ```python
+   ADAPTER_REGISTRY: dict[str, type[BaseSourceAdapter]] = {
+       "olx": OlxAdapter,
+       "ekupi": EkupiAdapter,   # <-- new
+   }
+   ```
+
+3. **Enable it in `config.json`** with a matching `adapter_type`:
+
+   ```json
+   { "name": "ekupi_ba", "adapter_type": "ekupi", "enabled": true,
+     "base_url": "https://www.ekupi.ba", "currency": "BAM", "international": false }
+   ```
+
+Scaffolds/planned adapters: **ekupi.ba**, **laptopi.ba**, **ebay.com**
+(the latter exercising the international price/customs pipeline). Write unit
+tests for the adapter against saved HTML fixtures (see
+`tests/fixtures/olx/`) before enabling it.
+
+## 9. Testing
+
+```bash
+# Full suite (unit + integration), quiet
+python -m pytest tests/ -q
+
+# With coverage report
+python -m pytest tests/ --cov=src
+
+# One module, verbose
+python -m pytest tests/unit/test_web.py -v
+```
+
+The suite is fully **offline**: HTTP layers use injected mock transports,
+storage uses `tmp_path` SQLite databases, and schedulers use fake clocks.
+
+## 10. Project Structure
+
+```
+.
+├── main.py                     # CLI entry point (--run-now / loop / --web-only / --with-web)
+├── config.json                 # Default configuration (merge config.local.json for overrides)
+├── requirements.txt
+├── pytest.ini
+├── docs/PRD.md                 # Product requirements document
+├── data/                       # SQLite database (deals.db) — created at runtime
+├── cache/nanoreview/           # On-disk benchmark cache artifacts
+├── src/
+│   ├── config.py               # Pydantic config loading/validation
+│   ├── models/                 # Domain models (listing, profile, score)
+│   ├── sources/                # BaseSourceAdapter ABC + OLX adapter
+│   ├── services/
+│   │   ├── scheduler.py        # PipelineScheduler, ADAPTER_REGISTRY, APScheduler loop
+│   │   ├── listing_parser.py   # Raw listing → structured specs
+│   │   ├── spec_normalizer.py  # Unit/format normalization
+│   │   ├── nanoreview_service.py         # Cached benchmark lookups
+│   │   ├── nanoreview_fallbacks.py       # Internal benchmark tables
+│   │   ├── scoring_engine.py   # Pure weighted scoring + explanations
+│   │   ├── notification_service.py        # Console/Telegram dispatch + dedupe
+│   │   └── notifier.py
+│   ├── storage/database.py     # Storage facade, schema v4 + migrations
+│   ├── utils/                  # formatters, logger, rate_limit
+│   ├── api/                    # JSON API scaffolding
+│   └── web/                    # FastAPI dashboard (Module 10)
+│       ├── app.py              # create_app(storage, config) factory
+│       ├── deal_queries.py     # Read-only dashboard SQL
+│       ├── routes/             # dashboard, deals, profiles, logs, settings
+│       ├── templates/          # Jinja2 pages (base + 7 views + 404)
+│       └── static/style.css
+└── tests/
+    ├── conftest.py
+    ├── fakes/                  # Scheduler/notification test doubles
+    ├── fixtures/olx/           # Saved HTML pages for adapter tests
+    ├── unit/                   # Per-module test suites (config … web)
+    └── integration/
+```
+
+## 11. Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| `No module named pytest` (or fastapi/httpx) | You're outside the venv or skipped install: `source .venv/bin/activate && pip install -r requirements.txt` |
+| NanoReview looks stalled / many skipped benchmarks | You're being rate limited. Increase `nanoreview.request_delay_seconds` (default 3) and/or lower `max_new_lookups_per_run`; the service caches aggressively, so repeated runs need fewer lookups. |
+| Telegram `HTTP 401 Unauthorized` | Bad/expired bot token. Re-check `TELEGRAM_BOT_TOKEN` (`python -c "import os;print(os.environ.get('TELEGRAM_BOT_TOKEN'))"`), and confirm the bot was messaged once so `TELEGRAM_CHAT_ID` is valid. Delivery falls back to console meanwhile. |
+| OLX requests failing / empty pages / blocks | Slow down pacing: raise `delay_between_requests_seconds`, lower `max_pages`, keep the descriptive `user_agent`. The retry/backoff schedule in config handles transient failures. |
+| Config error mentioning "weights must sum to a positive value" | Every active profile needs non-empty `weights` summing > 0 (intentional PRD §5.2 rule). |
+| Dashboard shows "No deals found." everywhere | Expected on a fresh DB — run `python main.py --run-now` once (or wait for the scheduler loop). |
+
+## 12. Contributing & License
+
+Contributions follow **test-first development**: add/adjust unit tests under
+`tests/unit/` (offline, dependency-injected), keep the full suite green
+(`python -m pytest tests/ -q`), and update this README for new behaviour.
+Please keep changes scoped per module and avoid weakening config validation
+rules without discussion.
+
+Licensed under the **MIT License** (placeholder — see `LICENSE`, to be added).
+
+## 13. Roadmap
+
+- 📱 Mobile push notifications (ntfy/Pushover channels alongside Telegram)
+- 📈 Price-history graphs on the deal detail page
+- 🐳 Docker containerization (one-command scheduler + dashboard image)
+- 🔌 Full implementations of the **eBay**, **ekupi.ba** and **laptopi.ba** adapters
+- ⚙️ Mutation endpoints & interactive profile editing (Module 11)
