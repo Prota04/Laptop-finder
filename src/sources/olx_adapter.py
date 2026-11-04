@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import logging
 import re
+from datetime import datetime, timezone
 from typing import Any, Callable, Iterable
 
 import httpx
@@ -398,66 +399,114 @@ class OlxAdapter(BaseSourceAdapter):
         retry = getattr(self.source_config, "retry", None) if self.source_config else None
         return getattr(retry, "max_attempts", 3) or 3
 
-    # -- card extraction (the ONLY place that knows OLX's DOM shape) -------- #
+    # -- payload extraction (the ONLY place that knows OLX's page format) --- #
 
     def _parse_page(self, html: str, *, base_url: str = "") -> list[RawListing]:
+        """Extract listings from the Nuxt SSR payload embedded in ``html``.
+
+        OLX.ba migrated to a Nuxt.js (Vue) SSR frontend: listing cards are
+        rendered client-side, so DOM selectors find zero cards on the raw
+        HTML.  The real data lives in ``<script>window.__NUXT__=...</script>``
+        as a JS object literal whose ``results:[{...},{...}]`` array carries
+        exact numeric prices, Unix timestamps, slugs and image arrays.
+        """
         soup = BeautifulSoup(html or "", "html.parser")
-        cards = soup.select('[id^="list-main-zero-"]')
-        if not cards:
-            cards = [el for el in soup.select("div[data-testid='listingad']")]
+        script = None
+        for tag in soup.find_all("script"):
+            text = tag.string or tag.get_text() or ""
+            if "window.__NUXT__" in text:
+                script = text
+                break
+        if script is None:
+            return []
+
+        blocks = self._split_results_array(script)
         out: list[RawListing] = []
         seen: set[str] = set()
-        for card in cards:
-            raw = self._parse_card(card, base_url)
+        for block in blocks:
+            raw = self._parse_payload_block(block, base_url)
             if raw is None or raw.listing_id in seen:
                 continue
             seen.add(raw.listing_id)
             out.append(raw)
         return out
 
-    def _parse_card(self, card: Any, base_url: str) -> RawListing | None:
-        link_el = card.select_one("a[href]")
-        href = (link_el.get("href") or "").strip() if link_el else ""
-        if href and not href.startswith(("http://", "https://")):
-            href = base_url.rstrip("/") + "/" + href.lstrip("/")
+    @staticmethod
+    def _split_results_array(script: str) -> list[str]:
+        """Isolate the ``results`` array and split it into per-listing blocks."""
+        start = script.find("results:[{")
+        if start == -1:
+            return []
+        body_start = start + len("results:")  # at "["
+        end = script.find("],attributes:", body_start)
+        if end == -1:
+            end = script.find("],premiumBadges:", body_start)
+        if end == -1:
+            return []
+        inner = script[body_start:end + 1]          # includes both brackets
+        inner = inner[len("["):-len("]")]           # strip outer [ ]
+        if not inner.strip():
+            return []                               # results:[] → empty page
+        return inner.split("},{")
 
-        listing_id = self._extract_id(card, href)
-        if not listing_id:
-            return None  # unusable card — no stable identity
+    #: Robust JS-string pattern: handles escaped quotes inside values,
+    #: e.g. title:"15.6\" RYZEN".
+    _STR_PAT = r'{key}:"((?:[^"\\\\]|\\\\.)*)"'
 
-        title = None
-        title_el = card.select_one(
-            "[data-cy='listing-title'], h4, .text-bold, a[href] p"
+    @classmethod
+    def _payload_str(cls, block: str, key: str) -> str | None:
+        m = re.search(cls._STR_PAT.format(key=re.escape(key)), block)
+        if not m:
+            return None
+        return m.group(1).replace('\\"', '"').replace("\\/", "/").strip() or None
+
+    @staticmethod
+    def _payload_num(block: str, pattern: str) -> int | None:
+        m = re.search(pattern, block)
+        return int(m.group(1)) if m else None
+
+    def _parse_payload_block(self, block: str, base_url: str) -> RawListing | None:
+        """Map one ``results`` entry to a :class:`RawListing` (None if unusable)."""
+        listing_id = self._payload_num(block, r"id:(\d+)")
+        title = self._payload_str(block, "title")
+        if listing_id is None or not title:
+            return None  # no stable identity or nothing to search-match on
+
+        slug = self._payload_str(block, "slug")
+        id_str = str(listing_id)
+        url = (
+            f"{base_url}/oglas/{id_str}/{slug}" if slug
+            else f"{base_url}/oglas/{id_str}"
         )
-        if title_el:
-            title = title_el.get_text(" ", strip=True) or None
 
-        price_text, price_value, suspicious = self._extract_price(card)
+        display_price = self._payload_str(block, "display_price")
+        if display_price is None:
+            display_price = self._payload_str(block, "discounted_price")
+        raw_price = self._payload_num(block, r"price:(\d+)")
 
-        location_el = card.select_one("[data-cy='local-information'], .location, p.location")
-        location = location_el.get_text(" ", strip=True) if location_el else None
+        price_value: float | None = float(raw_price) if raw_price is not None else None
+        price_text = display_price
+        if price_text is not None and any(
+            marker in price_text.lower() for marker in NON_NUMERIC_PRICE_MARKERS
+        ):
+            price_value = None  # "Po dogovoru" — negotiable, never a 0-price deal
 
-        posted_el = card.select_one("[data-cy='posted-date'], .poster-info p, time")
-        posted_text = posted_el.get_text(" ", strip=True) if posted_el else None
+        timestamp = self._payload_num(block, r"date:(\d+)")
+        posted_text = (
+            datetime.fromtimestamp(timestamp, tz=timezone.utc).isoformat()
+            if timestamp is not None
+            else None
+        )  # downstream spec_normalizer.parse_posted_datetime handles ISO strings
 
-        img_els = card.select("img[src], img[data-src]")
+        sponsored_m = re.search(r"sponsored:(true|false)", block)
+        is_sponsored = sponsored_m is not None and sponsored_m.group(1) == "true"
+
         images = [
-            (el.get("src") or el.get("data-src") or "").strip()
-            for el in img_els
-            if (el.get("src") or el.get("data-src") or "").strip()
-        ]
+            m.group(0).replace("\\u002F", "/")
+            for m in re.finditer(r"https:\\u002F\\u002F[^\"]+", block)
+        ][:10]
 
-        desc_el = card.select_one("[data-cy='ad-description'], .description, p.desc")
-        description = desc_el.get_text(" ", strip=True) if desc_el else None
-
-        is_sponsored = self._detect_sponsored(card)
-
-        attributes: dict[str, str] = {}
-        for param in card.select("[data-param-name], .parametries span, [data-cy='ad-parameter']"):
-            name = (param.get("data-param-name") or "").strip()
-            value = param.get_text(" ", strip=True)
-            if name and value:
-                attributes[name] = value
+        location = self._payload_str(block, "location")
 
         fields: dict[str, Any] = {
             "price_text": price_text,
@@ -465,79 +514,26 @@ class OlxAdapter(BaseSourceAdapter):
             "location": location,
             "posted_text": posted_text,
             "images_count": len(images) if images else None,
-            "description": description,
             "is_sponsored": is_sponsored,
-            "raw_attributes": attributes or None,
+            "raw_attributes": None,
         }
-        if suspicious:
-            fields["price_suspicious"] = True
         if images:
-            fields["images"] = images[:10]
+            fields["images"] = images
+        negotiable = price_text is not None and any(
+            marker in price_text.lower() for marker in NON_NUMERIC_PRICE_MARKERS
+        )
+        free_text = price_text is not None and any(
+            m in price_text.lower() for m in FREE_PRICE_MARKERS
+        )
+        if free_text or (raw_price == 0 and not negotiable):
+            fields["price_suspicious"] = True  # "Gratis"/0 — kept but flagged
 
         currency = self.source_config.currency if self.source_config else "BAM"
         return RawListing(
-            listing_id=listing_id,
+            listing_id=id_str,
             source=self.get_source_name(),
-            url=href or None,
+            url=url,
             title=title,
             currency_hint=currency,
             fields=fields,
         )
-
-    # -- helpers ------------------------------------------------------------ #
-
-    @staticmethod
-    def _extract_id(card: Any, href: str) -> str | None:
-        card_id = (card.get("id") or "").strip()
-        if card_id.startswith("list-main-zero-"):
-            return card_id[len("list-main-zero-"):]
-        data_id = card.get("data-id") or (card.get("article") or {}).get("id") if hasattr(card, "get") else None
-        if data_id:
-            return str(data_id).strip()
-        m = _ID_FROM_URL_RE.search(href or "")
-        if m:
-            return m.group(1) or m.group(2)
-        return None
-
-    @staticmethod
-    def _extract_price(card: Any) -> tuple[str | None, float | None, bool]:
-        """Return (price_text, numeric_price_or_None, suspicious_flag)."""
-        price_el = card.select_one("[data-testid='ad-price'], .price")
-        if price_el is None:
-            for sel in ("h4 + p", ".text-red"):
-                price_el = card.select_one(sel)
-                if price_el:
-                    break
-        text = price_el.get_text(" ", strip=True) if price_el else None
-        if not text:
-            return None, None, False  # price missing entirely
-
-        low = text.lower()
-        if any(marker in low for marker in NON_NUMERIC_PRICE_MARKERS):
-            return text, None, False  # negotiable — no numeric price, not suspicious
-        if any(marker in low for marker in FREE_PRICE_MARKERS) or re.fullmatch(r"0\s*(KM|BAM)?", low.strip()):
-            return text, None, True   # "Gratis"/0 → keep text, flag suspicious
-        m = _KM_PRICE_RE.search(text)
-        if m:
-            digits = (m.group(1) or m.group(2)).replace(".", "").replace(",", ".")
-            # OLX thousands separator is "."; decimals are rare — treat trailing
-            # single decimal digit group as cents only when exactly one digit.
-            try:
-                value = float(digits)
-            except ValueError:
-                return text, None, False
-            if value > 0:
-                return text, value, False
-            return text, None, True
-        return text, None, False  # unparseable price text — leave numeric None
-
-    @staticmethod
-    def _detect_sponsored(card: Any) -> bool:
-        classes = " ".join(card.get("class") or []).lower()
-        if "sponsored" in classes or "promoted" in classes:
-            return True
-        for badge in card.select(".app-box-label, [data-cy='badge'], span, div"):
-            txt = badge.get_text(" ", strip=True).lower()
-            if txt and any(marker in txt for marker in SPONSORED_MARKERS):
-                return True
-        return False
