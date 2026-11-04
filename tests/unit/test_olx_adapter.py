@@ -41,7 +41,8 @@ def olx_source_config() -> SourceConfig:
 def make_adapter(config: SourceConfig, handler, **kw) -> OlxAdapter:
     """Build an OlxAdapter whose async client is a MockTransport."""
     transport = httpx.MockTransport(handler)
-    async_client = httpx.AsyncClient(transport=transport)
+    # follow_redirects=True mirrors production: www.olx.ba 301-redirects to olx.ba
+    async_client = httpx.AsyncClient(transport=transport, follow_redirects=True)
     kw.setdefault("sleeper", lambda s: None)
     return OlxAdapter(config, async_client=async_client, **kw)
 
@@ -64,15 +65,36 @@ class TestIdentity:
 
 
 class TestUrlBuilding:
-    def test_first_page_no_param(self, olx_source_config):
+    def test_first_page_uses_pretraga_category_id(self, olx_source_config):
         adapter = make_adapter(olx_source_config, lambda req: httpx.Response(200, html=""))
         url = adapter._build_search_url(1)
-        assert url.startswith("https://www.olx.ba/kategorija/laptops-")
+        assert url == "https://www.olx.ba/pretraga?category_id=39"
         assert "stranica" not in url
 
-    def test_pagination_param_isolated(self, olx_source_config):
+    def test_pagination_appends_stranica_param(self, olx_source_config):
         adapter = make_adapter(olx_source_config, lambda req: httpx.Response(200, html=""))
-        assert adapter._build_search_url(2).endswith("?stranica=2")
+        assert adapter._build_search_url(2) == (
+            "https://www.olx.ba/pretraga?category_id=39&stranica=2"
+        )
+
+    def test_numeric_category_id_passes_through(self, olx_source_config):
+        cfg = olx_source_config.model_copy(update={"category": "42"})
+        adapter = make_adapter(cfg, lambda req: httpx.Response(200, html=""))
+        assert adapter._build_search_url(1).endswith("category_id=42")
+
+    def test_realistic_user_agent_header(self, olx_source_config):
+        seen: list[str] = []
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            seen.append(req.headers.get("user-agent", ""))
+            return httpx.Response(200, html=_read("results_page1.html"))
+
+        adapter = make_adapter(olx_source_config, handler)
+        import asyncio as _a
+
+        _a.run(adapter.fetch_raw_listings(max_pages=1))
+        assert seen and all("Chrome/120.0.0.0" in ua for ua in seen)
+        assert not any(ua.startswith("python-httpx") for ua in seen)
 
 
 class TestFetchHappyPath:
@@ -282,4 +304,4 @@ class TestPoliteness:
 
         monkeypatch.setattr(adapter, "retry_get", spy)
         await adapter.fetch_raw_listings(max_pages=1)
-        assert seen["url"].startswith("https://www.olx.ba/kategorija/laptops-")
+        assert seen["url"].startswith("https://www.olx.ba/pretraga?category_id=39")

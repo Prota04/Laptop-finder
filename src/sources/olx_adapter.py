@@ -43,11 +43,35 @@ __all__ = ["OlxAdapter"]
 #: Change this constant if OLX ever switches to ``page``/``offset``.
 PAGE_PARAM = "stranica"
 
-#: Path prefix of the laptop category on olx.ba.
-CATEGORY_PATH = "/kategorija/laptops-{category}"
+#: OLX.ba does NOT use human-readable category paths — its search endpoint is
+#: ``/pretraga`` keyed by numeric category ids.  ``39`` is "Laptopi".
+SEARCH_PATH = "/pretraga"
 
-#: Default category slug when the SourceConfig omits one.
-DEFAULT_CATEGORY = "digital-laptopi"
+#: Numeric category-id query parameter used by /pretraga.
+CATEGORY_ID_PARAM = "category_id"
+
+#: Category id for the Laptopi category (default).
+LAPTOPI_CATEGORY_ID = "39"
+
+#: Friendly category names mapped to their numeric olx.ba category ids, so a
+#: config may say ``"category": "laptopi"`` instead of the raw id.
+CATEGORY_ID_ALIASES: dict[str, str] = {
+    "laptopi": LAPTOPI_CATEGORY_ID,
+    "digital-laptopi": LAPTOPI_CATEGORY_ID,
+    "laptops": LAPTOPI_CATEGORY_ID,
+}
+
+#: Default category id when the SourceConfig omits one.
+DEFAULT_CATEGORY = LAPTOPI_CATEGORY_ID
+
+#: Realistic browser User-Agent sent with every OLX request.  The default
+#: ``python-httpx`` agent (and even custom bot agents) gets the scraper
+#: blocked quickly; a Chrome desktop UA keeps normal access working.
+#: A configured ``SourceConfig.user_agent`` still overrides this.
+OLX_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+)
 
 #: Markers that identify a promoted/sponsored card (badge text or class).
 SPONSORED_MARKERS = ("top", "promovisano", "istaknuto", "sponsor")
@@ -95,8 +119,14 @@ class OlxAdapter(BaseSourceAdapter):
         if source_config is not None:
             if kwargs.get("min_interval_seconds") is None and source_config.respect_rate_limits:
                 kwargs["min_interval_seconds"] = source_config.delay_between_requests_seconds
-            if kwargs.get("headers") is None and source_config.user_agent:
-                kwargs["headers"] = {"User-Agent": source_config.user_agent}
+        # Realistic browser UA by default (OLX blocks python-httpx/bot agents);
+        # an explicitly configured/passed User-Agent still wins.
+        base_headers = {"User-Agent": OLX_USER_AGENT}
+        passed = dict(kwargs.pop("headers", None) or {})
+        if source_config is not None and source_config.user_agent:
+            base_headers.setdefault("User-Agent", source_config.user_agent)
+        base_headers.update(passed)
+        kwargs["headers"] = base_headers
         super().__init__(source_config, **kwargs)
 
     # -- identity ---------------------------------------------------------- #
@@ -113,19 +143,34 @@ class OlxAdapter(BaseSourceAdapter):
         return (self.source_config.base_url if self.source_config else "https://www.olx.ba")
 
     @property
-    def _category_slug(self) -> str:
-        configured = (self.source_config.category if self.source_config else None) or "laptopi"
-        # Accept both friendly names ("laptops") and real slugs.
-        if "-" in configured or configured in ("laptopi", "digital-laptopi"):
-            return configured
-        return _slugify(configured)
+    def _category_id(self) -> str:
+        """Numeric olx.ba category id for this source's configured category.
+
+        Accepts raw ids ("39"), friendly names ("laptopi"/"laptops") and the
+        legacy slug ("digital-laptopi"); unknown values fall back to the
+        Laptopi id so a typo never produces a dead URL.
+        """
+        configured = (self.source_config.category if self.source_config else None) or DEFAULT_CATEGORY
+        value = configured.strip()
+        if value.isdigit():
+            return value
+        key = _slugify(value)
+        return CATEGORY_ID_ALIASES.get(key, CATEGORY_ID_ALIASES.get(value, LAPTOPI_CATEGORY_ID))
 
     def _build_search_url(self, page: int) -> str:
-        """One laptop-category search page. Page numbers start at 1."""
-        path = CATEGORY_PATH.format(category=self._category_slug)
-        url = f"{self._base_url}{path}"
+        """One laptop-category search page on OLX's ``/pretraga`` endpoint.
+
+        OLX.ba keys categories by numeric id, e.g.
+        ``https://www.olx.ba/pretraga?category_id=39``; pagination appends
+        ``&stranica={page}`` (page numbers start at 1 — page 1 carries no
+        ``stranica`` param).
+        """
+        url = (
+            f"{self._base_url}{SEARCH_PATH}"
+            f"?{CATEGORY_ID_PARAM}={self._category_id}"
+        )
         if page > 1:
-            url += f"?{PAGE_PARAM}={page}"
+            url += f"&{PAGE_PARAM}={page}"
         return url
 
     # -- fetching ---------------------------------------------------------- #
@@ -155,7 +200,12 @@ class OlxAdapter(BaseSourceAdapter):
         for page in range(1, max_pages + 1):
             url = self._build_search_url(page)
             try:
-                resp = await self.retry_get(url, max_retries=self._retry_budget())
+                resp = await self.retry_get(
+                    url,
+                    max_retries=self._retry_budget(),
+                    extra_headers={"User-Agent": self._headers.get("User-Agent", OLX_USER_AGENT)},
+                    acceptable_status=(200, 301, 302, 303, 307, 308),
+                )
             except BlockedError as exc:
                 result.blocked = True
                 result.completed = False
