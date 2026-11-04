@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% set active = 'profiles' %}
+{% block title %}Profiles — Laptop Deal Tracker{% endblock %}
+{% block content %}
+<h1>Search profiles</h1>
+{% if profiles %}
+<table>
+  <thead><tr><th>Name</th><th>Status</th><th>Description</th><th>Notify min score</th><th>Weights</th><th>Filters</th></tr></thead>
+  <tbody>
+  {% for p in profiles %}
+  <tr>
+    <td>{{ p.name }}</td>
+    <td>{{ 'active' if p.active else 'inactive' }}</td>
+    <td>{{ p.description or '—' }}</td>
+    <td>{{ p.notify_min_score if p.notify_min_score is not none else '—' }}</td>
+    <td>{% for k, v in p.weights.items() %}{{ k }}: {{ v }}{% if not loop.last %}, {% endif %}{% endfor %}</td>
+    <td>{% for k, v in p.filters.items() %}{{ k }}={{ v }}{% if not loop.last %}; {% endif %}{% endfor %}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="empty">No profiles configured.</p>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% set active = 'deals' %}
+{% block title %}{{ listing.title }} — Deal detail{% endblock %}
+{% block content %}
+<h1>{{ listing.title }}</h1>
+<p class="meta">
+  {{ format_price(listing.price_bam, listing.currency) }}
+  · condition: {{ listing.condition }}
+  · age: {{ age_display or '—' }}
+  · status: {{ listing.status }}
+  · source: {{ listing.source }}/{{ listing.listing_id }}
+  {% if listing.url %}· <a href="{{ listing.url }}" rel="noopener nofollow" target="_blank">Open original listing</a>{% endif %}
+</p>
+
+<h2>Listing info</h2>
+<table>
+  <tbody>
+  <tr><th>Location</th><td>{{ listing.location or '—' }}</td></tr>
+  <tr><th>Posted at</th><td>{{ listing.posted_at or '—' }}</td></tr>
+  <tr><th>First seen</th><td>{{ listing.first_seen_at }}</td></tr>
+  <tr><th>Last seen</th><td>{{ listing.last_seen_at }}</td></tr>
+  <tr><th>Total normalized price (EUR)</th><td>{{ listing.total_price_normalized if listing.total_price_normalized is not none else '—' }}</td></tr>
+  <tr><th>Confidence</th><td>{{ listing.confidence }}</td></tr>
+  </tbody>
+</table>
+
+<h2>Parsed specs</h2>
+<table>
+  <tbody>
+  <tr><th>CPU</th><td>{{ cpu.model or cpu.raw or '—' }}{% if cpu.cores %} · {{ cpu.cores }} cores{% endif %}</td></tr>
+  <tr><th>GPU</th><td>{{ gpu.model or gpu.raw or '—' }}{% if gpu.dedicated is not none %} · {{ 'dedicated' if gpu.dedicated else 'integrated' }}{% endif %}</td></tr>
+  <tr><th>RAM</th><td>{{ (specs.ram_gb ~ ' GB') if specs.ram_gb else '—' }}</td></tr>
+  <tr><th>Storage</th><td>{{ (specs.storage_gb ~ ' GB ' ~ (specs.storage_type or '')) | trim if specs.storage_gb else '—' }}</td></tr>
+  <tr><th>Screen</th><td>{{ (specs.screen_size_inches ~ '"') if specs.screen_size_inches else '—' }}</td></tr>
+  <tr><th>Battery</th><td>{{ specs.battery_health or '—' }}</td></tr>
+  <tr><th>OS</th><td>{{ specs.operating_system or '—' }}</td></tr>
+  </tbody>
+</table>
+
+<h2>Scores &amp; recommendation reasons</h2>
+{% if scores %}
+  {% for s in scores %}
+  <div class="score-block">
+    <h3>{{ s.profile_name }} — {{ '%.1f'|format(s.final_score) }}/100
+      <span class="muted">(confidence {{ '%.0f'|format((s.confidence or 0) * 100) }}%,
+      CPU NR {{ s.nanoreview_cpu_score if s.nanoreview_cpu_score is not none else '—' }},
+      GPU NR {{ s.nanoreview_gpu_score if s.nanoreview_gpu_score is not none else '—' }},
+      data: {{ s.hardware_data_source or 'n/a' }})</span></h3>
+    {% if s.explanation %}<pre class="explanation">{{ s.explanation }}</pre>{% endif %}
+    {% if s.components %}
+    <ul>{% for c in s.components %}<li>{{ c }}</li>{% endfor %}</ul>
+    {% endif %}
+  </div>
+  {% endfor %}
+{% else %}
+<p class="empty">No scores recorded for this listing yet.</p>
+{% endif %}
+
+<h2>Price history</h2>
+{% if price_history %}
+<table>
+  <thead><tr><th>Observed at</th><th>Price (BAM)</th></tr></thead>
+  <tbody>{% for p in price_history %}
+  <tr><td>{{ p.observed_at }}</td><td>{{ format_price(p.price_bam, 'BAM') }}</td></tr>
+  {% endfor %}</tbody>
+</table>
+{% else %}
+<p class="empty">No price history available.</p>
+{% endif %}
+
+<h2>Description</h2>
+{% if listing.description %}<p class="description">{{ listing.description }}</p>{% else %}<p class="empty">No description stored.</p>{% endif %}
+{% endblock %}

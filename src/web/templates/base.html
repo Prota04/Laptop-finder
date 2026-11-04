@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}OLX Laptop Deal Tracker{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', path='style.css') }}">
+</head>
+<body>
+  <nav class="navbar">
+    <span class="brand">🖥️ Laptop Deal Tracker</span>
+    <a href="/" class="{% if active == 'dashboard' %}current{% endif %}">Dashboard</a>
+    <a href="/deals" class="{% if active == 'deals' %}current{% endif %}">Deals</a>
+    <a href="/profiles" class="{% if active == 'profiles' %}current{% endif %}">Profiles</a>
+    <a href="/logs" class="{% if active == 'logs' %}current{% endif %}">Logs</a>
+    <a href="/settings" class="{% if active == 'settings' %}current{% endif %}">Settings</a>
+  </nav>
+  <main class="content">
+    {% block content %}{% endblock %}
+  </main>
+  <footer class="footer">Read-only dashboard · Module 10A</footer>
+</body>
+</html>

@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% set active = 'dashboard' %}
+{% block title %}Dashboard — Laptop Deal Tracker{% endblock %}
+{% block content %}
+<h1>System Status</h1>
+<div class="cards">
+  <div class="card"><h3>Active listings</h3><p class="big">{{ total_active if total_active is not none else '—' }}</p></div>
+  <div class="card"><h3>Search profiles</h3><p class="big">{{ profile_count if profile_count is not none else '—' }}</p></div>
+  <div class="card"><h3>Last successful run</h3>
+    <p>{% if last_success %}{{ last_success.finished_at or last_success.started_at }} ({{ last_success.status }}){% else %}No successful runs yet.{% endif %}</p></div>
+  <div class="card"><h3>Last failed run</h3>
+    <p>{% if last_failure %}{{ last_failure.finished_at or last_failure.started_at }} ({{ last_failure.status }}){% else %}No failed runs.{% endif %}</p></div>
+  <div class="card"><h3>Notifications (7d)</h3>
+    <p class="big">{% if recent_notifications is not none %}{{ recent_notifications }}{% else %}n/a{% endif %}</p></div>
+</div>
+
+<h2>Top deals right now</h2>
+{% if top_deals %}
+<table>
+  <thead><tr><th>Score</th><th>Price</th><th>Title</th><th>CPU</th><th>GPU</th><th>Age</th><th>Link</th></tr></thead>
+  <tbody>
+  {% for d in top_deals %}
+    <tr>
+      <td>{{ '%.1f'|format(d.final_score) }}</td>
+      <td>{{ format_price(d.price_bam, d.currency) }}</td>
+      <td><a href="/deals/{{ d.source }}/{{ d.listing_id }}">{{ d.title }}</a></td>
+      <td>{{ d.cpu_name or '—' }}</td>
+      <td>{{ d.gpu_name or '—' }}</td>
+      <td>{{ d.age_display or '—' }}</td>
+      <td>{% if d.url %}<a href="{{ d.url }}" rel="noopener nofollow" target="_blank">Open</a>{% else %}—{% endif %}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="empty">No deals found.</p>
+{% endif %}
+{% endblock %}

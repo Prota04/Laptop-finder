@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% set active = 'settings' %}
+{% block title %}Settings — Laptop Deal Tracker{% endblock %}
+{% block content %}
+<h1>Settings (read-only)</h1>
+{% if summary %}
+<h2>General</h2>
+<table><tbody>
+<tr><th>App</th><td>{{ summary.app_name }} v{{ summary.version }}</td></tr>
+<tr><th>Check interval</th><td>every {{ summary.check_interval_minutes }} minutes</td></tr>
+<tr><th>Currency / timezone</th><td>{{ summary.currency }} / {{ summary.timezone }}</td></tr>
+<tr><th>Database path</th><td>{{ summary.database_path }}</td></tr>
+<tr><th>NanoReview enabled</th><td>{{ summary.nanoreview_enabled }}</td></tr>
+<tr><th>Default profile</th><td>{{ summary.default_profile }}</td></tr>
+</tbody></table>
+
+<h2>Config sources (enabled)</h2>
+{% if summary.enabled_sources %}
+<table><thead><tr><th>Name</th><th>Adapter</th><th>Category</th></tr></thead><tbody>
+{% for s in summary.enabled_sources %}<tr><td>{{ s.name }}</td><td>{{ s.adapter }}</td><td>{{ s.category }}</td></tr>{% endfor %}
+</tbody></table>
+{% else %}<p class="empty">No enabled sources configured.</p>{% endif %}
+
+<h2>Notification thresholds</h2>
+<table><tbody>
+<tr><th>Enabled</th><td>{{ summary.notification.enabled }}</td></tr>
+<tr><th>Minimum score</th><td>{{ summary.notification.minimum_score }}</td></tr>
+<tr><th>Min NanoReview CPU / GPU score</th><td>{{ summary.notification.minimum_nanoreview_cpu_score if summary.notification.minimum_nanoreview_cpu_score is not none else '—' }} / {{ summary.notification.minimum_nanoreview_gpu_score if summary.notification.minimum_nanoreview_gpu_score is not none else '—' }}</td></tr>
+<tr><th>Only new listings</th><td>{{ summary.notification.notify_only_new_listings }}</td></tr>
+<tr><th>Price-drop notifications</th><td>{{ summary.notification.notify_price_drops }} (≥ {{ summary.notification.min_price_drop_percent }}%)</td></tr>
+<tr><th>Max per run / cooldown</th><td>{{ summary.notification.max_notifications_per_run }} / {{ summary.notification.cooldown_hours }} h</td></tr>
+<tr><th>Channels</th><td>{{ summary.notification.channels | join(', ') }}</td></tr>
+</tbody></table>
+
+<h2>Telegram credentials (masked)</h2>
+<table><tbody>
+<tr><th>Bot token env var</th><td>{{ summary.telegram.bot_token_env }}</td></tr>
+<tr><th>Chat id env var</th><td>{{ summary.telegram.chat_id_env }}</td></tr>
+<tr><th>Bot token</th><td>{{ summary.telegram.bot_token }}</td></tr>
+<tr><th>Chat id</th><td>{{ summary.telegram.chat_id }}</td></tr>
+</tbody></table>
+{% else %}
+<p class="empty">No configuration loaded.</p>
+{% endif %}
+{% endblock %}
