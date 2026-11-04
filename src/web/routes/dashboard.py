@@ -50,10 +50,10 @@ async def dashboard_home(request: Request):
     top_deals = fetch_deals(storage, sort_by="score", order="desc", limit=5)
 
     return request.app.state.templates.TemplateResponse(
+        request,
         "dashboard.html",
         {
-            "request": request,
-            "active": True,
+                        "active": True,
             "total_active": total_active,
             "profile_count": profile_count,
             "last_success": last_success,

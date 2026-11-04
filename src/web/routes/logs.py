@@ -22,6 +22,7 @@ async def logs_page(request: Request, limit: int = 20):
         except ValueError:
             r["errors"] = []
     return request.app.state.templates.TemplateResponse(
+        request,
         "logs.html",
-        {"request": request, "runs": runs},
+        {"runs": runs},
     )

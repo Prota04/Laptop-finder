@@ -25,6 +25,7 @@ async def profiles_page(request: Request):
                 }
             )
     return request.app.state.templates.TemplateResponse(
+        request,
         "profiles.html",
-        {"request": request, "profiles": profiles},
+        {"profiles": profiles},
     )
