@@ -53,13 +53,13 @@ SELECT
     s.components_json,
     s.scored_at
 FROM listings l
-JOIN (
-    SELECT source, listing_id, MAX(id) AS max_id
-    FROM scores
-    {profile_where}
-    GROUP BY source, listing_id
-) latest ON latest.max_id = s.id AND 1=1
-JOIN scores s ON s.id = latest.max_id
+JOIN scores s ON s.id = (
+    SELECT MAX(s2.id)
+    FROM scores s2
+    WHERE s2.source = l.source
+      AND s2.listing_id = l.listing_id
+      {profile_filter}
+)
 {where}
 ORDER BY {order} {direction}, l.last_seen_at DESC
 LIMIT ?
@@ -135,13 +135,21 @@ def fetch_deals(
     sort_col = _SORT_COLUMNS.get(sort_by, _SORT_COLUMNS["score"])
     direction = "ASC" if str(order).lower() == "asc" else "DESC"
 
-    profile_where = ""
+    # Correlated sub-select predicate that scopes "latest score per listing" to
+    # one profile. Without it MAX(id) picks the newest score of *any* profile
+    # and the outer WHERE would then wrongly drop listings scored by several
+    # profiles (combined profile_name + min_score filter bug, PRD §14).
+    profile_filter = ""
     where_parts: list[str] = []
+    # Bind order must follow SQL placeholder order: the correlated sub-select
+    # (JOIN ... ON) appears before the outer WHERE clause, so the profile
+    # param for the sub-select is appended first, then the outer params.
     params: list[Any] = []
     if profile_name:
-        profile_where = "WHERE profile_name = ?"
+        profile_filter = "AND s2.profile_name = ?"
+        params.append(profile_name)          # sub-select binding
         where_parts.append("s.profile_name = ?")
-        params.append(profile_name)
+        params.append(profile_name)          # outer WHERE binding
     if min_score is not None:
         where_parts.append("s.final_score >= ?")
         params.append(float(min_score))
@@ -151,7 +159,7 @@ def fetch_deals(
     params.append(max(1, min(int(limit), 500)))
 
     sql = _DEAL_SELECT.format(
-        profile_where=profile_where, where=where, order=sort_col, direction=direction
+        profile_filter=profile_filter, where=where, order=sort_col, direction=direction
     )
     try:
         conn = _connect(storage)
