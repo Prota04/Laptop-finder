@@ -11,6 +11,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 import pytest
+import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 
 from src.config import AppConfig, SearchProfile
@@ -121,7 +122,7 @@ def app(storage, config):
     return create_app(storage=storage, config=config)
 
 
-@pytest.fixture()
+@pytest_asyncio.fixture()
 async def client(app):
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://dashboard.test") as c:

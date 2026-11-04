@@ -39,10 +39,10 @@ async def deals_page(
     profiles = fetch_profile_names(storage)
 
     return request.app.state.templates.TemplateResponse(
+        request,
         "deals.html",
         {
-            "request": request,
-            "deals": deals,
+                        "deals": deals,
             "profiles": profiles,
             "sort_by": sort_by,
             "order": order,
@@ -107,10 +107,10 @@ async def deal_detail_page(request: Request, source: str, listing_id: str):
     from src.web.deal_queries import humanize_age
 
     return request.app.state.templates.TemplateResponse(
+        request,
         "deal_detail.html",
         {
-            "request": request,
-            "listing": listing,
+                        "listing": listing,
             "specs": specs,
             "cpu": cpu,
             "gpu": gpu,
