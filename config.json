@@ -25,6 +25,7 @@
       "target_shipping_country": "BA",
       "international": false,
       "max_pages": 3,
+      "older_pages_per_run": 2,
       "request_timeout_seconds": 20.0,
       "delay_between_requests_seconds": 5.0,
       "respect_rate_limits": true,
@@ -104,7 +105,6 @@
     }
   },
   "location": {
-    "place": null,
     "mode": "area",
     "radius_km": 50.0
   },
@@ -128,14 +128,14 @@
         "max_listing_age_hours": 240
       },
       "weights": {
-        "distance": 10.0,
-        "condition": 7.0,
-        "freshness": 1.0,
-        "nanoreview_cpu_score": 15.0,
-        "nanoreview_gpu_score": 19.0,
-        "price_value": 32.0,
-        "ram": 16.0,
-        "storage": 10.0
+        "distance": 9.09,
+        "condition": 6.36,
+        "freshness": 0.91,
+        "nanoreview_cpu_score": 13.64,
+        "nanoreview_gpu_score": 17.27,
+        "price_value": 29.09,
+        "ram": 14.55,
+        "storage": 9.09
       },
       "mode": "best_value"
     },
@@ -157,13 +157,13 @@
         "max_listing_age_hours": 72
       },
       "weights": {
-        "distance": 10.0,
-        "price_value": 30.0,
-        "nanoreview_cpu_score": 20.0,
-        "nanoreview_gpu_score": 35.0,
-        "ram": 5.0,
-        "storage": 5.0,
-        "condition": 5.0
+        "distance": 9.09,
+        "price_value": 27.27,
+        "nanoreview_cpu_score": 18.18,
+        "nanoreview_gpu_score": 31.82,
+        "ram": 4.55,
+        "storage": 4.55,
+        "condition": 4.55
       },
       "mode": "best_value"
     },
@@ -185,12 +185,12 @@
         "max_listing_age_hours": 168
       },
       "weights": {
-        "distance": 10.0,
-        "price_value": 45.0,
-        "nanoreview_cpu_score": 25.0,
-        "ram": 10.0,
-        "storage": 10.0,
-        "condition": 10.0
+        "distance": 9.09,
+        "price_value": 40.91,
+        "nanoreview_cpu_score": 22.73,
+        "ram": 9.09,
+        "storage": 9.09,
+        "condition": 9.09
       },
       "mode": "best_value"
     }

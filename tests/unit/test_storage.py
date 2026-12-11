@@ -194,6 +194,24 @@ class TestActiveFlagManagement:
         assert store.active_listings() == [listing]
 
 
+class TestFetchState:
+    def test_listing_ids_cover_inactive_ads_of_one_source(self, store) -> None:
+        store.upsert_listing(make_listing(listing_id="A"))
+        store.upsert_listing(make_listing(listing_id="B"))
+        store.upsert_listing(make_listing(listing_id="E", source="ekupi_ba"))
+        store.mark_missing_inactive(["A"])
+        assert store.listing_ids("olx_ba") == {"A", "B"}
+        assert store.listing_ids("ebay") == set()
+
+    def test_meta_values_round_trip_and_survive_reopening(self, tmp_path) -> None:
+        with Storage(tmp_path / "meta.db") as first:
+            assert first.get_meta("fetch_resume:olx_ba") is None
+            first.set_meta("fetch_resume:olx_ba", '{"next_page": 4}')
+            first.set_meta("fetch_resume:olx_ba", '{"next_page": 6}')
+        with Storage(tmp_path / "meta.db") as again:
+            assert again.get_meta("fetch_resume:olx_ba") == '{"next_page": 6}'
+
+
 class TestPriceAppearsLater:
     def test_first_stated_price_starts_the_history(self, store) -> None:
         store.upsert_listing(make_listing(price=None))

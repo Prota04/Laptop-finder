@@ -17,6 +17,14 @@ Everything OLX-site-specific lives here:
 Politeness (rate limiting, block detection, backoff) is inherited from
 ``BaseSourceAdapter``; a block signal stops pagination immediately.
 
+What a run reads (see :meth:`OlxAdapter.fetch_raw_listings`): the search is
+sorted newest first and, given a :class:`~src.sources.base.FetchPlan`, limited
+to the active profiles' budget. The run reads the newest pages until it meets
+ads it already knows, then continues a scan through the older pages where the
+previous run left off, a few pages at a time. OLX's default order
+("Preporučeno") lists every promoted ad before any ordinary one, so it is
+never used: its first pages hold promoted ads only.
+
 OLX.ba sits behind Cloudflare, which may refuse automated clients. The adapter
 says what it is (``SourceConfig.user_agent``) and treats a refusal or a
 bot-check page as final: PRD §3.1 rules out disguising it as a browser.
@@ -25,12 +33,15 @@ bot-check page as final: PRD §3.1 rules out disguising it as a browser.
 from __future__ import annotations
 
 import logging
+import math
 import re
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import urlencode
 
 from src.config import SourceConfig
-from src.sources.base import BaseSourceAdapter, FetchResult, RawListing
+from src.sources.base import BaseSourceAdapter, FetchPlan, FetchResult, RawListing
 from src.sources.nuxt_payload import PayloadError, SearchPage, extract_search_page
 from src.utils.places import city_by_olx_id
 from src.utils.rate_limit import BlockedError, RateLimitExceeded
@@ -56,6 +67,17 @@ CATEGORY_ID_PARAM = "category_id"
 
 #: Category id for the Laptopi category (default).
 LAPTOPI_CATEGORY_ID = "39"
+
+#: Newest first ("Datum objave: najnoviji"). The site's default order lists all
+#: promoted ads before ordinary ones, whatever their age.
+SORT_NEWEST_FIRST = (("sort_by", "date"), ("sort_order", "desc"))
+
+#: Price range filters, in KM, as the site's own "Cijena" filter sends them.
+PRICE_FROM_PARAM = "price_from"
+PRICE_TO_PARAM = "price_to"
+
+#: Where a scan of the older pages starts over (page 1 is read every run).
+FIRST_OLDER_PAGE = 2
 
 #: Friendly category names mapped to their numeric olx.ba category ids, so a
 #: config may say ``"category": "laptopi"`` instead of the raw id.
@@ -145,20 +167,35 @@ class OlxAdapter(BaseSourceAdapter):
         key = _slugify(value)
         return CATEGORY_ID_ALIASES.get(key, CATEGORY_ID_ALIASES.get(value, LAPTOPI_CATEGORY_ID))
 
-    def _build_search_url(self, page: int) -> str:
+    def _search_params(self, plan: FetchPlan | None = None) -> list[tuple[str, str]]:
+        """Query parameters of the search, apart from the page number.
+
+        The laptop category, the plan's budget in whole KM (widened outwards,
+        so no ad on the edge is lost) and newest-first order.
+        """
+        params = [(CATEGORY_ID_PARAM, self._category_id)]
+        currency = self.source_config.currency if self.source_config else "BAM"
+        if plan is not None and currency == "BAM":
+            if plan.price_min_bam is not None and plan.price_min_bam > 0:
+                params.append((PRICE_FROM_PARAM, str(math.floor(plan.price_min_bam))))
+            if plan.price_max_bam is not None:
+                params.append((PRICE_TO_PARAM, str(math.ceil(plan.price_max_bam))))
+        params.extend(SORT_NEWEST_FIRST)
+        return params
+
+    def _build_search_url(
+        self, page: int, params: list[tuple[str, str]] | None = None
+    ) -> str:
         """One laptop-category search page on OLX's ``/pretraga`` endpoint.
 
         OLX.ba keys categories by numeric id, e.g.
-        ``https://www.olx.ba/pretraga?category_id=39``; pagination appends
-        :data:`PAGE_PARAM` (page numbers start at 1 — page 1 carries no param).
+        ``https://www.olx.ba/pretraga?category_id=39&sort_by=date&sort_order=desc``;
+        pagination appends :data:`PAGE_PARAM` (page 1 carries no param).
         """
-        url = (
-            f"{self._base_url}{SEARCH_PATH}"
-            f"?{CATEGORY_ID_PARAM}={self._category_id}"
-        )
+        query = list(params if params is not None else self._search_params())
         if page > 1:
-            url += f"&{PAGE_PARAM}={page}"
-        return url
+            query.append((PAGE_PARAM, str(page)))
+        return f"{self._base_url}{SEARCH_PATH}?{urlencode(query)}"
 
     # -- fetching ---------------------------------------------------------- #
 
@@ -167,92 +204,177 @@ class OlxAdapter(BaseSourceAdapter):
         *,
         query: str | None = None,
         max_pages: int | None = None,
+        plan: FetchPlan | None = None,
         **kwargs: Any,
     ) -> FetchResult:
-        """Fetch up to ``max_pages`` result pages; stop politely on any edge.
+        """Read the newest result pages, then (given a ``plan``) some older ones.
 
-        Early-stop conditions (per PRD §6.5 / §18):
-          * an empty result page or the catalogue's last page,
-          * a page that only repeats listings already collected,
-          * a block signal (403/429/challenge page) — sets ``blocked=True``,
-          * rate-limit budget exhaustion,
-          * a page whose format is not understood.
+        1. **Newest pages**, up to ``max_pages`` (default: the source's
+           ``max_pages``). With a plan this stops early at the first page whose
+           oldest ad was already stored (``plan.known_ids``) or was posted
+           before ``plan.posted_after``: every later page holds older ads.
+        2. **Older pages**, only with a plan: ``older_pages_per_run`` pages,
+           continuing where the previous run stopped (``plan.resume``). The
+           scan starts over at page 2 after the last page OLX serves (it
+           serves only the first 50), or once pages only hold ads older than
+           ``plan.posted_after``. The position comes back in
+           :attr:`FetchResult.resume`.
 
-        ``completed`` is True only when every requested page was read; a page
-        lost to a transport failure is recorded in ``errors`` and leaves it False.
+        Everything stops at a block signal (403/429/challenge page, sets
+        ``blocked``), when the rate-limit budget is spent, or at a page that
+        is not understood or only repeats earlier results. ``completed`` is
+        True only if no page was lost; ``exhausted`` only if this run read
+        every page of the whole category (never with a price range).
         """
         if max_pages is None:
             max_pages = self.source_config.max_pages if self.source_config else 3
         max_pages = max(1, int(max_pages))
+        walk = _Walk(self._search_params(plan), FetchResult(source=self.get_source_name()))
 
-        result = FetchResult(source=self.get_source_name())
-        seen: set[str] = set()
-
+        status, reached, page = "ok", None, 0
         for page in range(1, max_pages + 1):
-            url = self._build_search_url(page)
-            try:
-                resp = await self.retry_get(url, max_retries=self._retry_budget())
-            except BlockedError as exc:
-                result.blocked = True
-                result.completed = False
-                result.errors.append(f"page {page}: blocked — {exc}")
-                logger.warning("%s: blocked at page %s; stopping", result.source, page)
+            status, fresh = await self._read_page(walk, page)
+            if status in ("stop", "end") or walk.at_last_page(page):
                 break
-            except RateLimitExceeded as exc:
-                result.completed = False
-                result.errors.append(f"page {page}: rate-limit budget exhausted — {exc}")
-                break
-            except Exception as exc:  # transport/retry exhaustion → skip this page
-                result.completed = False
-                result.errors.append(f"page {page}: fetch failed — {exc}")
-                result.skipped_pages += 1
-                continue
+            if status == "ok" and plan is not None:
+                reached = _reached_older_ads(fresh, plan)
+                if reached:
+                    break
 
-            result.pages_fetched += 1
-            try:
-                search = extract_search_page(resp.text)
-            except PayloadError as exc:
-                result.completed = False
-                result.errors.append(f"page {page}: page format not recognised — {exc}")
-                logger.error("%s: page %s not understood: %s", result.source, page, exc)
-                break
-            if search is None:
-                result.completed = False
-                if _is_challenge_page(resp):
-                    result.blocked = True
-                    result.errors.append(f"page {page}: blocked — OLX returned a bot-check page")
-                else:
-                    result.errors.append(
-                        f"page {page}: page format not recognised — no search data on the page"
-                    )
-                logger.warning("%s: %s", result.source, result.errors[-1])
-                break
-
-            if not search.results:
-                logger.info("%s: page %s had no listings; stopping pagination",
-                            result.source, page)
-                result.exhausted = True
-                break
-
-            fresh = [
-                raw for raw in self._to_raw_listings(search) if raw.listing_id not in seen
-            ]
-            seen.update(raw.listing_id for raw in fresh)
-            result.listings.extend(fresh)
-
-            served = search.meta.get("current_page")
-            if page > 1 and (not fresh or (isinstance(served, int) and served != page)):
-                result.completed = False
-                result.errors.append(
-                    f"page {page}: OLX repeated earlier results instead of serving this page"
+        if plan is not None and status != "stop":
+            if status == "end" or walk.at_last_page(page) or reached == "old":
+                # The newest pages held everything a profile can use.
+                walk.result.resume = walk.position(FIRST_OLDER_PAGE)
+            else:
+                # Not reaching stored ads means the unread ones continue right here.
+                await self._read_older_pages(
+                    walk, plan, after=page, continue_scan=reached == "known"
                 )
-                break
-            last_page = search.meta.get("last_page")
-            if isinstance(last_page, int) and page >= last_page:
-                result.exhausted = True
-                break
 
+        result = walk.result
+        narrowed = any(key in (PRICE_FROM_PARAM, PRICE_TO_PARAM) for key, _ in walk.params)
+        result.exhausted = walk.read_everything() and not narrowed
         return result
+
+    async def _read_older_pages(
+        self, walk: "_Walk", plan: FetchPlan, *, after: int, continue_scan: bool
+    ) -> None:
+        """Read the next few older pages; record where the next run picks up.
+
+        ``continue_scan`` resumes the previous run's position, otherwise the
+        pages right after ``after`` come first.
+        """
+        older = self.source_config.older_pages_per_run if self.source_config else 0
+        if older <= 0:
+            return
+        page = after + 1
+        saved = plan.resume or {}
+        if (
+            continue_scan
+            and saved.get("search") == walk.search_key
+            and isinstance(saved.get("next_page"), int)
+        ):
+            page = max(page, saved["next_page"])
+        if walk.last_page is not None and page > walk.last_page:
+            page = after + 1  # fewer results now than when the position was saved
+
+        for _ in range(older):
+            if walk.last_page is not None and page > walk.last_page:
+                page = FIRST_OLDER_PAGE
+                break
+            status, fresh = await self._read_page(walk, page)
+            if status == "stop":
+                break  # this page is tried again next run
+            if status == "end":
+                page = FIRST_OLDER_PAGE
+                break
+            page += 1
+            if (
+                status == "ok"
+                and plan.posted_after is not None
+                and _oldest_before(fresh, plan.posted_after)
+            ):
+                page = FIRST_OLDER_PAGE  # later pages only hold ads too old for every profile
+                break
+        if walk.last_page is not None and page > walk.last_page:
+            page = FIRST_OLDER_PAGE
+        walk.result.resume = walk.position(page)
+
+    async def _read_page(self, walk: "_Walk", page: int) -> tuple[str, list[RawListing]]:
+        """Fetch and decode one result page into ``walk``.
+
+        Returns ``("ok", new listings)``, ``("skip", [])`` when the page was
+        lost to a transport failure, ``("end", [])`` past the last result,
+        or ``("stop", [])`` when nothing more should be requested.
+        """
+        result = walk.result
+        url = self._build_search_url(page, walk.params)
+        try:
+            resp = await self.retry_get(url, max_retries=self._retry_budget())
+        except BlockedError as exc:
+            result.blocked = True
+            result.completed = False
+            result.errors.append(f"page {page}: blocked — {exc}")
+            logger.warning("%s: blocked at page %s; stopping", result.source, page)
+            return "stop", []
+        except RateLimitExceeded as exc:
+            result.completed = False
+            result.errors.append(f"page {page}: rate-limit budget exhausted — {exc}")
+            return "stop", []
+        except Exception as exc:  # transport/retry exhaustion → skip this page
+            result.completed = False
+            result.errors.append(f"page {page}: fetch failed — {exc}")
+            result.skipped_pages += 1
+            return "skip", []
+
+        result.pages_fetched += 1
+        try:
+            search = extract_search_page(resp.text)
+        except PayloadError as exc:
+            result.completed = False
+            result.errors.append(f"page {page}: page format not recognised — {exc}")
+            logger.error("%s: page %s not understood: %s", result.source, page, exc)
+            return "stop", []
+        if search is None:
+            result.completed = False
+            if _is_challenge_page(resp):
+                result.blocked = True
+                result.errors.append(f"page {page}: blocked — OLX returned a bot-check page")
+            else:
+                result.errors.append(
+                    f"page {page}: page format not recognised — no search data on the page"
+                )
+            logger.warning("%s: %s", result.source, result.errors[-1])
+            return "stop", []
+
+        last_page = search.meta.get("last_page")
+        if isinstance(last_page, int):
+            walk.last_page = last_page
+        if not search.results:
+            logger.info("%s: page %s had no listings; stopping pagination", result.source, page)
+            walk.last_page = page - 1
+            return "end", []
+
+        served = search.meta.get("current_page")
+        if isinstance(served, int) and 1 < served < page:
+            # OLX serves only the first pages of a search (50 in December 2026)
+            # and answers any later one with the last of them.
+            logger.info(
+                "%s: OLX serves no page past %s of this search", result.source, served
+            )
+            walk.last_page, walk.capped = served, True
+            return "end", []
+        fresh = [raw for raw in self._to_raw_listings(search) if raw.listing_id not in walk.seen]
+        if page > 1 and (not fresh or (isinstance(served, int) and served != page)):
+            result.completed = False
+            result.errors.append(
+                f"page {page}: OLX repeated earlier results instead of serving this page"
+            )
+            return "stop", []
+        walk.seen.update(raw.listing_id for raw in fresh)
+        walk.read.add(page)
+        result.listings.extend(fresh)
+        return "ok", fresh
 
     def _retry_budget(self) -> int:
         return self.source_config.retry.max_retries if self.source_config else 3
@@ -334,8 +456,9 @@ class OlxAdapter(BaseSourceAdapter):
             "images_count": len(images) or None,
             "condition": ITEM_STATES.get(str(item.get("state") or "").lower()),
             "seller_type": SELLER_TYPES.get(str(item.get("user_type") or "").lower(), "unknown"),
-            # OLX puts a promotion level (2) on every result it returns, so only an
-            # explicit flag is trusted; otherwise no listing would ever qualify.
+            # OLX's level is a paid placement (2: home page and category, 1: category,
+            # 0: none) that shops buy for ordinary sales. It is kept as
+            # ``sponsored_level``; only an explicit flag marks an ad as sponsored.
             "is_sponsored": item.get("sponsored") is True,
             "raw_attributes": item.get("specs"),
             "source_attributes": {k: v for k, v in attributes.items() if v is not None},
@@ -353,6 +476,65 @@ class OlxAdapter(BaseSourceAdapter):
             currency_hint=self.source_config.currency if self.source_config else "BAM",
             fields=fields,
         )
+
+
+@dataclass
+class _Walk:
+    """One run's progress through the result pages of a search."""
+
+    params: list[tuple[str, str]]
+    result: FetchResult
+    seen: set[str] = field(default_factory=set)
+    read: set[int] = field(default_factory=set)
+    last_page: int | None = None
+    capped: bool = False  # OLX would not serve every page of the search
+
+    @property
+    def search_key(self) -> str:
+        """The search without its page number: a saved position is only
+        valid for the same search."""
+        return urlencode(self.params)
+
+    def position(self, next_page: int) -> dict[str, Any]:
+        return {"search": self.search_key, "next_page": next_page}
+
+    def at_last_page(self, page: int) -> bool:
+        return self.last_page is not None and page >= self.last_page
+
+    def read_everything(self) -> bool:
+        return not self.capped and self.last_page is not None and all(
+            p in self.read for p in range(1, self.last_page + 1)
+        )
+
+
+def _posted_at(raw: RawListing) -> datetime | None:
+    text = raw.fields.get("posted_text")
+    try:
+        return datetime.fromisoformat(text) if isinstance(text, str) else None
+    except ValueError:
+        return None
+
+
+def _oldest_before(page: list[RawListing], moment: datetime) -> bool:
+    """Whether the page's last (oldest) ad was posted before ``moment``."""
+    posted = _posted_at(page[-1]) if page else None
+    return posted is not None and posted < moment
+
+
+def _reached_older_ads(page: list[RawListing], plan: FetchPlan) -> str | None:
+    """Why the pages after this one hold nothing new, if they don't.
+
+    ``"old"``: its oldest ad is older than every profile accepts.
+    ``"known"``: its oldest ad is already stored, so earlier runs read the
+    ads after it, and the scan of older pages comes round to them anyway.
+    """
+    if not page:
+        return None
+    if plan.posted_after is not None and _oldest_before(page, plan.posted_after):
+        return "old"
+    if page[-1].listing_id in plan.known_ids:
+        return "known"
+    return None
 
 
 def _in_previous_terms(item: dict[str, Any]) -> dict[str, Any]:
