@@ -720,7 +720,7 @@ class PipelineScheduler:
                 "storage has no score-history support; scores kept in RunResult only"
             )
             return
-        weights = ScoringEngine(profile).weights
+        weights = ScoringEngine(profile, app_config=self.config).weights
         provenance = getattr(provider, "provenance", None)
         for sl in sr.scored_listings:
             origin = provenance(sl.listing) if callable(provenance) else None

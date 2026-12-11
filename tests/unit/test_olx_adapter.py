@@ -281,6 +281,9 @@ class TestHoistedPayload:
     def test_coordinates_are_not_a_place_name(self, listings):
         assert listings["80583686"].fields["location"] is None
 
+    def test_city_id_names_the_place(self, listings):
+        assert listings["80583685"].fields["location"] == "Tuzla"
+
     def test_promotion_level_is_kept_but_not_trusted(self, listings):
         fields = listings["80583685"].fields
         assert fields["is_sponsored"] is False
@@ -317,6 +320,11 @@ class TestRebuiltSite:
         assert listing.fields["images_count"] == 2
         assert listing.fields["is_sponsored"] is False
         assert listing.fields["posted_text"].startswith("2026-12-11T")
+
+    def test_city_id_names_the_place_when_the_name_is_blank(self, page):
+        # The rebuilt site sends an empty city name and only the OLX city id.
+        assert page["90000001"].fields["location"] == "Banja Luka"
+        assert page["90000001"].fields["source_attributes"]["city_id"] == 79
 
     def test_private_seller_with_a_place(self, page):
         fields = page["90000002"].fields

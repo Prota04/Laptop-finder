@@ -23,6 +23,7 @@ from src.config import (
     load_config,
     save_config,
 )
+from src.utils.places import place_names
 
 logger = logging.getLogger(__name__)
 
@@ -393,12 +394,15 @@ async def general_settings_form(request: Request):
             "max_notifications_per_run": config.notification.max_notifications_per_run,
             "min_price_drop_percent": config.notification.min_price_drop_percent,
             "cooldown_hours": config.notification.cooldown_hours,
+            "location_place": config.location.place or "",
+            "location_mode": config.location.mode,
+            "location_radius_km": config.location.radius_km,
         }
     flash = request.query_params.get("flash", "")
     return request.app.state.templates.TemplateResponse(
         request,
         "settings_general.html",
-        {"form_data": form_data, "errors": [], "flash": flash},
+        {"form_data": form_data, "errors": [], "flash": flash, "place_names": place_names()},
     )
 
 
@@ -427,6 +431,17 @@ async def general_settings_save(request: Request):
     if notif_updates:
         updates["notification"] = notif_updates
 
+    # -- location: an empty place turns it off ----------------------------------
+    if "location_place" in form:
+        location: dict[str, Any] = {
+            "place": str(form.get("location_place") or "").strip() or None,
+            "mode": str(form.get("location_mode") or "area").strip(),
+        }
+        radius = _parse_number(form, "location_radius_km", float, errors)
+        if radius is not None:
+            location["radius_km"] = radius
+        updates["location"] = location
+
     if not errors:
         try:
             new_cfg = _rebuild_config(config, updates=updates)
@@ -436,7 +451,7 @@ async def general_settings_save(request: Request):
         return request.app.state.templates.TemplateResponse(
             request,
             "settings_general.html",
-            {"form_data": dict(form), "errors": errors, "flash": ""},
+            {"form_data": dict(form), "errors": errors, "flash": "", "place_names": place_names()},
             status_code=422,
         )
 

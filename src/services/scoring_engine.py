@@ -12,10 +12,14 @@ Pipeline per listing:
 
 1. **Mandatory hard filters** (PRD §11.1) — anything failing is moved to
    :class:`ExcludedListing` with human-readable reasons and never scored.
+   The configured location (``app_config.location``) adds one: in ``strict``
+   mode only ads from inside the place pass, in ``area`` mode also ads within
+   ``radius_km`` of its centre.
 2. **Component scores** (§11.2), each 0–100 or ``None`` when unknown:
    price_value, nanoreview_cpu_score, nanoreview_gpu_score, ram, storage,
-   condition, freshness. CPU/GPU come from the injected *provider* only
-   (cache-only protocol; the engine itself never performs lookups).
+   condition, freshness, and distance when a location is configured.
+   CPU/GPU come from the injected *provider* only (cache-only protocol; the
+   engine itself never performs lookups).
 3. **Weighted final score** (§11.3) using profile weights. Missing components
    have their weight redistributed proportionally across known components
    (§11.4) and the listing's confidence is discounted.
@@ -53,13 +57,15 @@ Integration notes (reported minimal deviations from the task text):
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Mapping, Protocol, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from src.config import ExchangeRatesConfig, ProfileFilters, SearchProfile
+from src.config import ExchangeRatesConfig, LocationConfig, ProfileFilters, SearchProfile
 from src.models.domain import Listing
+from src.utils.places import Place, find_place, place_distance_km
 
 # --------------------------------------------------------------------------- #
 # Constants & defaults
@@ -78,6 +84,7 @@ COMPONENT_WEIGHT_KEYS: tuple[str, ...] = (
     "storage",
     "condition",
     "freshness",
+    "distance",
 )
 
 #: Sensible defaults when a profile omits components entirely (task §5).
@@ -194,6 +201,8 @@ class ScoredListing(BaseModel):
     effective_price_eur: float | None = None
     performance_score: float | None = None
     performance_per_price: float | None = None
+    #: Straight-line km from the configured location; None when off or unknown.
+    distance_km: float | None = None
 
 
 class ExcludedListing(BaseModel):
@@ -385,6 +394,72 @@ def _apply_mandatory_filters(
 
 
 # --------------------------------------------------------------------------- #
+# Location (PRD §5.1 "location preferences", §5.2 "location nearby")
+# --------------------------------------------------------------------------- #
+
+
+@dataclass(frozen=True)
+class LocationRule:
+    """The user's location, as the engine applies it to each ad."""
+
+    place: Place
+    strict: bool
+    radius_km: float
+
+    @classmethod
+    def from_config(cls, cfg: LocationConfig | None) -> "LocationRule | None":
+        place = find_place(cfg.place) if cfg is not None and cfg.place else None
+        if place is None:
+            return None
+        return cls(place=place, strict=cfg.mode == "strict", radius_km=float(cfg.radius_km))
+
+    @property
+    def scale_km(self) -> float:
+        """Where an ad has no distance points left: the radius, or the far edge
+        of the place when that lies farther out."""
+        return max(self.radius_km, self.place.extent_km)
+
+    @staticmethod
+    def locate(listing: Listing) -> Place | None:
+        return find_place(listing.location)
+
+    @property
+    def centre(self) -> str:
+        """The place's name as a point to measure from, for explanations."""
+        if self.place.kind in ("region", "entity"):
+            return f"the centre of {self.place.name}"
+        return self.place.name
+
+    def distance_km(self, where: Place | None) -> float | None:
+        return None if where is None else place_distance_km(self.place, where)
+
+    def exclusion(self, listing: Listing) -> str | None:
+        """Why ``listing`` is outside the user's location, or None when it is not."""
+        where = self.locate(listing)
+        if self.strict:
+            if where is None:
+                return f"Location unknown; only ads from {self.place.name} are allowed."
+            if not self.place.contains(where):
+                return f"Located in {where.name}, outside {self.place.name}."
+            return None
+        if where is None or self.place.contains(where):
+            return None  # an unknown place is kept; it just earns no distance points
+        km = place_distance_km(self.place, where)
+        if km > self.radius_km:
+            return (
+                f"Located in {where.name}, {km:.0f} km from {self.centre} "
+                f"(area is {self.radius_km:.0f} km)."
+            )
+        return None
+
+    def points(self, km: float | None) -> float | None:
+        """100 at the centre, falling evenly to 0 at :attr:`scale_km`."""
+        if km is None:
+            return None
+        return round(max(0.0, 1.0 - km / self.scale_km) * 100.0, 1)
+
+
+# --------------------------------------------------------------------------- #
 # Component scores (PRD §11.2)
 # --------------------------------------------------------------------------- #
 
@@ -504,19 +579,25 @@ class ScoringEngine:
         self.unknown_hw_penalty = float(
             getattr(scoring_cfg, "unknown_hardware_confidence_penalty", _UNKNOWN_HW_PENALTY_DEFAULT)
         )
-        self.weights = self._resolve_weights(profile)
+        self.location = LocationRule.from_config(getattr(app_config, "location", None))
+        self.weights = self._resolve_weights(profile, located=self.location is not None)
         self.use_case = self._resolve_use_case(profile)
 
     # -- weights ------------------------------------------------------------ #
 
     @staticmethod
-    def _resolve_weights(profile: SearchProfile) -> dict[str, float]:
+    def _resolve_weights(profile: SearchProfile, *, located: bool = False) -> dict[str, float]:
         """The profile's own weights, normalized to sum 100 (PRD §5.2).
 
         A component the profile leaves out does not count; the defaults apply
-        only when the profile declares no weights at all.
+        only when the profile declares no weights at all. ``distance`` counts
+        only while a location is configured (``located``).
         """
-        weights = {k: float(v) for k, v in profile.weights.items() if k in DEFAULT_WEIGHTS and v > 0}
+        weights = {
+            k: float(v)
+            for k, v in profile.weights.items()
+            if k in COMPONENT_WEIGHT_KEYS and v > 0 and (located or k != "distance")
+        }
         if not weights:
             weights = dict(DEFAULT_WEIGHTS)
         total = sum(weights.values())
@@ -576,6 +657,9 @@ class ScoringEngine:
                 allow_sponsored=allow_sponsored,
                 allow_missing_price=allow_missing_price,
             )
+            outside = self.location.exclusion(listing) if self.location else None
+            if outside:
+                reasons.append(outside)
             if reasons:
                 excluded.append(
                     ExcludedListing(
@@ -631,6 +715,7 @@ class ScoringEngine:
                     effective_price_eur=price_eur,
                     performance_score=perf,
                     performance_per_price=round(ppp, 4) if ppp is not None else None,
+                    distance_km=flags.get("distance_km"),
                 )
             )
 
@@ -651,7 +736,7 @@ class ScoringEngine:
         lo: float | None,
         hi: float | None,
         now: datetime,
-    ) -> tuple[dict[str, float | None], dict[str, float]]:
+    ) -> tuple[dict[str, float | None], dict[str, Any]]:
         specs = listing.parsed_specs
         cpu_s, cpu_penalty = self._hardware_score("cpu", specs.cpu.normalized_name)
         gpu_s, gpu_penalty = self._hardware_score("gpu", specs.gpu.normalized_name)
@@ -666,11 +751,17 @@ class ScoringEngine:
             # Unknown posting date → neutral 50 (confidence discounted via flag).
             "freshness": 50.0 if fresh_raw is None else fresh_raw,
         }
-        flags = {
+        flags: dict[str, Any] = {
             "unknown_freshness": fresh_raw is None,
             "cpu_estimated": cpu_penalty,
             "gpu_estimated": gpu_penalty,
         }
+        if self.location is not None:
+            where = self.location.locate(listing)
+            km = self.location.distance_km(where)
+            comps["distance"] = self.location.points(km)
+            flags["place"] = where
+            flags["distance_km"] = None if km is None else round(km, 1)
         return comps, flags
 
     def _performance_score(self, cpu: float | None, gpu: float | None) -> float | None:
@@ -690,7 +781,7 @@ class ScoringEngine:
         listing: Listing,
         comps: Mapping[str, float | None],
         price_eur: float | None,
-        flags: Mapping[str, float],
+        flags: Mapping[str, Any],
     ) -> tuple[float, float, list[str]]:
         known_w = 0.0
         acc = 0.0
@@ -731,7 +822,7 @@ class ScoringEngine:
         comps: Mapping[str, float | None],
         price_eur: float | None,
         conf: float,
-        flags: Mapping[str, float],
+        flags: Mapping[str, Any],
     ) -> list[str]:
         why: list[str] = []
         if price_eur is not None:
@@ -780,6 +871,15 @@ class ScoringEngine:
             why.append("Listing is recent.")
         if flags.get("unknown_freshness"):
             why.append("Posting date unknown — freshness neutral.")
+
+        if self.location is not None:
+            where, km = flags.get("place"), flags.get("distance_km")
+            if where is None or km is None:
+                why.append("Location unknown — distance not scored.")
+            elif km < 1:
+                why.append(f"Located in {where.name}, at your location.")
+            else:
+                why.append(f"Located in {where.name}, {km:.0f} km from {self.location.centre}.")
 
         if conf < 0.6:
             why.append("Confidence reduced due to missing or ambiguous data.")

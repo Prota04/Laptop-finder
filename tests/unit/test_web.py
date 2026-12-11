@@ -634,3 +634,59 @@ def test_deals_are_sorted_by_real_age_and_price(storage):
 async def test_estimated_hardware_scores_are_marked(client):
     r = await client.get("/deals")
     assert "~55" in r.text  # the seeded score comes from the offline table
+
+
+# --------------------------------------------------------------------------- #
+# Location settings
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.asyncio
+async def test_settings_general_location_save(tmp_path, storage, base_config_dict, write_config):
+    import json
+
+    cfg_file = write_config(base_config_dict)
+    app = create_app(
+        storage=storage, config=AppConfig.model_validate(base_config_dict), config_path=cfg_file
+    )
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://x") as c:
+        page = await c.get("/settings/general")
+        assert 'name="location_place"' in page.text
+        assert '<option value="Kanton Sarajevo">' in page.text
+
+        form = {"location_place": "tuzla", "location_mode": "strict", "location_radius_km": "30"}
+        r = await c.post("/settings/general", data=form, follow_redirects=False)
+        assert r.status_code == 303
+        loc = app.state.config.location
+        assert (loc.place, loc.mode, loc.radius_km) == ("Tuzla", "strict", 30.0)
+        assert json.loads(cfg_file.read_text())["location"]["place"] == "Tuzla"
+
+        summary = await c.get("/settings")
+        assert "Tuzla — only ads from this place" in summary.text
+
+        # An empty place turns location off again.
+        form["location_place"] = ""
+        await c.post("/settings/general", data=form, follow_redirects=False)
+        assert app.state.config.location.place is None
+
+
+@pytest.mark.asyncio
+async def test_settings_general_unknown_place(tmp_path, storage, base_config_dict, write_config):
+    cfg_file = write_config(base_config_dict)
+    app = create_app(
+        storage=storage, config=AppConfig.model_validate(base_config_dict), config_path=cfg_file
+    )
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://x") as c:
+        r = await c.post(
+            "/settings/general",
+            data={"location_place": "Zagreb", "location_mode": "area", "location_radius_km": "50"},
+        )
+    assert r.status_code == 422
+    assert "unknown place" in r.text and "Zagreb" in r.text
+    assert app.state.config.location.place is None
+
+
+@pytest.mark.asyncio
+async def test_profile_form_has_a_distance_weight(client):
+    r = await client.get("/settings/profiles/new")
+    assert 'name="weight_distance"' in r.text

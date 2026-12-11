@@ -103,15 +103,21 @@
       "chat_id_env": "TELEGRAM_CHAT_ID"
     }
   },
+  "location": {
+    "place": null,
+    "mode": "area",
+    "radius_km": 50.0
+  },
   "profiles": [
     {
       "name": "Best Value Laptop",
       "active": true,
       "filters": {
-        "price_min": 300.0,
-        "price_max": 2000.0,
+        "price_min": 1500.0,
+        "price_max": 2500.0,
         "ram_min_gb": 16,
-        "storage_min_gb": 256,
+        "storage_min_gb": 500,
+        "storage_type_required": "SSD",
         "condition_allowed": [
           "new",
           "used",
@@ -122,14 +128,16 @@
         "max_listing_age_hours": 240
       },
       "weights": {
-        "condition": 9.523809523809524,
-        "freshness": 4.761904761904762,
-        "nanoreview_cpu_score": 19.047619047619047,
-        "nanoreview_gpu_score": 14.285714285714285,
-        "price_value": 33.33333333333333,
-        "ram": 9.523809523809524,
-        "storage": 9.523809523809524
-      }
+        "distance": 10.0,
+        "condition": 7.0,
+        "freshness": 1.0,
+        "nanoreview_cpu_score": 15.0,
+        "nanoreview_gpu_score": 19.0,
+        "price_value": 32.0,
+        "ram": 16.0,
+        "storage": 10.0
+      },
+      "mode": "best_value"
     },
     {
       "name": "Gaming Budget",
@@ -149,13 +157,15 @@
         "max_listing_age_hours": 72
       },
       "weights": {
+        "distance": 10.0,
         "price_value": 30.0,
         "nanoreview_cpu_score": 20.0,
         "nanoreview_gpu_score": 35.0,
         "ram": 5.0,
         "storage": 5.0,
         "condition": 5.0
-      }
+      },
+      "mode": "best_value"
     },
     {
       "name": "Student Basic",
@@ -175,12 +185,14 @@
         "max_listing_age_hours": 168
       },
       "weights": {
+        "distance": 10.0,
         "price_value": 45.0,
         "nanoreview_cpu_score": 25.0,
         "ram": 10.0,
         "storage": 10.0,
         "condition": 10.0
-      }
+      },
+      "mode": "best_value"
     }
   ]
 }

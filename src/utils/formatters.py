@@ -117,6 +117,9 @@ def format_notification_message(candidate: Any) -> str:
     score_txt = _fmt_num(getattr(candidate, "final_score", None))
     cpu, gpu = _hardware_scores(candidate)
     location = getattr(listing, "location", None) or "N/A"
+    km = getattr(getattr(candidate, "scored_listing", None), "distance_km", None)
+    if isinstance(km, (int, float)) and location != "N/A":
+        location += " (at your location)" if km < 1 else f" ({km:.0f} km away)"
     url = getattr(listing, "url", None) or "N/A"
     reason = getattr(candidate, "reason_summary", "") or "matched profile criteria"
     profile = getattr(candidate, "profile_name", "?")

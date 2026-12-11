@@ -55,6 +55,37 @@
     </div>
   </fieldset>
 
+  <fieldset>
+    <legend>Location</legend>
+    <p class="muted">Where you are. Leave the place empty to ignore location.
+      Nearer ads earn more points through each profile's <em>Distance</em> weight.
+      Distances are straight-line kilometres.</p>
+    <div class="form-grid">
+      <label>
+        Place (city, town, canton/region or entity)
+        <input type="text" name="location_place" list="place-names"
+               placeholder="e.g. Tuzla, Sarajevo, Kanton Sarajevo"
+               value="{{ form_data.get('location_place', '') or '' }}">
+        <datalist id="place-names">
+          {% for name in place_names or [] %}<option value="{{ name }}">{% endfor %}
+        </datalist>
+      </label>
+      <label>
+        Mode
+        {% set mode = form_data.get('location_mode', 'area') %}
+        <select name="location_mode">
+          <option value="area" {{ 'selected' if mode == 'area' else '' }}>Area: place + radius</option>
+          <option value="strict" {{ 'selected' if mode == 'strict' else '' }}>Strict: only this place</option>
+        </select>
+      </label>
+      <label>
+        Radius (km)
+        <input type="number" name="location_radius_km" step="any" min="1" max="1000"
+               value="{{ form_data.get('location_radius_km', 50) }}">
+      </label>
+    </div>
+  </fieldset>
+
   <div class="form-actions">
     <button type="submit" class="btn btn-primary">💾 Save Settings</button>
     <a href="/settings" class="btn btn-secondary">Cancel</a>
