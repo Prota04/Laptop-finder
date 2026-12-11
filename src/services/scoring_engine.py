@@ -1,0 +1,842 @@
+"""Scoring Engine (PRD §11, §5, §7, §21.6).
+
+Pure, deterministic, offline ranking of parsed :class:`~src.models.domain.Listing`
+objects against a :class:`~src.config.SearchProfile`.
+
+Contract
+--------
+``score_listings(listings, profile, nanoreview_provider=None, app_config=None)
+-> ScoringResult``
+
+Pipeline per listing:
+
+1. **Mandatory hard filters** (PRD §11.1) — anything failing is moved to
+   :class:`ExcludedListing` with human-readable reasons and never scored.
+2. **Component scores** (§11.2), each 0–100 or ``None`` when unknown:
+   price_value, nanoreview_cpu_score, nanoreview_gpu_score, ram, storage,
+   condition, freshness. CPU/GPU come from the injected *provider* only
+   (cache-only protocol; the engine itself never performs lookups).
+3. **Weighted final score** (§11.3) using profile weights. Missing components
+   have their weight redistributed proportionally across known components
+   (§11.4) and the listing's confidence is discounted.
+4. **Confidence** (§12.2): starts from the parser-supplied listing confidence
+   and is reduced for every missing component / unknown hardware, using the
+   penalties configured in ``app_config.scoring``, and a little for hardware
+   scores that are estimates rather than NanoReview figures (§6.6).
+5. **Explanation** (§11.5): short human-readable "why this deal" reasons.
+
+Modes
+-----
+Taken from ``profile.mode`` unless passed explicitly:
+
+* ``best_value`` (default) — weighted score as above.
+* ``cheapest_acceptable`` — same filters/scores; sorting prefers the lowest
+  effective EUR price.
+* ``performance_per_price`` — combined performance (CPU+GPU blended by use
+  case) divided by effective EUR price; listings without a usable price or
+  without any performance data are excluded in this mode.
+
+Integration notes (reported minimal deviations from the task text):
+* The existing profile model stores prices in BAM (config.json "Price limits
+  in BAM"; spec_normalizer converts KM→EUR at 1/1.95583).  Limits are
+  therefore converted BAM→EUR via :meth:`ExchangeRatesConfig.to_eur`,
+  preferring the configured rate over the hardcoded peg. Listings whose
+  native currency is not BAM/EUR are skipped as unpriceable until the
+  multi-source FX wiring lands.
+* Providers answer on the internal 0–100 scale, either as a number or as a
+  Module-4 :class:`HardwareScore`.
+* Sponsored exclusion is default per PRD §6.2; profiles cannot opt in because
+  the frozen config model has no sponsored field (see
+  ``score_listings(allow_sponsored=...)``).
+"""
+
+from __future__ import annotations
+
+import math
+from datetime import datetime, timezone
+from typing import Any, Mapping, Protocol, Sequence
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from src.config import ExchangeRatesConfig, ProfileFilters, SearchProfile
+from src.models.domain import Listing
+
+# --------------------------------------------------------------------------- #
+# Constants & defaults
+# --------------------------------------------------------------------------- #
+
+#: BAM→EUR peg fallback (1 EUR = 1.95583 KM) used only if the injected config
+#: has no BAM rate. Prefer the configured ExchangeRatesConfig rate.
+BAM_TO_EUR_PEG = 1.0 / 1.95583
+
+#: Weight keys accepted in profile weights (mirrors config.WEIGHT_COMPONENTS).
+COMPONENT_WEIGHT_KEYS: tuple[str, ...] = (
+    "price_value",
+    "nanoreview_cpu_score",
+    "nanoreview_gpu_score",
+    "ram",
+    "storage",
+    "condition",
+    "freshness",
+)
+
+#: Sensible defaults when a profile omits components entirely (task §5).
+DEFAULT_WEIGHTS: dict[str, float] = {
+    "price_value": 35.0,
+    "nanoreview_cpu_score": 20.0,
+    "nanoreview_gpu_score": 15.0,
+    "ram": 10.0,
+    "storage": 10.0,
+    "condition": 5.0,
+    "freshness": 5.0,
+}
+
+#: CPU/GPU blend per use case (task §3 "performance score").
+PERFORMANCE_BLEND: dict[str, tuple[float, float]] = {
+    "general": (0.70, 0.30),
+    "programming": (0.80, 0.20),
+    "gaming": (0.40, 0.60),
+    "creative": (0.60, 0.40),
+}
+DEFAULT_USE_CASE = "general"
+
+MODES = ("best_value", "cheapest_acceptable", "performance_per_price")
+
+#: Confidence penalties (task §3/§4); overridden by app_config.scoring.
+_MISSING_SPEC_PENALTY_DEFAULT = 0.15
+_UNKNOWN_HW_PENALTY_DEFAULT = 0.30
+
+_LOCAL_CURRENCIES = {"BAM", "EUR"}
+
+
+def _utcnow() -> datetime:
+    """Injectable clock so freshness scoring is testable/deterministic."""
+    return datetime.now(timezone.utc)
+
+
+def _aware(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+# --------------------------------------------------------------------------- #
+# Provider protocol (Module 4 seam — cache-only; no network here)
+# --------------------------------------------------------------------------- #
+
+
+class ScoreProvider(Protocol):
+    """Anything that can answer "what is the 0–100 performance score of this
+    normalized hardware name?"  Returns ``None`` when unknown.
+
+    Implementations may also return a Module-4 ``HardwareScore`` object or an
+    ``(score, source_url)`` tuple — the engine normalizes all shapes.
+    """
+
+    def get_cpu_score(self, name: str) -> float | None: ...  # pragma: no cover
+
+    def get_gpu_score(self, name: str) -> float | None: ...  # pragma: no cover
+
+
+def _extract_score(value: Any) -> tuple[float | None, str | None]:
+    """Normalize a provider reply into (score on the 0–100 scale, source_url)."""
+    if value is None:
+        return None, None
+    score: Any = value
+    url: str | None = None
+    if isinstance(value, tuple) and len(value) == 2:
+        score, url = value
+    elif isinstance(value, (int, float)):
+        pass
+    else:  # HardwareScore-like duck type
+        score = getattr(value, "score", None)
+        url = getattr(value, "source_url", None)
+    if score is None:
+        return None, url
+    try:
+        raw = float(score)
+    except (TypeError, ValueError):
+        return None, url
+    if not math.isfinite(raw):
+        return None, url
+    return round(min(max(raw, 0.0), 100.0), 1), url
+
+
+#: Confidence lost per hardware score that is an estimate (PRD §6.6).
+_ESTIMATE_PENALTY = {"medium": 0.05, "low": 0.10}
+
+
+def _estimate_penalty(reply: Any) -> float:
+    """Penalty for a ``HardwareScore`` NanoReview did not supply itself."""
+    return _ESTIMATE_PENALTY.get(getattr(reply, "confidence", None) or "", 0.0)
+
+
+# --------------------------------------------------------------------------- #
+# Result models
+# --------------------------------------------------------------------------- #
+
+
+class ScoredListing(BaseModel):
+    """One ranked listing with full audit trail (PRD §11.5 explanations)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    listing: Listing
+    profile_name: str
+    mode: str
+    final_score: float = Field(ge=0.0, le=100.0)
+    component_scores: dict[str, float | None]
+    reasons: list[str] = Field(default_factory=list)
+    confidence: float = Field(ge=0.0, le=1.0)
+    matched_profile: bool = True
+    effective_price_eur: float | None = None
+    performance_score: float | None = None
+    performance_per_price: float | None = None
+
+
+class ExcludedListing(BaseModel):
+    """A listing removed by a mandatory filter (or unpriceable in PPP mode)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    listing: Listing
+    reasons: list[str]
+    profile_name: str
+    mode: str
+
+
+class ScoringResult(BaseModel):
+    """Batch outcome returned by :func:`score_listings`."""
+
+    model_config = ConfigDict(frozen=True)
+
+    profile_name: str
+    mode: str
+    scored_listings: list[ScoredListing] = Field(default_factory=list)
+    excluded_listings: list[ExcludedListing] = Field(default_factory=list)
+
+    @property
+    def scored_count(self) -> int:
+        return len(self.scored_listings)
+
+    @property
+    def excluded_count(self) -> int:
+        return len(self.excluded_listings)
+
+
+# --------------------------------------------------------------------------- #
+# Price helpers
+# --------------------------------------------------------------------------- #
+
+
+def _bam_to_eur(amount: float, fx: ExchangeRatesConfig | None) -> float:
+    if fx is not None:
+        converted = fx.to_eur(amount, "BAM")
+        if converted is not None:
+            return converted
+    return amount * BAM_TO_EUR_PEG
+
+
+def _profile_limits_eur(
+    filters: ProfileFilters, fx: ExchangeRatesConfig | None
+) -> tuple[float | None, float | None]:
+    """Convert profile price limits (stored in BAM) to EUR."""
+    lo = _bam_to_eur(filters.price_min, fx) if filters.price_min is not None else None
+    hi = _bam_to_eur(filters.price_max, fx) if filters.price_max is not None else None
+    return lo, hi
+
+
+def _listing_effective_eur(listing: Listing) -> float | None:
+    """Effective EUR price, or None if it cannot be trusted."""
+    eff = listing.effective_price_eur
+    if eff is None:
+        return None
+    if listing.currency not in _LOCAL_CURRENCIES:
+        # Cross-currency totals need shipping/customs normalization which the
+        # Parser owns; refuse to silently mis-scale them here.
+        return None
+    return eff
+
+
+# --------------------------------------------------------------------------- #
+# Mandatory filters (PRD §11.1)
+# --------------------------------------------------------------------------- #
+
+
+def _apply_mandatory_filters(
+    listing: Listing,
+    filters: ProfileFilters,
+    fx: ExchangeRatesConfig | None,
+    *,
+    now: datetime,
+    allow_sponsored: bool,
+    allow_missing_price: bool,
+) -> list[str]:
+    reasons: list[str] = []
+    specs = listing.parsed_specs
+
+    if listing.status != "active":
+        reasons.append(f"Listing status is '{listing.status}', not 'active'.")
+
+    if listing.is_accessory_or_parts:
+        reasons.append("Accessory or spare-parts ad, not a laptop.")
+
+    if listing.is_sponsored and not allow_sponsored:
+        reasons.append("Sponsored listing excluded (profile does not allow promoted ads).")
+
+    price_eur = _listing_effective_eur(listing)
+    if price_eur is None:
+        if listing.currency not in _LOCAL_CURRENCIES:
+            reasons.append(
+                f"Cannot normalize price to EUR (currency {listing.currency}); "
+                "FX wiring pending."
+            )
+        elif not allow_missing_price:
+            reasons.append("Missing price (price-on-request listings excluded by default).")
+    else:
+        lo, hi = _profile_limits_eur(filters, fx)
+        if lo is not None and price_eur < lo:
+            reasons.append(f"Price below minimum budget ({price_eur:.0f} EUR < {lo:.0f} EUR).")
+        if hi is not None and price_eur > hi:
+            reasons.append(f"Price above maximum budget ({price_eur:.0f} EUR > {hi:.0f} EUR).")
+
+    if filters.ram_min_gb is not None:
+        if specs.ram_gb is None:
+            reasons.append(f"RAM unknown; profile requires at least {filters.ram_min_gb} GB.")
+        elif specs.ram_gb < filters.ram_min_gb:
+            reasons.append(
+                f"RAM below minimum requirement ({specs.ram_gb} GB < {filters.ram_min_gb} GB)."
+            )
+
+    if filters.storage_min_gb is not None:
+        if specs.storage_gb is None:
+            reasons.append(
+                f"Storage unknown; profile requires at least {filters.storage_min_gb} GB."
+            )
+        elif specs.storage_gb < filters.storage_min_gb:
+            reasons.append(
+                f"Storage below minimum ({specs.storage_gb} GB < {filters.storage_min_gb} GB)."
+            )
+
+    if filters.storage_type_required in ("SSD", "HDD"):
+        req = filters.storage_type_required
+        stype = specs.storage_type
+        # ParsedSpecs.storage_type is Literal["SSD","HDD","hybrid","unknown"];
+        # NVMe-class drives normalize to "SSD" upstream, so no "NVMe" member here.
+        if req == "SSD":
+            if stype not in ("SSD", "hybrid"):
+                reasons.append(
+                    f"Storage type does not match required SSD (found {stype or 'unknown'})."
+                )
+        else:  # HDD explicitly required
+            if stype != "HDD":
+                reasons.append(
+                    f"Storage type does not match required HDD (found {stype or 'unknown'})."
+                )
+
+    if filters.dedicated_gpu_required:
+        gpu = specs.gpu
+        dedicated = gpu.is_dedicated if gpu.is_dedicated is not None else (gpu.gpu_type == "dedicated")
+        if not dedicated:
+            reasons.append("Dedicated GPU required but listing has none / unknown.")
+
+    if filters.condition_allowed is not None and listing.condition not in filters.condition_allowed:
+        reasons.append(
+            f"Condition '{listing.condition}' not in allowed conditions "
+            f"{sorted(filters.condition_allowed)}."
+        )
+
+    if filters.exclude_damaged and listing.condition == "damaged":
+        reasons.append("Damaged listing excluded by profile.")
+
+    if filters.max_listing_age_hours is not None:
+        posted = _aware(listing.posted_at)
+        if posted is None:
+            reasons.append(
+                f"Posting date unknown; profile limits age to {filters.max_listing_age_hours} h."
+            )
+        else:
+            age_h = (now - posted).total_seconds() / 3600.0
+            if age_h > filters.max_listing_age_hours:
+                reasons.append(
+                    f"Listing too old ({age_h:.0f} h > {filters.max_listing_age_hours} h limit)."
+                )
+
+    if filters.excluded_keywords:
+        haystack = f"{listing.title} {listing.description or ''}".lower()
+        hits = [kw for kw in filters.excluded_keywords if kw.lower() in haystack]
+        if hits:
+            reasons.append(f"Excluded keyword(s) present: {', '.join(sorted(hits))}.")
+
+    if filters.seller_type_allowed and listing.seller_type not in filters.seller_type_allowed:
+        reasons.append(
+            f"Seller type '{listing.seller_type}' not allowed "
+            f"({sorted(filters.seller_type_allowed)})."
+        )
+
+    if filters.required_os:
+        os_name = (specs.operating_system or "").lower()
+        if not any(w in os_name for w in (o.lower() for o in filters.required_os)):
+            reasons.append(f"Required OS not detected (wanted {filters.required_os}).")
+
+    return reasons
+
+
+# --------------------------------------------------------------------------- #
+# Component scores (PRD §11.2)
+# --------------------------------------------------------------------------- #
+
+
+def _price_score(price_eur: float | None, lo: float | None, hi: float | None) -> float | None:
+    """Lower effective EUR price within the range scores higher."""
+    if price_eur is None:
+        return None
+    lo = lo or 0.0
+    if hi is None or hi <= lo:
+        return 50.0  # nothing to compare against
+    frac = (price_eur - lo) / (hi - lo)
+    frac = min(max(frac, 0.0), 1.0)
+    return round((1.0 - frac) * 100.0, 1)
+
+
+_RAM_LADDER: list[tuple[int, float]] = [
+    (2, 20.0),
+    (4, 35.0),
+    (8, 60.0),
+    (16, 80.0),
+    (32, 92.0),
+    (64, 100.0),
+]
+
+
+def _ram_score(ram_gb: int | None) -> float | None:
+    if ram_gb is None:
+        return None
+    best = 10.0
+    for cap, pts in _RAM_LADDER:
+        if ram_gb >= cap:
+            best = max(best, pts)
+    return best
+
+
+_STORAGE_TYPE_POINTS = {"SSD": 78.0, "hybrid": 60.0, "HDD": 30.0}
+
+
+def _storage_score(storage_gb: int | None, storage_type: str | None) -> float | None:
+    if storage_gb is None and storage_type not in _STORAGE_TYPE_POINTS:
+        return None
+    capacity_pts = 0.0
+    if storage_gb is not None:
+        # Drives are advertised as 1000 or 1024, 500 or 512, 240 or 256 …
+        if storage_gb >= 2000:
+            capacity_pts = 100.0
+        elif storage_gb >= 1000:
+            capacity_pts = 90.0
+        elif storage_gb >= 480:
+            capacity_pts = 80.0
+        elif storage_gb >= 240:
+            capacity_pts = 65.0
+        elif storage_gb >= 120:
+            capacity_pts = 50.0
+        else:
+            capacity_pts = 30.0
+    type_pts = _STORAGE_TYPE_POINTS.get(storage_type) if storage_type else None
+    if type_pts is None:
+        return capacity_pts if capacity_pts > 0 else None
+    if capacity_pts == 0.0:
+        return type_pts
+    return round(0.6 * capacity_pts + 0.4 * type_pts, 1)
+
+
+_CONDITION_POINTS = {
+    "new": 100.0,
+    "refurbished": 85.0,
+    "used": 60.0,  # "good used" baseline; damaged handled via flag/profile
+    "damaged": 10.0,
+    "unknown": 50.0,
+}
+
+
+def _condition_score(condition: str) -> float:
+    return _CONDITION_POINTS.get(condition, 50.0)
+
+
+def _freshness_raw(posted_at: datetime | None, now: datetime) -> float | None:
+    """None encodes 'unknown posting date' (scored neutrally, confidence cut)."""
+    posted = _aware(posted_at)
+    if posted is None:
+        return None
+    age_h = max((now - posted).total_seconds() / 3600.0, 0.0)
+    if age_h < 1:
+        return 100.0
+    if age_h < 6:
+        return 85.0
+    if age_h < 24:
+        return 70.0
+    if age_h < 72:
+        return 40.0
+    return 20.0
+
+
+# --------------------------------------------------------------------------- #
+# Engine
+# --------------------------------------------------------------------------- #
+
+
+class ScoringEngine:
+    """Stateless scorer bound to one profile + provider + config snapshot."""
+
+    def __init__(
+        self,
+        profile: SearchProfile,
+        nanoreview_provider: Any | None = None,
+        app_config: Any | None = None,
+    ) -> None:
+        self.profile = profile
+        self.provider = nanoreview_provider
+        self.fx: ExchangeRatesConfig | None = getattr(app_config, "exchange_rates", None)
+        scoring_cfg = getattr(app_config, "scoring", None)
+        self.missing_spec_penalty = float(
+            getattr(scoring_cfg, "missing_spec_confidence_penalty", _MISSING_SPEC_PENALTY_DEFAULT)
+        )
+        self.unknown_hw_penalty = float(
+            getattr(scoring_cfg, "unknown_hardware_confidence_penalty", _UNKNOWN_HW_PENALTY_DEFAULT)
+        )
+        self.weights = self._resolve_weights(profile)
+        self.use_case = self._resolve_use_case(profile)
+
+    # -- weights ------------------------------------------------------------ #
+
+    @staticmethod
+    def _resolve_weights(profile: SearchProfile) -> dict[str, float]:
+        """The profile's own weights, normalized to sum 100 (PRD §5.2).
+
+        A component the profile leaves out does not count; the defaults apply
+        only when the profile declares no weights at all.
+        """
+        weights = {k: float(v) for k, v in profile.weights.items() if k in DEFAULT_WEIGHTS and v > 0}
+        if not weights:
+            weights = dict(DEFAULT_WEIGHTS)
+        total = sum(weights.values())
+        return {k: (v / total) * 100.0 for k, v in weights.items()}
+
+    @staticmethod
+    def _resolve_use_case(profile: SearchProfile) -> str:
+        hay = f"{profile.name} {profile.description or ''}".lower()
+        for key in ("gaming", "programming", "creative"):
+            if key in hay:
+                return key
+        return DEFAULT_USE_CASE
+
+    # -- hardware ------------------------------------------------------------ #
+
+    def _hardware_score(self, kind: str, name: str | None) -> tuple[float | None, float]:
+        """Return (score, confidence penalty for an estimated score)."""
+        if not name or self.provider is None:
+            return None, 0.0
+        getter = getattr(self.provider, f"get_{kind}_score", None)
+        if callable(getter):
+            reply = getter(name)
+        elif callable(self.provider):
+            reply = self.provider(kind, name)
+        else:
+            return None, 0.0
+        score, _url = _extract_score(reply)
+        return score, _estimate_penalty(reply) if score is not None else 0.0
+
+    # -- main entry ----------------------------------------------------------- #
+
+    def score(
+        self,
+        listings: Sequence[Listing],
+        *,
+        mode: str | None = None,
+        now: datetime | None = None,
+        allow_sponsored: bool = False,
+        allow_missing_price: bool = False,
+    ) -> ScoringResult:
+        mode = mode or getattr(self.profile, "mode", None) or "best_value"
+        if mode not in MODES:
+            raise ValueError(f"unknown scoring mode '{mode}'; expected one of {MODES}")
+        clock = _aware(now) or _utcnow()
+        lo_eur, hi_eur = _profile_limits_eur(self.profile.filters, self.fx)
+
+        scored: list[ScoredListing] = []
+        excluded: list[ExcludedListing] = []
+        eligible: list[Listing] = []
+
+        for listing in listings:
+            reasons = _apply_mandatory_filters(
+                listing,
+                self.profile.filters,
+                self.fx,
+                now=clock,
+                allow_sponsored=allow_sponsored,
+                allow_missing_price=allow_missing_price,
+            )
+            if reasons:
+                excluded.append(
+                    ExcludedListing(
+                        listing=listing,
+                        reasons=reasons,
+                        profile_name=self.profile.name,
+                        mode=mode,
+                    )
+                )
+                continue
+            eligible.append(listing)
+
+        if hi_eur is None:
+            # No budget ceiling: rank prices against the dearest listing on offer.
+            prices = {p for p in map(_listing_effective_eur, eligible) if p is not None}
+            hi_eur = max(prices) if len(prices) > 1 else None
+
+        for listing in eligible:
+            price_eur = _listing_effective_eur(listing)
+            components, flags = self._component_scores(listing, price_eur, lo_eur, hi_eur, clock)
+            cpu_s = components["nanoreview_cpu_score"]
+            gpu_s = components["nanoreview_gpu_score"]
+            perf = self._performance_score(cpu_s, gpu_s)
+
+            if mode == "performance_per_price" and (
+                price_eur is None or price_eur <= 0 or perf is None
+            ):
+                excluded.append(
+                    ExcludedListing(
+                        listing=listing,
+                        reasons=[
+                            "Cannot rank by performance per price "
+                            "(missing price or hardware scores)."
+                        ],
+                        profile_name=self.profile.name,
+                        mode=mode,
+                    )
+                )
+                continue
+
+            final, conf, why = self._combine(listing, components, price_eur, flags)
+            ppp = (perf / price_eur) if (perf is not None and price_eur and price_eur > 0) else None
+
+            scored.append(
+                ScoredListing(
+                    listing=listing,
+                    profile_name=self.profile.name,
+                    mode=mode,
+                    final_score=final,
+                    component_scores=components,
+                    reasons=why,
+                    confidence=conf,
+                    effective_price_eur=price_eur,
+                    performance_score=perf,
+                    performance_per_price=round(ppp, 4) if ppp is not None else None,
+                )
+            )
+
+        self._sort(scored, mode)
+        return ScoringResult(
+            profile_name=self.profile.name,
+            mode=mode,
+            scored_listings=scored,
+            excluded_listings=excluded,
+        )
+
+    # -- components ------------------------------------------------------------ #
+
+    def _component_scores(
+        self,
+        listing: Listing,
+        price_eur: float | None,
+        lo: float | None,
+        hi: float | None,
+        now: datetime,
+    ) -> tuple[dict[str, float | None], dict[str, float]]:
+        specs = listing.parsed_specs
+        cpu_s, cpu_penalty = self._hardware_score("cpu", specs.cpu.normalized_name)
+        gpu_s, gpu_penalty = self._hardware_score("gpu", specs.gpu.normalized_name)
+        fresh_raw = _freshness_raw(listing.posted_at, now)
+        comps: dict[str, float | None] = {
+            "price_value": _price_score(price_eur, lo, hi),
+            "nanoreview_cpu_score": cpu_s,
+            "nanoreview_gpu_score": gpu_s,
+            "ram": _ram_score(specs.ram_gb),
+            "storage": _storage_score(specs.storage_gb, specs.storage_type),
+            "condition": _condition_score(listing.condition),
+            # Unknown posting date → neutral 50 (confidence discounted via flag).
+            "freshness": 50.0 if fresh_raw is None else fresh_raw,
+        }
+        flags = {
+            "unknown_freshness": fresh_raw is None,
+            "cpu_estimated": cpu_penalty,
+            "gpu_estimated": gpu_penalty,
+        }
+        return comps, flags
+
+    def _performance_score(self, cpu: float | None, gpu: float | None) -> float | None:
+        w_cpu, w_gpu = PERFORMANCE_BLEND[self.use_case]
+        if cpu is not None and gpu is not None:
+            return round(w_cpu * cpu + w_gpu * gpu, 1)
+        if cpu is not None:
+            return cpu
+        if gpu is not None:
+            return gpu
+        return None
+
+    # -- combine --------------------------------------------------------------- #
+
+    def _combine(
+        self,
+        listing: Listing,
+        comps: Mapping[str, float | None],
+        price_eur: float | None,
+        flags: Mapping[str, float],
+    ) -> tuple[float, float, list[str]]:
+        known_w = 0.0
+        acc = 0.0
+        missing: list[str] = []
+        for key, weight in self.weights.items():
+            val = comps.get(key)
+            if val is None:
+                missing.append(key)
+            else:
+                acc += weight * val
+                known_w += weight
+        # §11.4: redistribute missing weight proportionally over known parts.
+        final = round(acc / known_w, 1) if known_w > 0 else 0.0
+
+        conf = float(listing.confidence)
+        for key in missing:
+            if key in ("nanoreview_cpu_score", "nanoreview_gpu_score"):
+                conf -= self.unknown_hw_penalty
+            else:
+                conf -= self.missing_spec_penalty
+        if flags.get("unknown_freshness"):
+            conf -= self.missing_spec_penalty
+        if price_eur is None and "price_value" not in missing:
+            conf -= self.missing_spec_penalty
+        for kind in ("cpu", "gpu"):
+            if f"nanoreview_{kind}_score" in self.weights:
+                conf -= flags.get(f"{kind}_estimated", 0.0)
+        conf = round(min(max(conf, 0.0), 1.0), 3)
+
+        reasons = self._explain(listing, comps, price_eur, conf, flags)
+        return final, conf, reasons
+
+    # -- explanations (§11.5) ---------------------------------------------------- #
+
+    def _explain(
+        self,
+        listing: Listing,
+        comps: Mapping[str, float | None],
+        price_eur: float | None,
+        conf: float,
+        flags: Mapping[str, float],
+    ) -> list[str]:
+        why: list[str] = []
+        if price_eur is not None:
+            pv = comps.get("price_value")
+            if pv is not None and pv >= 70:
+                why.append(f"Strong price: {price_eur:.0f} EUR near the bottom of the budget range.")
+            else:
+                why.append(f"Price {price_eur:.0f} EUR is within budget.")
+        else:
+            why.append("No numeric price; kept as price-on-request (price score 0).")
+
+        cpu_source = "an offline estimate" if flags.get("cpu_estimated") else "NanoReview"
+        gpu_source = "an offline estimate" if flags.get("gpu_estimated") else "NanoReview"
+
+        cpu = comps.get("nanoreview_cpu_score")
+        if cpu is None:
+            why.append("CPU benchmark unknown — NanoReview score missing.")
+        elif cpu >= 70:
+            why.append(f"CPU score is strong according to {cpu_source}.")
+        elif cpu < 40:
+            why.append(f"CPU score is weak according to {cpu_source}.")
+        else:
+            why.append(f"CPU score is acceptable according to {cpu_source}.")
+
+        gpu = comps.get("nanoreview_gpu_score")
+        if gpu is None:
+            why.append("GPU score is weak or missing.")
+        elif gpu >= 70:
+            why.append(f"GPU score is strong according to {gpu_source}.")
+        elif gpu < 40:
+            why.append(f"GPU score is weak according to {gpu_source}.")
+
+        ram = comps.get("ram")
+        if ram is None:
+            why.append("RAM unknown — confidence reduced.")
+        elif ram >= 80:
+            why.append("16 GB+ RAM meets the requirement comfortably.")
+
+        st = comps.get("storage")
+        if st is None:
+            why.append("Storage unknown — confidence reduced.")
+        elif listing.parsed_specs.storage_type in ("SSD", "hybrid"):
+            why.append("SSD storage improves value.")
+
+        if comps.get("freshness") is not None and comps["freshness"] >= 70:
+            why.append("Listing is recent.")
+        if flags.get("unknown_freshness"):
+            why.append("Posting date unknown — freshness neutral.")
+
+        if conf < 0.6:
+            why.append("Confidence reduced due to missing or ambiguous data.")
+        return why
+
+    # -- sorting (§7) -------------------------------------------------------------- #
+
+    @staticmethod
+    def _sort(scored: list[ScoredListing], mode: str) -> None:
+        if mode == "cheapest_acceptable":
+            scored.sort(
+                key=lambda s: (
+                    s.effective_price_eur if s.effective_price_eur is not None else float("inf"),
+                    -s.final_score,
+                )
+            )
+        elif mode == "performance_per_price":
+            scored.sort(
+                key=lambda s: (-(s.performance_per_price or 0.0), -s.final_score)
+            )
+        else:  # best_value
+            scored.sort(
+                key=lambda s: (
+                    -s.final_score,
+                    s.effective_price_eur if s.effective_price_eur is not None else float("inf"),
+                    -(s.component_scores.get("freshness") or 0.0),
+                )
+            )
+
+
+# --------------------------------------------------------------------------- #
+# Public API
+# --------------------------------------------------------------------------- #
+
+
+def score_listings(
+    listings: Sequence[Listing],
+    profile: SearchProfile,
+    nanoreview_provider: Any | None = None,
+    app_config: Any | None = None,
+    *,
+    mode: str | None = None,
+    now: datetime | None = None,
+    allow_sponsored: bool = False,
+    allow_missing_price: bool = False,
+) -> ScoringResult:
+    """Score and rank ``listings`` for ``profile`` (pure, offline, deterministic).
+
+    See module docstring for modes and integration notes. ``nanoreview_provider``
+    must be cache-only (protocol :class:`ScoreProvider`); the engine never
+    touches the network itself.
+    """
+    engine = ScoringEngine(profile, nanoreview_provider=nanoreview_provider, app_config=app_config)
+    return engine.score(
+        listings,
+        mode=mode,
+        now=now,
+        allow_sponsored=allow_sponsored,
+        allow_missing_price=allow_missing_price,
+    )

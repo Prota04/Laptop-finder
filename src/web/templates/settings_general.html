@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% set active = 'settings' %}
+{% block title %}General Settings — Config Editor{% endblock %}
+{% block content %}
+<h1>General Settings</h1>
+
+<a href="/settings" class="btn btn-secondary" style="margin-bottom:1rem">← Back to Settings</a>
+
+{% if errors %}
+<div class="alert alert-error">
+  <strong>Validation errors:</strong>
+  <ul>
+    {% for e in errors %}
+    <li>{{ e }}</li>
+    {% endfor %}
+  </ul>
+</div>
+{% endif %}
+
+<form method="post" action="/settings/general" class="config-form">
+  <fieldset>
+    <legend>Pipeline</legend>
+    <div class="form-grid">
+      <label>
+        Check Interval (minutes)
+        <input type="number" name="check_interval_minutes" min="1" max="1440"
+               value="{{ form_data.get('check_interval_minutes', '') }}" required>
+      </label>
+    </div>
+  </fieldset>
+
+  <fieldset>
+    <legend>Notification Thresholds</legend>
+    <div class="form-grid">
+      <label>
+        Minimum Score (0–100)
+        <input type="number" name="minimum_score" step="any" min="0" max="100"
+               value="{{ form_data.get('minimum_score', '') }}">
+      </label>
+      <label>
+        Max Notifications Per Run
+        <input type="number" name="max_notifications_per_run" min="1" max="100"
+               value="{{ form_data.get('max_notifications_per_run', '') }}">
+      </label>
+      <label>
+        Min Price Drop (%)
+        <input type="number" name="min_price_drop_percent" step="any" min="0" max="100"
+               value="{{ form_data.get('min_price_drop_percent', '') }}">
+      </label>
+      <label>
+        Cooldown (hours)
+        <input type="number" name="cooldown_hours" step="any" min="0"
+               value="{{ form_data.get('cooldown_hours', '') }}">
+      </label>
+    </div>
+  </fieldset>
+
+  <div class="form-actions">
+    <button type="submit" class="btn btn-primary">💾 Save Settings</button>
+    <a href="/settings" class="btn btn-secondary">Cancel</a>
+  </div>
+</form>
+{% endblock %}

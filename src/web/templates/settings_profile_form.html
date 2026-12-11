@@ -1,0 +1,209 @@
+{% extends "base.html" %}
+{% set active = 'settings' %}
+{% block title %}{{ "New Profile" if is_new else "Edit: " ~ (form_data.get("name", "") or "") }} — Config Editor{% endblock %}
+{% block content %}
+<h1>{{ "Create New Profile" if is_new else "Edit Profile" }}</h1>
+
+<a href="/settings/profiles" class="btn btn-secondary" style="margin-bottom:1rem">← Back to Profiles</a>
+
+{% if errors %}
+<div class="alert alert-error">
+  <strong>Validation errors:</strong>
+  <ul>
+    {% for e in errors %}
+    <li>{{ e }}</li>
+    {% endfor %}
+  </ul>
+</div>
+{% endif %}
+
+<form method="post" action="/settings/profiles/save" class="config-form">
+  <input type="hidden" name="is_new" value="{{ 'true' if is_new else 'false' }}">
+  {% if not is_new %}
+  <input type="hidden" name="original_name" value="{{ original_name|default(form_data.get('name', ''), true) }}">
+  {% endif %}
+
+  {# ---- Section 1: Basics ---- #}
+  <fieldset>
+    <legend>Basics</legend>
+    <div class="form-grid">
+      <label>
+        Name <span class="required">*</span>
+        <input type="text" name="name" value="{{ form_data.get('name', '') }}" required
+               placeholder="e.g. Best Value Laptop">
+      </label>
+      <label class="checkbox-label">
+        <input type="checkbox" name="active"
+               {{ 'checked' if form_data.get('active') else '' }}>
+        Active
+      </label>
+      <label>
+        Best Deal Means
+        {% set mode = form_data.get('mode') or 'best_value' %}
+        <select name="mode">
+          {% for key, label in [('best_value', 'Best value score'), ('cheapest_acceptable', 'Cheapest acceptable'), ('performance_per_price', 'Performance per price')] %}
+          <option value="{{ key }}" {{ 'selected' if mode == key else '' }}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>
+        Notify From Score (0–100)
+        <input type="number" name="notify_min_score" step="any" min="0" max="100"
+               value="{{ form_data.get('notify_min_score', '') }}"
+               placeholder="As in general settings">
+      </label>
+      <label class="full-width">
+        Description
+        <input type="text" name="description" value="{{ form_data.get('description', '') }}"
+               placeholder="Optional description for this profile">
+      </label>
+    </div>
+  </fieldset>
+
+  {# ---- Section 2: Mandatory Filters ---- #}
+  <fieldset>
+    <legend>Mandatory Filters</legend>
+    <div class="form-grid">
+      <label>
+        Price Min (BAM)
+        <input type="number" name="price_min" step="any" min="0"
+               value="{{ form_data.get('price_min', '') }}">
+      </label>
+      <label>
+        Price Max (BAM)
+        <input type="number" name="price_max" step="any" min="0"
+               value="{{ form_data.get('price_max', '') }}">
+      </label>
+      <label>
+        RAM Min (GB)
+        <input type="number" name="ram_min_gb" min="1"
+               value="{{ form_data.get('ram_min_gb', '') }}">
+      </label>
+      <label>
+        Storage Min (GB)
+        <input type="number" name="storage_min_gb" min="1"
+               value="{{ form_data.get('storage_min_gb', '') }}">
+      </label>
+      <label>
+        Storage Type
+        <select name="storage_type_required">
+          <option value="any" {{ 'selected' if not form_data.get('storage_type_required') or form_data.get('storage_type_required') == 'any' else '' }}>Any</option>
+          <option value="SSD" {{ 'selected' if form_data.get('storage_type_required') == 'SSD' else '' }}>SSD</option>
+          <option value="HDD" {{ 'selected' if form_data.get('storage_type_required') == 'HDD' else '' }}>HDD</option>
+        </select>
+      </label>
+      <label>
+        Max Listing Age (hours)
+        <input type="number" name="max_listing_age_hours" min="1"
+               value="{{ form_data.get('max_listing_age_hours', '') }}">
+      </label>
+      <label>
+        Excluded Keywords
+        <input type="text" name="excluded_keywords" value="{{ form_data.get('excluded_keywords', '') }}"
+               placeholder="Separated by commas">
+      </label>
+      <label>
+        Required OS
+        <input type="text" name="required_os" value="{{ form_data.get('required_os', '') }}"
+               placeholder="Any of these, separated by commas">
+      </label>
+      <label class="checkbox-label">
+        <input type="checkbox" name="dedicated_gpu_required"
+               {{ 'checked' if form_data.get('dedicated_gpu_required') else '' }}>
+        Dedicated GPU Required
+      </label>
+      <label class="checkbox-label">
+        <input type="checkbox" name="exclude_damaged"
+               {{ 'checked' if form_data.get('exclude_damaged') else '' }}>
+        Exclude Damaged
+      </label>
+    </div>
+
+    <div class="form-group" style="margin-top:0.8rem">
+      <span class="form-label">Condition Allowed:</span>
+      <div class="checkbox-group">
+        {% set allowed = form_data.get('condition_allowed', []) or [] %}
+        {% for cond in ['new', 'used', 'refurbished', 'damaged', 'unknown'] %}
+        <label class="checkbox-inline">
+          <input type="checkbox" name="condition_allowed" value="{{ cond }}"
+                 {{ 'checked' if cond in allowed else '' }}>
+          {{ cond|capitalize }}
+        </label>
+        {% endfor %}
+      </div>
+    </div>
+
+    <div class="form-group">
+      <span class="form-label">Seller Type Allowed:</span>
+      <div class="checkbox-group">
+        {% set sellers = form_data.get('seller_type_allowed', []) or [] %}
+        {% for seller in ['private', 'business'] %}
+        <label class="checkbox-inline">
+          <input type="checkbox" name="seller_type_allowed" value="{{ seller }}"
+                 {{ 'checked' if seller in sellers else '' }}>
+          {{ seller|capitalize }}
+        </label>
+        {% endfor %}
+      </div>
+    </div>
+  </fieldset>
+
+  {# ---- Section 3: Scoring Weights ---- #}
+  <fieldset>
+    <legend>Scoring Weights</legend>
+    <p class="muted">Weights are auto-normalized to sum to 100. Enter relative importance values ≥ 0.</p>
+    <div class="form-grid">
+      {% for wk in weight_components %}
+      <label>
+        {{ wk.replace("_", " ").title() }}
+        <input type="number" name="weight_{{ wk }}" step="any" min="0"
+               value="{{ form_data.get('weights', {}).get(wk, '') }}"
+               class="weight-input"
+               data-weight-key="{{ wk }}">
+      </label>
+      {% endfor %}
+    </div>
+    <div class="weight-sum-display">
+      Weight sum: <strong id="weight-sum">0</strong>
+      <span id="weight-warning" class="status-bad" style="display:none"> ⚠ Weights should ideally sum to 100 (they will be auto-normalized)</span>
+      <span id="weight-ok" class="status-ok" style="display:none"> ✓</span>
+    </div>
+  </fieldset>
+
+  <div class="form-actions">
+    <button type="submit" class="btn btn-primary">💾 Save Profile</button>
+    <a href="/settings/profiles" class="btn btn-secondary">Cancel</a>
+  </div>
+</form>
+
+<script>
+(function() {
+  var inputs = document.querySelectorAll('.weight-input');
+  var sumEl = document.getElementById('weight-sum');
+  var warnEl = document.getElementById('weight-warning');
+  var okEl = document.getElementById('weight-ok');
+
+  function update() {
+    var sum = 0;
+    inputs.forEach(function(inp) {
+      var v = parseFloat(inp.value);
+      if (!isNaN(v)) sum += v;
+    });
+    sumEl.textContent = sum.toFixed(1);
+    if (sum > 0 && Math.abs(sum - 100) <= 1) {
+      warnEl.style.display = 'none';
+      okEl.style.display = 'inline';
+    } else if (sum > 0) {
+      warnEl.style.display = 'inline';
+      okEl.style.display = 'none';
+    } else {
+      warnEl.style.display = 'none';
+      okEl.style.display = 'none';
+    }
+  }
+
+  inputs.forEach(function(inp) { inp.addEventListener('input', update); });
+  update();
+})();
+</script>
+{% endblock %}

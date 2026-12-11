@@ -1,0 +1,382 @@
+"""Unit tests for Module 6: Listing Parser (src/services/listing_parser.py).
+
+No network I/O — inputs are pre-built RawListing records (adapter shape and
+domain shape) parsed against the repo config.json (BAM rate ≈ 0.51129).
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+import pytest
+
+from src.config import AppConfig, SourceConfig, load_config
+from src.models.domain import RawListing as DomainRawListing
+from src.services.listing_parser import (
+    ListingParser,
+    ParseResult,
+    parse_raw_listings,
+)
+from src.sources.base import RawListing
+
+
+@pytest.fixture(scope="module")
+def app() -> AppConfig:
+    return load_config()
+
+
+@pytest.fixture(scope="module")
+def olx_source(app: AppConfig) -> SourceConfig:
+    return app.get_source("olx_ba")
+
+
+@pytest.fixture()
+def parser(app: AppConfig) -> ListingParser:
+    return ListingParser(app)
+
+
+def raw(**kw) -> RawListing:
+    """Adapter-shape RawListing with OLX-style fields dict."""
+    fields = kw.pop("fields", {})
+    defaults = {
+        "price_text": "1.250 KM",
+        "location": "Sarajevo",
+        "description": None,
+        "raw_attributes": {},
+        "is_sponsored": False,
+        "images_count": 5,
+        "posted_text": "Danas u 14:32",
+    }
+    merged = {**defaults, **fields}
+    base = {
+        "listing_id": "123456",
+        "source": "olx_ba",
+        "url": "https://www.olx.ba/produkt/laptop/123456",
+        "title": "Dell Latitude 7490 i5 8250U 8GB 256 SSD",
+        "currency_hint": "BAM",
+    }
+    base.update(kw)
+    return RawListing(fields=merged, **base)
+
+
+# --------------------------------------------------------------------------- #
+# a) Valid OLX raw listing
+# --------------------------------------------------------------------------- #
+class TestValidOlxListing:
+    def test_full_parse(self, parser: ListingParser, olx_source: SourceConfig):
+        result = parser.parse([raw()], olx_source)
+        assert result.parsed_count == 1
+        assert result.skipped_count == 0
+        assert len(result.errors) == 0
+
+        l = result.listings[0]
+        assert l.source == "olx_ba"
+        assert l.listing_id == "123456"
+        assert l.title == "Dell Latitude 7490 i5 8250U 8GB 256 SSD"
+        assert l.category == "laptops"
+        assert l.status == "active"
+        assert l.location == "Sarajevo"
+        assert l.images_count == 5
+        assert l.currency == "BAM"
+        assert l.price == 1250.0
+        # 1250 BAM × configured 0.51129 ≈ 639.11 EUR
+        assert l.price_normalized == pytest.approx(639.11, abs=0.05)
+        assert l.parsed_specs.ram_gb == 8
+        assert l.parsed_specs.storage_gb == 256
+        assert l.parsed_specs.storage_type == "SSD"
+        assert l.parsed_specs.cpu.normalized_name is not None
+        # local BA source: zero shipping/customs, total == normalized price
+        assert l.shipping_cost_normalized == 0.0
+        assert l.estimated_customs_tax == 0.0
+        assert l.ships_to_target_country is True
+        assert l.total_price_normalized == pytest.approx(l.price_normalized, abs=0.01)
+        assert l.effective_price_eur == l.total_price_normalized
+        assert l.raw_payload  # preserved raw fields
+        assert l.confidence > 0.7  # CPU + RAM + storage + price → high-ish
+
+    def test_domain_shape_input(self, parser: ListingParser, olx_source: SourceConfig):
+        dom = DomainRawListing(
+            listing_id="999",
+            title="Lenovo ThinkPad T480 i5-8350U 16GB 512GB SSD",
+            price_text="2.000 KM",
+            currency_hint="BAM",
+            url="https://www.olx.ba/produkt/999",
+            fetched_at=datetime.now(timezone.utc),
+            marketplace="olx_ba",
+        )
+        result = parser.parse([dom], olx_source)
+        assert result.parsed_count == 1
+        l = result.listings[0]
+        assert l.price == 2000.0
+        assert l.parsed_specs.ram_gb == 16
+        assert l.parsed_specs.storage_gb == 512
+
+    def test_dict_shape_input(self, parser: ListingParser, olx_source: SourceConfig):
+        d = {
+            "listing_id": "777",
+            "source": "olx_ba",
+            "url": "https://www.olx.ba/produkt/777",
+            "title": "HP ProBook i3 8GB 256 SSD",
+            "price_text": "850 BAM",
+            "currency": "BAM",
+        }
+        result = parser.parse([d], olx_source)
+        assert result.parsed_count == 1
+        assert result.listings[0].price == 850.0
+
+
+# --------------------------------------------------------------------------- #
+# b) "Po dogovoru" / negotiable prices
+# --------------------------------------------------------------------------- #
+class TestNegotiablePrice:
+    @pytest.mark.parametrize("text", ["Po dogovoru", "Cijena na upit", None])
+    def test_no_numeric_price_but_still_parses(
+        self, parser: ListingParser, olx_source: SourceConfig, text
+    ):
+        result = parser.parse([raw(fields={"price_text": text})], olx_source)
+        assert result.parsed_count == 1, result.errors
+        l = result.listings[0]
+        assert l.price is None
+        assert l.price_normalized is None
+        assert l.total_price_normalized is None
+        assert l.listing_id == "123456"  # listing still valid
+        assert l.parsed_specs.ram_gb == 8
+
+    def test_po_dogovoru_marks_negotiable(self, parser, olx_source):
+        result = parser.parse([raw(fields={"price_text": "Cijena po dogovoru"})], olx_source)
+        assert result.listings[0].negotiable is True
+
+
+# --------------------------------------------------------------------------- #
+# c) Sponsored listing
+# --------------------------------------------------------------------------- #
+class TestSponsored:
+    def test_flag_propagates(self, parser: ListingParser, olx_source: SourceConfig):
+        result = parser.parse(
+            [raw(fields={"is_sponsored": True}), raw(listing_id="123457")],
+            olx_source,
+        )
+        assert result.parsed_count == 2
+        assert result.listings[0].is_sponsored is True
+        assert result.listings[1].is_sponsored is False
+
+
+# --------------------------------------------------------------------------- #
+# d) Duplicate batch on composite (source, listing_id)
+# --------------------------------------------------------------------------- #
+class TestDuplicates:
+    def test_keeps_first_and_counts_duplicate(
+        self, parser: ListingParser, olx_source: SourceConfig
+    ):
+        dup_a = raw(fields={"price_text": "1.250 KM"})
+        dup_b = raw(fields={"price_text": "9.999 KM"})  # same id/source
+        result = parser.parse([dup_a, dup_b], olx_source)
+        assert len(result.listings) == 1
+        assert result.parsed_count == 1
+        assert result.skipped_count == 1
+        assert result.duplicate_count == 1
+        assert any(e.reason == "duplicate" for e in result.errors)
+        assert result.listings[0].price == 1250.0  # first occurrence wins
+
+    def test_same_id_different_source_not_duplicate(
+        self, parser: ListingParser, olx_source: SourceConfig
+    ):
+        a = raw(listing_id="123456", source="olx_ba")
+        b = raw(listing_id="123456", source="ekupi_ba")
+        # No explicit SourceConfig pin → per-record "source" drives resolution,
+        # so the composite (source, listing_id) keys differ and both survive.
+        result = parser.parse([a, b])
+        assert result.parsed_count == 2
+        assert result.duplicate_count == 0
+        assert {l.source for l in result.listings} == {"olx_ba", "ekupi_ba"}
+
+
+# --------------------------------------------------------------------------- #
+# e) Missing required identity fields
+# --------------------------------------------------------------------------- #
+class TestSkips:
+    def test_missing_listing_id(self, parser: ListingParser, olx_source: SourceConfig):
+        result = parser.parse([raw(listing_id="")], olx_source)
+        assert result.parsed_count == 0
+        assert result.skipped_count == 1
+        assert result.errors[0].reason == "missing_listing_id"
+
+    def test_missing_title(self, parser: ListingParser, olx_source: SourceConfig):
+        result = parser.parse([raw(title="   ")], olx_source)
+        assert result.errors[0].reason == "missing_title"
+
+    def test_missing_url(self, parser: ListingParser, olx_source: SourceConfig):
+        result = parser.parse([raw(url=None)], olx_source)
+        assert result.errors[0].reason == "missing_url"
+
+    def test_standalone_component_skipped(self, parser, olx_source):
+        result = parser.parse(
+            [raw(title="SSD 512GB polovan", fields={"description": None})], olx_source
+        )
+        assert result.parsed_count == 0
+        assert result.errors[0].reason == "not_a_laptop"
+
+    def test_unsupported_type_recorded(self, parser: ListingParser, olx_source):
+        result = parser.parse(["not a listing at all"], olx_source)
+        assert result.skipped_count == 1
+        assert result.errors[0].reason == "unsupported_type"
+
+
+# --------------------------------------------------------------------------- #
+# f) Suspicious prices: Gratis / 0
+# --------------------------------------------------------------------------- #
+class TestSuspiciousPrices:
+    @pytest.mark.parametrize("text", ["Gratis", "0"])
+    def test_zero_free_never_valid_deal_price(
+        self, parser: ListingParser, olx_source: SourceConfig, text
+    ):
+        result = parser.parse([raw(fields={"price_text": text})], olx_source)
+        assert result.parsed_count == 1  # kept, but flagged
+        l = result.listings[0]
+        assert l.price is None
+        assert l.price_normalized is None
+        assert l.total_price_normalized is None
+        assert any("suspicious" in w for w in l.parse_warnings)
+
+    def test_implausible_high_price_flagged(self, parser, olx_source):
+        result = parser.parse([raw(fields={"price_text": "99.000 KM"})], olx_source)
+        l = result.listings[0]
+        assert l.price is None
+        assert any("suspicious" in w for w in l.parse_warnings)
+
+
+# --------------------------------------------------------------------------- #
+# g) Normalizer integration (single source of truth)
+# --------------------------------------------------------------------------- #
+class TestNormalizerIntegration:
+    def test_rtx_3060_title(self, parser: ListingParser, olx_source: SourceConfig):
+        result = parser.parse(
+            [raw(title="Gaming laptop RTX 3060 16GB 512GB", listing_id="555")],
+            olx_source,
+        )
+        l = result.listings[0]
+        assert l.parsed_specs.ram_gb == 16
+        assert l.parsed_specs.storage_gb == 512
+        gpu = l.parsed_specs.gpu.normalized_name or ""
+        assert "RTX 3060" in gpu
+        assert l.parsed_specs.gpu.is_dedicated is True
+
+    def test_structured_params_feed_normalizer(
+        self, parser: ListingParser, olx_source: SourceConfig
+    ):
+        result = parser.parse(
+            [
+                raw(
+                    title="Notebook nepoznat",
+                    fields={
+                        "raw_attributes": {"Procesor": "Ryzen 5 5500U", "RAM": "16/512"}
+                    },
+                )
+            ],
+            olx_source,
+        )
+        l = result.listings[0]
+        assert l.parsed_specs.ram_gb == 16
+        assert l.parsed_specs.storage_gb == 512
+        assert l.parsed_specs.cpu.family is not None and "Ryzen" in l.parsed_specs.cpu.family
+
+    def test_no_specs_gives_low_confidence(self, parser, olx_source):
+        result = parser.parse(
+            [raw(title="Laptop za prodaju", fields={"description": None})], olx_source
+        )
+        l = result.listings[0]
+        assert l.confidence <= 0.6
+        assert l.parsed_specs.ram_gb is None
+
+
+# --------------------------------------------------------------------------- #
+# Price format handling & module-level API
+# --------------------------------------------------------------------------- #
+class TestPriceFormats:
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [("1.250 KM", 1250.0), ("850 BAM", 850.0), ("850", 850.0), ("1 250 KM", 1250.0)],
+    )
+    def test_formats(self, parser, olx_source, text, expected):
+        result = parser.parse([raw(fields={"price_text": text})], olx_source)
+        assert result.listings[0].price == expected
+
+    def test_module_function_with_repo_config(self):
+        result = parse_raw_listings([raw()])
+        assert isinstance(result, ParseResult)
+        assert result.parsed_count == 1
+        assert result.listings[0].source == "olx_ba"
+
+    def test_ships_to_target_and_total_for_local(self):
+        result = parse_raw_listings([raw()])
+        l = result.listings[0]
+        assert l.ships_to_target_country is True
+        assert l.total_price_normalized == pytest.approx(l.price_normalized, abs=0.01)
+
+
+# --------------------------------------------------------------------------- #
+# Structured values supplied by the adapter
+# --------------------------------------------------------------------------- #
+class TestStructuredFields:
+    def _one(self, parser, olx_source, **kw):
+        return parser.parse([raw(**kw)], olx_source).listings[0]
+
+    def test_numeric_price_beats_display_text(self, parser, olx_source):
+        listing = self._one(parser, olx_source, fields={"price_text": None, "price_value": 849.0})
+        assert listing.price == 849.0
+
+    def test_implausible_numeric_price_is_rejected(self, parser, olx_source):
+        listing = self._one(parser, olx_source, fields={"price_text": None, "price_value": 5.0})
+        assert listing.price is None
+        assert any("suspicious" in w for w in listing.parse_warnings)
+
+    def test_price_on_request_is_negotiable_not_suspicious(self, parser, olx_source):
+        listing = self._one(parser, olx_source, fields={"price_text": "Na upit", "price_value": None})
+        assert listing.price is None
+        assert listing.negotiable is True
+        assert not any("suspicious" in w for w in listing.parse_warnings)
+
+    def test_stated_condition_is_used(self, parser, olx_source):
+        assert self._one(parser, olx_source, fields={"condition": "used"}).condition == "used"
+
+    def test_admitted_damage_beats_stated_condition(self, parser, olx_source):
+        listing = self._one(
+            parser, olx_source, title="Dell i5 8GB oštećen ekran", fields={"condition": "new"}
+        )
+        assert listing.condition == "damaged"
+
+    def test_seller_type_and_extra_attributes(self, parser, olx_source):
+        listing = self._one(
+            parser, olx_source,
+            fields={"seller_type": "business", "source_attributes": {"city_id": 37}},
+        )
+        assert listing.seller_type == "business"
+        assert listing.raw_attributes["city_id"] == "37"
+
+    def test_coordinates_never_become_a_location(self, parser, olx_source):
+        listing = self._one(parser, olx_source, fields={"location": {"lat": 1.0, "lon": 2.0}})
+        assert listing.location is None
+
+    def test_hardware_details_reach_the_model(self, parser, olx_source):
+        specs = self._one(
+            parser, olx_source, title="Lenovo i5-8250U RTX 3050 8GB RAM 256GB SSD"
+        ).parsed_specs
+        assert specs.cpu.model == "8250U"
+        assert specs.gpu.brand == "NVIDIA"
+        assert specs.gpu.gpu_type == "dedicated"
+
+
+class TestAccessories:
+    @pytest.mark.parametrize(
+        "title",
+        ["Tastatura za Lenovo T480", "Punjač Dell 65W", "Laptop baterija nova", "Torba za laptop",
+         "Rezervni dijelovi HP"],
+    )
+    def test_parts_are_flagged(self, parser, olx_source, title):
+        assert parser.parse([raw(title=title)], olx_source).listings[0].is_accessory_or_parts
+
+    @pytest.mark.parametrize(
+        "title", ["Dell Latitude 7490 nova baterija", "HP 840 ekran 15.6 touch"]
+    )
+    def test_laptops_mentioning_a_part_are_not(self, parser, olx_source, title):
+        assert not parser.parse([raw(title=title)], olx_source).listings[0].is_accessory_or_parts

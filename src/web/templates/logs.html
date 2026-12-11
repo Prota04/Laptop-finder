@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% set active = 'logs' %}
+{% block title %}Run Logs — Laptop Deal Tracker{% endblock %}
+{% block content %}
+<div class="header-action-row">
+  <h1>Recent run logs</h1>
+  <form method="post" action="/pipeline/run" style="margin:0;">
+    <button type="submit" class="btn btn-primary" onclick="this.disabled=true; this.innerText='Running check...'; this.form.submit();">⚡ Run Check Now</button>
+  </form>
+</div>
+{% if runs %}
+<table>
+  <thead><tr><th>Started</th><th>Finished</th><th>Status</th><th>Fetched</th><th>New</th><th>Price changes</th><th>Deals ≥ threshold</th><th>Notifications</th><th>Problems</th></tr></thead>
+  <tbody>
+  {% for r in runs %}
+  <tr>
+    <td>{{ r.started_at | local_time }}</td>
+    <td>{{ r.finished_at | local_time }}</td>
+    <td class="{% if r.status in ('success','running') %}status-ok{% else %}status-bad{% endif %}">{{ r.status }}</td>
+    <td>{{ r.listings_fetched }}</td>
+    <td>{{ r.listings_new }}</td>
+    <td>{{ r.price_changes }}</td>
+    <td>{{ r.deals_above_threshold }}</td>
+    <td>{{ r.notifications_sent }}</td>
+    <td>{% if r.errors %}{{ r.errors | join('; ') }}{% else %}—{% endif %}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="empty">No run logs yet.</p>
+{% endif %}
+{% endblock %}

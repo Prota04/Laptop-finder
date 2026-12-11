@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% set active = 'deals' %}
+{% block title %}Deals — Laptop Deal Tracker{% endblock %}
+{% block content %}
+<h1>Latest scored deals</h1>
+<form class="filters" method="get" action="/deals">
+  <label>Sort by
+    <select name="sort_by">
+      {% for key, label in [('score','Score'),('price','Price'),('age','Age'),('cpu_score','NanoReview CPU'),('gpu_score','NanoReview GPU')] %}
+      <option value="{{ key }}" {% if sort_by == key %}selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Order
+    <select name="order">
+      <option value="desc" {% if order == 'desc' %}selected{% endif %}>desc</option>
+      <option value="asc" {% if order == 'asc' %}selected{% endif %}>asc</option>
+    </select>
+  </label>
+  <label>Profile
+    <select name="profile_name">
+      <option value="">(all)</option>
+      {% for p in profiles %}<option value="{{ p }}" {% if profile_name == p %}selected{% endif %}>{{ p }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Min score <input type="number" name="min_score" min="0" max="100" step="1" value="{{ min_score }}"></label>
+  <button type="submit">Apply</button>
+</form>
+
+{% if deals %}
+<table>
+  <thead><tr>
+    <th>Score</th><th>Price</th><th>Title</th><th>CPU</th><th>GPU</th>
+    <th>CPU NR</th><th>GPU NR</th><th>Performance</th><th>RAM</th><th>Storage</th><th>Condition</th>
+    <th>Age</th><th>Confidence</th><th>Source</th>
+  </tr></thead>
+  <tbody>
+  {% for d in deals %}
+    <tr>
+      <td>{{ '%.1f'|format(d.final_score) }}</td>
+      <td>{{ format_price(d.price_bam, d.currency) }}</td>
+      <td><a href="/deals/{{ d.source }}/{{ d.listing_id }}">{{ d.title }}</a>
+        {% if d.is_new %}<span class="badge badge-ok">New</span>{% endif %}</td>
+      <td>{{ d.cpu_name or '—' }}</td>
+      <td>{{ d.gpu_name or '—' }}</td>
+      <td>{{ hardware_score(d.nanoreview_cpu_score, d.hardware_data_source) }}</td>
+      <td>{{ hardware_score(d.nanoreview_gpu_score, d.hardware_data_source) }}</td>
+      <td>{{ hardware_score(d.performance_score, d.hardware_data_source) }}</td>
+      <td>{{ (d.ram_gb ~ ' GB') if d.ram_gb else '—' }}</td>
+      <td>{{ d.storage_display or '—' }}</td>
+      <td>{{ d.condition }}</td>
+      <td>{{ d.age_display or '—' }}</td>
+      <td>{% if d.confidence is not none %}{{ '%.0f'|format(d.confidence * 100) }}%{% else %}—{% endif %}</td>
+      <td>{% if d.url %}<a href="{{ d.url }}" rel="noopener nofollow" target="_blank">Open</a>{% else %}—{% endif %}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+<p class="muted">NR = NanoReview score (0–100); ~ marks an offline estimate.</p>
+{% else %}
+<p class="empty">No deals found.</p>
+{% endif %}
+{% endblock %}

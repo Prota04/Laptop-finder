@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% set active = 'settings' %}
+{% block title %}Profiles — Config Editor{% endblock %}
+{% block content %}
+<h1>Search Profiles</h1>
+
+<div class="toolbar">
+  <a href="/settings/profiles/new" class="btn btn-primary">＋ Create New Profile</a>
+  <a href="/settings" class="btn btn-secondary">← Back to Settings</a>
+</div>
+
+{% if profiles %}
+<table>
+  <thead>
+    <tr>
+      <th>Name</th>
+      <th>Status</th>
+      <th>Filters</th>
+      <th>Weights</th>
+      <th>Actions</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for p in profiles %}
+    <tr>
+      <td><strong>{{ p.name }}</strong>
+        {% if p.description %}<br><span class="muted">{{ p.description }}</span>{% endif %}
+      </td>
+      <td>
+        {% if p.active %}
+          <span class="badge badge-ok">Active</span>
+        {% else %}
+          <span class="badge badge-inactive">Inactive</span>
+        {% endif %}
+      </td>
+      <td class="muted">
+        {% set f = p.filters %}
+        {% set parts = [] %}
+        {% if f.price_min is not none %}{% set _ = parts.append("Price ≥ " ~ f.price_min|int) %}{% endif %}
+        {% if f.price_max is not none %}{% set _ = parts.append("Price ≤ " ~ f.price_max|int) %}{% endif %}
+        {% if f.ram_min_gb is not none %}{% set _ = parts.append("RAM ≥ " ~ f.ram_min_gb ~ "GB") %}{% endif %}
+        {% if f.storage_min_gb is not none %}{% set _ = parts.append("Storage ≥ " ~ f.storage_min_gb ~ "GB") %}{% endif %}
+        {% if f.storage_type_required and f.storage_type_required != "any" %}{% set _ = parts.append(f.storage_type_required) %}{% endif %}
+        {% if f.dedicated_gpu_required %}{% set _ = parts.append("dGPU") %}{% endif %}
+        {% if f.condition_allowed %}{% set _ = parts.append(f.condition_allowed|join(", ")) %}{% endif %}
+        {% if f.max_listing_age_hours %}{% set _ = parts.append("≤ " ~ f.max_listing_age_hours ~ " h old") %}{% endif %}
+        {% if f.exclude_damaged %}{% set _ = parts.append("not damaged") %}{% endif %}
+        {% if f.seller_type_allowed %}{% set _ = parts.append(f.seller_type_allowed|join(", ") ~ " sellers") %}{% endif %}
+        {% if f.required_os %}{% set _ = parts.append("OS: " ~ f.required_os|join(", ")) %}{% endif %}
+        {% if f.excluded_keywords %}{% set _ = parts.append("without: " ~ f.excluded_keywords|join(", ")) %}{% endif %}
+        {{ parts|join(" · ") or "No filters" }}
+      </td>
+      <td class="muted">
+        {% set wt = p.weights.items()|list %}
+        {% for k, v in wt %}{{ k.replace("_", " ").title() }}: {{ "%.0f"|format(v) }}{% if not loop.last %}, {% endif %}{% endfor %}
+      </td>
+      <td class="actions">
+        <a href="/settings/profiles/{{ p.name|urlencode }}/edit" class="btn btn-sm">Edit</a>
+        <form method="post" action="/settings/profiles/{{ p.name|urlencode }}/delete"
+              style="display:inline"
+              onsubmit='return confirm({{ ("Delete profile \"" ~ p.name ~ "\"?") | tojson }})'>
+          <button type="submit" class="btn btn-sm btn-danger">Delete</button>
+        </form>
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="empty">No profiles configured. Click "Create New Profile" to get started.</p>
+{% endif %}
+
+{% endblock %}

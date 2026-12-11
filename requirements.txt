@@ -1,0 +1,36 @@
+# OLX Laptop Deal Tracker — Option A stack (PRD §22)
+# Python 3.11+ required (developed/tested on 3.12)
+
+# --- Web framework / API (FastAPI for API) ---
+fastapi==0.116.1
+uvicorn[standard]==0.54.0
+
+# --- Scheduling (APScheduler for scheduling) ---
+APScheduler==3.11.3
+
+# --- HTTP fetching (Requests or HTTPX for fetching) ---
+requests==2.34.2
+httpx==0.28.1
+
+# --- HTML parsing (BeautifulSoup if necessary; lxml parser backend) ---
+beautifulsoup4==4.15.0
+lxml==6.1.3
+
+# --- Templating (Jinja templates for simple dashboard) ---
+Jinja2==3.1.6
+
+# --- Configuration & data validation ---
+pydantic==2.13.4
+
+# --- Notifications (optional Telegram notification, PRD §22/§27) ---
+python-telegram-bot==22.8
+
+# --- Testing libraries ---
+pytest==9.2.0
+pytest-asyncio==1.4.1
+respx==0.23.1
+pytest-cov==7.0.0
+
+# Note: SQLite is provided by the Python standard library (sqlite3).
+# Note: Playwright ("if necessary", PRD §22) is intentionally NOT pinned in
+# the MVP scaffold; add it only if browser-assisted retrieval is approved.

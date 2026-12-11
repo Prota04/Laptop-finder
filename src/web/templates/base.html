@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}OLX Laptop Deal Tracker{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', path='style.css') }}">
+</head>
+<body>
+  <nav class="navbar">
+    <span class="brand">🖥️ Laptop Deal Tracker</span>
+    <a href="/" class="{% if active == 'dashboard' %}current{% endif %}">Dashboard</a>
+    <a href="/deals" class="{% if active == 'deals' %}current{% endif %}">Deals</a>
+    <a href="/profiles" class="{% if active == 'profiles' %}current{% endif %}">Profiles</a>
+    <a href="/logs" class="{% if active == 'logs' %}current{% endif %}">Logs</a>
+    <a href="/settings" class="{% if active == 'settings' %}current{% endif %}">Settings</a>
+    <form method="post" action="/pipeline/run" class="nav-run-form">
+      <button type="submit" class="btn btn-sm btn-run" onclick="this.disabled=true; this.innerText='Running check...'; this.form.submit();">⚡ Run Check</button>
+    </form>
+  </nav>
+  <main class="content">
+    {% set flash_msg = flash if flash is defined and flash else (request.query_params.get('flash') if request else '') %}
+    {% set error_msg = error if error is defined and error else (request.query_params.get('error') if request else '') %}
+    {% if flash_msg %}
+    <div class="alert alert-success">{{ flash_msg }}</div>
+    {% endif %}
+    {% if error_msg %}
+    <div class="alert alert-error">{{ error_msg }}</div>
+    {% endif %}
+    {% block content %}{% endblock %}
+  </main>
+  <footer class="footer">OLX Laptop Deal Tracker</footer>
+</body>
+</html>
