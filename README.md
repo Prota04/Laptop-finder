@@ -83,12 +83,38 @@ Each source is an entry in the `sources` array. Only enabled sources run:
       "category": "laptops",
       "currency": "BAM",
       "max_pages": 3,
+      "older_pages_per_run": 2,
       "delay_between_requests_seconds": 5,
       "retry": { "max_retries": 3, "backoff_seconds": [10, 30, 60] }
     }
   ]
 }
 ```
+
+#### What a run reads from OLX
+
+OLX has tens of thousands of laptop ads at 48 a page, far too many to read on
+every run. So the app searches OLX **newest first**, limited to the price range
+of the active profiles combined (a bound is left out if any active profile has
+none). OLX's default order is not used, because it puts every promoted ad first.
+
+Each run then reads:
+
+1. **The newest pages** until it reaches an ad it already has, at most
+   `max_pages`. Every 10 minutes that is nearly always one page.
+2. **`older_pages_per_run` older pages**, continuing where the last run stopped.
+   The scan starts over once it passes the last page, or once it reaches ads
+   older than every active profile's `max_listing_age_hours`. `0` turns it off.
+
+With the defaults, a run makes about three requests, 5 seconds apart. OLX
+serves only the first 50 pages (2,400 ads) of a search, so the price range has
+to keep the search small enough. In December 2026, 1500–2500 KM ads reached
+240 hours old around page 36, and page 50 was about three weeks back. So the
+scan reads all of a 240-hour window again about every 3 hours. That keeps
+prices and "still listed" up to date. Ads outside every active profile's price
+range or age limit are no longer read again, so they are marked expired a week
+after they were last seen. The scan position is kept in the database, so
+`--run-now` runs continue it too.
 
 ### Search profiles
 
@@ -263,8 +289,9 @@ sources/adapters ──► parser / spec normalizer ──► NanoReview service
 - **Honest fetching** — requests carry the configured `user_agent`. If a source
   refuses or answers with a bot-check page, the app does not try to get around
   it and leaves that source alone for 6 hours.
-- **Cautious expiry** — a listing missing from a complete fetch is marked
-  expired; after a partial fetch or when only the first pages were read, only
+- **Cautious expiry** — a listing missing from a fetch that read every page
+  of the whole marketplace is marked expired. After a partial fetch, or one
+  that read only part of it (always the case with a price range), only
   listings unseen for 7 days are.
 - **Offline-first NanoReview caching** — benchmark lookups hit the SQLite
   cache first (per-kind TTLs); new lookups are budgeted per run, rate-limited,

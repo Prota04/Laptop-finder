@@ -545,6 +545,39 @@ class Storage:
                 "SELECT COUNT(*) FROM listings WHERE is_active = 1"
             ).fetchone()[0]
 
+    def listing_ids(self, source: str) -> set[str]:
+        """Ids of every listing ever stored from ``source``, active or not."""
+        conn = self._require_conn()
+        with self._lock:
+            return {
+                row[0]
+                for row in conn.execute(
+                    "SELECT listing_id FROM listings WHERE source = ?", (source,)
+                )
+            }
+
+    # ------------------------------------------------------------------ #
+    # Small app state (the ``meta`` table)
+    # ------------------------------------------------------------------ #
+
+    def get_meta(self, key: str) -> str | None:
+        conn = self._require_conn()
+        with self._lock:
+            row = conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        return None if row is None else row[0]
+
+    def set_meta(self, key: str, value: str) -> None:
+        conn = self._require_conn()
+        try:
+            with self._lock, conn:
+                conn.execute(
+                    "INSERT INTO meta(key, value) VALUES(?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (key, value),
+                )
+        except sqlite3.Error as exc:
+            raise StorageError(f"set_meta failed: {exc}") from exc
+
     # ------------------------------------------------------------------ #
     # Price history
     # ------------------------------------------------------------------ #

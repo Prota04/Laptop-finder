@@ -1070,6 +1070,68 @@ async def test_listing_pushed_off_the_first_pages_stays_active(base_config_dict,
         assert db.count_active_listings() == active
 
 
+class PlanRecorder(FakeAdapter):
+    """Remembers each fetch plan; reports ``resume`` as its scan position."""
+
+    def __init__(self, *args, resume=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.plans: list = []
+        self.resume = resume
+
+    async def fetch_raw_listings(self, *, plan=None, **kw):
+        self.plans.append(plan)
+        fetched = await super().fetch_raw_listings(**kw)
+        fetched.resume = self.resume
+        return fetched
+
+
+@pytest.mark.asyncio
+async def test_fetch_plan_spans_the_active_profiles(base_config_dict, db):
+    cfg = make_app_cfg(base_config_dict, profiles=[
+        profile_dict(filters={
+            "price_min": 400, "price_max": 1100, "max_listing_age_hours": 72}),
+        profile_dict(name="Work", filters={
+            "price_min": 1500, "price_max": 2500, "max_listing_age_hours": 240}),
+        profile_dict(name="Off", active=False, filters={"price_max": 9000}),
+    ])
+    adapter = PlanRecorder(listings=two_raw())
+    sched = scheduler_for(cfg, db, adapters={"olx_ba": adapter})
+    await sched.run_once()
+    await sched.run_once()
+    first, second = adapter.plans
+    assert (first.price_min_bam, first.price_max_bam) == (400, 2500)
+    assert first.posted_after == NOW - timedelta(hours=240)
+    assert first.known_ids == frozenset()
+    assert second.known_ids == {"L1", "L2"}
+
+
+@pytest.mark.asyncio
+async def test_a_profile_without_a_limit_lifts_it(base_config_dict, db):
+    cfg = make_app_cfg(base_config_dict, profiles=[
+        profile_dict(filters={"price_min": 300, "max_listing_age_hours": 48}),
+        profile_dict(name="Open", filters={"price_min": 200, "price_max": 800}),
+    ])
+    adapter = PlanRecorder(listings=two_raw())
+    await scheduler_for(cfg, db, adapters={"olx_ba": adapter}).run_once()
+    plan = adapter.plans[0]
+    assert plan.price_min_bam == 200
+    assert plan.price_max_bam is None
+    assert plan.posted_after is None
+
+
+@pytest.mark.asyncio
+async def test_scan_position_is_kept_between_runs(base_config_dict, db):
+    cfg = make_app_cfg(base_config_dict)
+    position = {"search": "category_id=39", "next_page": 7}
+    adapter = PlanRecorder(listings=two_raw(), resume=position)
+    sched = scheduler_for(cfg, db, adapters={"olx_ba": adapter})
+    await sched.run_once()
+    adapter.resume = None  # e.g. blocked before the scan: the old position stays
+    await sched.run_once()
+    await sched.run_once()
+    assert [p.resume for p in adapter.plans] == [None, position, position]
+
+
 @pytest.mark.asyncio
 async def test_earlier_listings_are_scored_again(base_config_dict, db):
     generous = make_app_cfg(base_config_dict, profiles=[profile_dict(filters={"price_max": 900})])

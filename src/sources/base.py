@@ -40,6 +40,7 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "BaseSourceAdapter",
     "RawListing",
+    "FetchPlan",
     "FetchResult",
 ]
 
@@ -115,6 +116,27 @@ def __getattr__(name: str) -> Any:  # PEP 562 lazy attribute
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
+@dataclass(frozen=True)
+class FetchPlan:
+    """What the scheduler knows that helps an adapter fetch only what matters.
+
+    Adapters use what applies to them and ignore the rest.
+
+    * ``price_min_bam`` / ``price_max_bam`` — the active profiles' combined
+      budget in KM; a search can leave out ads outside it.
+    * ``posted_after`` — ads posted earlier fit no active profile's age limit.
+    * ``known_ids`` — listing ids stored before this run.
+    * ``resume`` — what the adapter returned as :attr:`FetchResult.resume` on
+      the previous run, in its own format (e.g. how far a scan got).
+    """
+
+    price_min_bam: float | None = None
+    price_max_bam: float | None = None
+    posted_after: datetime | None = None
+    known_ids: frozenset[str] = frozenset()
+    resume: Mapping[str, Any] | None = None
+
+
 @dataclass
 class FetchResult:
     """Outcome of one adapter fetch cycle.
@@ -135,6 +157,8 @@ class FetchResult:
     skipped_pages: int = 0
     completed: bool = True          # False => a page was lost (block/error/cap)
     exhausted: bool = False         # True => the source's whole catalogue was read
+    #: State to hand back as ``FetchPlan.resume`` next run; None keeps the old one.
+    resume: dict[str, Any] | None = None
     fetched_at: datetime = field(
         default_factory=lambda: datetime.now(timezone.utc)
     )

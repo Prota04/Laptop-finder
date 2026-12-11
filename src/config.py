@@ -110,7 +110,8 @@ class SourceConfig(BaseModel):
     currency: str = "BAM"                      # native ad currency (ISO-4217)
     target_shipping_country: str = "BA"        # ship-to filter for intl sites
     international: bool = False                # cross-border -> customs/shipping logic
-    max_pages: int = Field(default=3, ge=1, le=20)
+    max_pages: int = Field(default=3, ge=1, le=20)        # newest pages per run, at most
+    older_pages_per_run: int = Field(default=2, ge=0, le=20)  # scan of older pages; 0 = off
     request_timeout_seconds: float = Field(default=20.0, gt=0, le=120)
     delay_between_requests_seconds: float = Field(default=5.0, ge=0)
     respect_rate_limits: bool = True

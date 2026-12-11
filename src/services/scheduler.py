@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
 import logging
 import uuid
 from collections import Counter
@@ -51,7 +52,7 @@ from pydantic import ValidationError
 
 from ..config import AppConfig, SearchProfile, SourceConfig, load_config
 from ..models.domain import CpuSpecs, GpuSpecs, Listing, RunLogEntry, ScoreResult
-from ..sources.base import BaseSourceAdapter, FetchResult
+from ..sources.base import BaseSourceAdapter, FetchPlan, FetchResult
 from ..sources.olx_adapter import OlxAdapter
 from .listing_parser import ListingParser, ParseError, ParseResult
 from .nanoreview_service import HardwareScore
@@ -79,9 +80,14 @@ __all__ = [
 #: adapter_type -> concrete adapter class (task spec item 3)
 ADAPTER_REGISTRY: dict[str, type[BaseSourceAdapter]] = {"olx": OlxAdapter}
 
-#: A run reads only a marketplace's first pages, so a listing missing from them
-#: may merely have moved further back. It counts as gone after this long unseen.
+#: A run reads only part of a marketplace (its newest pages and a few older
+#: ones), so a listing missing from them may simply not have been reached yet.
+#: It counts as gone after this long unseen. A marketplace's scan of older
+#: pages comes round far sooner than this.
 PRESUMED_GONE_AFTER = timedelta(days=7)
+
+#: ``meta`` key under which a source's scan position is kept between runs.
+SCAN_POSITION_KEY = "fetch_resume:{source}"
 
 #: How long a marketplace that blocked the app is left alone.
 BLOCK_PAUSE = timedelta(hours=6)
@@ -208,6 +214,7 @@ class _SourceBatch:
     items: list[Any]
     completed: bool = True    # False: a page was lost
     exhausted: bool = False   # True: the whole marketplace was read
+    resume: dict[str, Any] | None = None  # where the source's scan continues next run
 
 
 # --------------------------------------------------------------------------- #
@@ -406,6 +413,7 @@ class PipelineScheduler:
         # 4) Store + 5/6) new & price-drop detection -------------------------- #
         new_keys, drops = self._store_phase(r, listings)
         self._sweep_phase(r, batches)
+        self._save_scan_positions(r, batches)
         fetched_keys = {_key(l) for l in listings}
         listings = listings + self._stored_listings(r, fetched_keys)
 
@@ -445,7 +453,7 @@ class PipelineScheduler:
                 continue
 
             try:
-                fetched = await adapter.fetch_raw_listings()
+                fetched = await adapter.fetch_raw_listings(plan=self._fetch_plan(sc))
             except Exception as exc:
                 r.failed_sources.append(sc.name)
                 r.errors.append(f"fetch failed for source '{sc.name}': {exc}")
@@ -459,6 +467,7 @@ class PipelineScheduler:
                     list(fetched.listings),
                     completed=fetched.completed and not fetched.blocked,
                     exhausted=fetched.exhausted,
+                    resume=fetched.resume,
                 )
                 problems = list(fetched.errors)
                 for msg in problems:
@@ -494,6 +503,68 @@ class PipelineScheduler:
             r.raw_listings_fetched += len(batch.items)
             log.info("source %s: %d raw listing(s)", sc.name, len(batch.items))
         return out
+
+    def _fetch_plan(self, sc: SourceConfig) -> FetchPlan:
+        """What a fetch from ``sc`` needs to know to read only what matters.
+
+        The active profiles' combined budget and age limit (a limit applies
+        only if every active profile has one), the ids already stored and
+        where the previous run's scan of older pages stopped.
+        """
+        filters = [p.filters for p in self.config.active_profiles]
+
+        def widest(values: list[Any], pick: Callable[[list[Any]], Any]) -> Any:
+            return pick(values) if values and None not in values else None
+
+        oldest_hours = widest([f.max_listing_age_hours for f in filters], max)
+        return FetchPlan(
+            price_min_bam=widest([f.price_min for f in filters], min),
+            price_max_bam=widest([f.price_max for f in filters], max),
+            posted_after=(
+                None if oldest_hours is None
+                else self._now_fn() - timedelta(hours=oldest_hours)
+            ),
+            known_ids=frozenset(self._stored_ids(sc.name)),
+            resume=self._scan_position(sc.name),
+        )
+
+    def _stored_ids(self, source: str) -> set[str]:
+        getter = getattr(self.storage, "listing_ids", None)
+        if not callable(getter):
+            return set()
+        try:
+            return {str(i) for i in getter(source)}
+        except Exception as exc:  # the fetch can do without
+            log.warning("stored listing ids for %s unavailable: %s", source, exc)
+            return set()
+
+    def _scan_position(self, source: str) -> dict[str, Any] | None:
+        getter = getattr(self.storage, "get_meta", None)
+        if not callable(getter):
+            return None
+        try:
+            saved = getter(SCAN_POSITION_KEY.format(source=source))
+            position = json.loads(saved) if saved else None
+        except Exception as exc:  # a lost position only restarts the scan
+            log.warning("scan position for %s unreadable: %s", source, exc)
+            return None
+        return position if isinstance(position, dict) else None
+
+    def _save_scan_positions(self, r: RunResult, batches: Mapping[str, _SourceBatch]) -> None:
+        """Remember where each source's scan of older pages continues."""
+        setter = getattr(self.storage, "set_meta", None)
+        if not callable(setter):
+            return
+        for source_name, batch in batches.items():
+            if batch.resume is None:
+                continue
+            try:
+                setter(
+                    SCAN_POSITION_KEY.format(source=source_name),
+                    json.dumps(batch.resume, sort_keys=True),
+                )
+            except Exception as exc:  # the scan restarts from the top instead
+                r.warnings.append(f"scan position for '{source_name}' not saved: {exc}")
 
     @staticmethod
     async def _close_adapter(adapter: Any) -> None:
