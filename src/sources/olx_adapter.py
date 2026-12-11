@@ -32,6 +32,7 @@ from typing import Any
 from src.config import SourceConfig
 from src.sources.base import BaseSourceAdapter, FetchResult, RawListing
 from src.sources.nuxt_payload import PayloadError, SearchPage, extract_search_page
+from src.utils.places import city_by_olx_id
 from src.utils.rate_limit import BlockedError, RateLimitExceeded
 
 logger = logging.getLogger(__name__)
@@ -306,8 +307,12 @@ class OlxAdapter(BaseSourceAdapter):
         images = [u for u in item.get("images") or [] if isinstance(u, str)][:MAX_IMAGES]
 
         # Map coordinates arrive in the same field; only a place name is usable.
+        # Without one, the city id names the place (the rebuilt site sends no name).
         location = item.get("location")
         location = location.strip() or None if isinstance(location, str) else None
+        if location is None:
+            city = city_by_olx_id(item.get("city_id"))
+            location = city.name if city is not None else None
 
         badges = [
             b["name"] for b in item.get("premium_badges") or []

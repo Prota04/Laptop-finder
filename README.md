@@ -15,7 +15,8 @@ Key features:
 
 - **Multi-source monitoring** — pluggable adapter pattern (`BaseSourceAdapter`); OLX.ba live today, more sources scaffolded.
 - **NanoReview hardware benchmarking** — offline-first cache with TTLs, rate limiting, block detection and internal-benchmark fallbacks.
-- **Weighted scoring engine** — pure-function scoring with per-profile weights (price value, CPU/GPU scores, RAM, storage, condition, freshness) plus confidence penalties for missing specs.
+- **Weighted scoring engine** — pure-function scoring with per-profile weights (price value, CPU/GPU scores, RAM, storage, condition, freshness, distance) plus confidence penalties for missing specs.
+- **Location** — set where you are (a city, town, canton/region or entity); keep only ads from there or from a radius around it, and score nearer ads higher.
 - **SQLite persistence** — listings, parsed specs, scores, price history, notification history, NanoReview cache and run logs with versioned schema migrations.
 - **FastAPI web dashboard** — server-rendered Jinja2 pages: overview, filterable deals table, deal detail, logs, and editors for profiles and settings.
 - **Notifications** — console and Telegram channels, duplicate suppression per `(source, listing_id, profile)`, price-drop re-alerts, minimum-score thresholds and per-run caps.
@@ -116,12 +117,16 @@ A profile = filters + scoring weights. Weights must sum to a positive value
         "ram": 10,
         "storage": 10,
         "condition": 10,
-        "freshness": 5
+        "freshness": 5,
+        "distance": 10
       }
     }
   ]
 }
 ```
+
+`distance` only counts while a location is set (see below); without one it is
+ignored and the other weights share the 100%.
 
 Inactive examples included in the default config: **Gaming Budget** (GPU-heavy,
 dedicated-GPU required) and **Student Basic** (cheap, RAM/storage-focused).
@@ -154,6 +159,42 @@ Each profile can set its own `notify_min_score`; otherwise `minimum_score`
 applies. `batch_notifications: true` sends one summary per run instead of one
 message per deal. The `desktop`, `email` and `webhook` channels are accepted by
 the config but not implemented yet.
+
+### Location
+
+Tell the tracker where you are, and nearer laptops score higher:
+
+```json
+{
+  "location": {
+    "place": "Sarajevo",
+    "mode": "area",
+    "radius_km": 50
+  }
+}
+```
+
+- **`place`** — a city or municipality (`"Tuzla"`, `"Sarajevo - Centar"`), a
+  town (`"Sarajevo"`, i.e. its four municipalities), a canton or region
+  (`"Kanton Sarajevo"`, `"Regija Banja Luka"`) or an entity
+  (`"Republika Srpska"`, `"FBiH"`). Case, accents and hyphens don't matter. Leave
+  it `null` (or empty in the settings page) to ignore location.
+- **`mode`** — `"strict"` keeps only ads from inside the place; `"area"` keeps
+  ads from the place and from within `radius_km` of its centre.
+- **`radius_km`** — the area's size, and the distance at which an ad has no
+  distance points left.
+
+Each profile's `distance` weight scores closeness: 100 points at the centre of
+the place (a city's own position, or the middle of a town, region or entity),
+falling evenly to 0 at `radius_km` (or at the far edge of the place, if that is
+farther). Distances are straight-line kilometres, not road distances. An ad
+whose location is unknown fails `strict` mode; in `area` mode it is kept but
+earns no distance points and gets a lower confidence.
+
+Places and their coordinates come from OLX's own city list, built into
+[`src/utils/places.py`](src/utils/places.py). OLX search results carry only a
+city id, which is how each ad's place is named. The **General Settings** page
+has the same three fields, with suggestions as you type.
 
 ### Exchange rates & customs
 
@@ -315,7 +356,7 @@ storage uses `tmp_path` SQLite databases, and schedulers use fake clocks.
 │   │   ├── notification_service.py        # Console/Telegram dispatch + dedupe
 │   │   └── notifier.py
 │   ├── storage/database.py     # Storage facade, schema v5 + migrations
-│   ├── utils/                  # formatters, logger, rate_limit
+│   ├── utils/                  # formatters, logger, rate_limit, places (BiH cities)
 │   ├── api/                    # JSON API scaffolding
 │   └── web/                    # FastAPI dashboard (Module 10)
 │       ├── app.py              # create_app(storage, config) factory

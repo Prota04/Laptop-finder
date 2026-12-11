@@ -21,6 +21,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from src.utils.places import find_place
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_CONFIG_PATH = Path("config.json")
@@ -42,6 +44,7 @@ WEIGHT_COMPONENTS = frozenset(
         "storage",
         "condition",
         "freshness",
+        "distance",
     }
 )
 
@@ -428,6 +431,41 @@ class ScoringConfig(BaseModel):
     explanation_language: Literal["en", "bs"] = "en"
 
 
+class LocationConfig(BaseModel):
+    """Where the user is, and how far a laptop may be (PRD §5.1, §5.2 "location").
+
+    ``place`` names a city, a town, a canton/region or an entity (see
+    :mod:`src.utils.places`); leaving it empty turns location handling off.
+    ``strict`` keeps only ads from inside the place; ``area`` also keeps ads
+    within ``radius_km`` of its centre. Either way, the profile weight
+    ``distance`` gives nearer ads more points.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    place: str | None = None
+    mode: Literal["strict", "area"] = "area"
+    radius_km: float = Field(default=50.0, gt=0, le=1000)
+
+    @field_validator("place")
+    @classmethod
+    def _check_place(cls, v: str | None) -> str | None:
+        if v is None or not v.strip():
+            return None
+        found = find_place(v)
+        if found is None:
+            raise ValueError(
+                f"unknown place '{v.strip()}'; use a city or municipality ('Tuzla', "
+                "'Sarajevo - Centar'), a town ('Sarajevo'), a canton or region "
+                "('Kanton Sarajevo', 'Regija Banja Luka') or an entity ('Republika Srpska')"
+            )
+        return found.name
+
+    @property
+    def enabled(self) -> bool:
+        return self.place is not None
+
+
 # --------------------------------------------------------------------------- #
 # Root config
 # --------------------------------------------------------------------------- #
@@ -455,6 +493,7 @@ class AppConfig(BaseModel):
         default_factory=lambda: ScoringConfig(default_profile="Best Value Laptop")
     )
     notification: NotificationConfig = Field(default_factory=NotificationConfig)
+    location: LocationConfig = Field(default_factory=LocationConfig)
     profiles: list[SearchProfile] = Field(default_factory=list)
 
     @model_validator(mode="before")
@@ -737,6 +776,7 @@ __all__ = [
     "CustomsConfig",
     "DatabaseConfig",
     "ExchangeRatesConfig",
+    "LocationConfig",
     "LoggingConfig",
     "NanoReviewConfig",
     "NotificationChannel",
