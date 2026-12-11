@@ -167,6 +167,91 @@ class TestActiveFlagManagement:
         assert store.get_listing("A")["is_active"] == 1
 
 
+    def test_other_marketplaces_are_left_alone(self, store) -> None:
+        store.upsert_listing(make_listing(listing_id="A"))
+        store.upsert_listing(make_listing(listing_id="E", source="ekupi_ba"))
+        assert store.mark_missing_inactive({("olx_ba", "A")}) == 0
+        assert store.get_listing("E")["is_active"] == 1
+
+    def test_recently_seen_listing_survives_a_partial_read(self, store) -> None:
+        now = datetime(2026, 11, 3, 12, 0, tzinfo=timezone.utc)
+        store.upsert_listing(make_listing(listing_id="OLD"), now=now - timedelta(days=10))
+        store.upsert_listing(make_listing(listing_id="RECENT"), now=now - timedelta(days=1))
+        store.upsert_listing(make_listing(listing_id="SEEN"), now=now)
+        flipped = store.mark_missing_inactive(
+            ["SEEN"], "olx_ba", not_seen_since=now - timedelta(days=7)
+        )
+        assert flipped == 1
+        assert store.get_listing("OLD")["is_active"] == 0
+        assert store.get_listing("OLD")["status"] == "expired"
+        assert store.get_listing("RECENT")["is_active"] == 1
+
+    def test_active_listings_round_trip(self, store) -> None:
+        listing = make_listing(listing_id="A", seller_type="business")
+        store.upsert_listing(listing)
+        store.upsert_listing(make_listing(listing_id="B"))
+        store.mark_missing_inactive(["A"])
+        assert store.active_listings() == [listing]
+
+
+class TestPriceAppearsLater:
+    def test_first_stated_price_starts_the_history(self, store) -> None:
+        store.upsert_listing(make_listing(price=None))
+        assert store.upsert_listing(make_listing(price=700)) == "updated"
+        assert [p.price_bam for p in store.get_price_history("12345")] == [700.0]
+
+    def test_price_restored_after_being_withdrawn_is_no_change(self, store) -> None:
+        for price in (700, None):
+            store.upsert_listing(make_listing(price=price))
+        assert store.upsert_listing(make_listing(price=700)) == "unchanged"
+
+
+class TestMigration:
+    """Databases written by earlier versions open and keep their rows."""
+
+    V2 = """
+        CREATE TABLE listings (listing_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL DEFAULT '',
+            title TEXT NOT NULL, first_seen_at TEXT NOT NULL, last_seen_at TEXT NOT NULL,
+            price_bam REAL, cpu_model TEXT, raw_json TEXT NOT NULL DEFAULT '{}');
+        CREATE TABLE price_history (id INTEGER PRIMARY KEY AUTOINCREMENT,
+            listing_id TEXT NOT NULL REFERENCES listings(listing_id) ON DELETE CASCADE,
+            price_bam REAL NOT NULL, observed_at TEXT NOT NULL);
+        CREATE INDEX idx_price_history_listing ON price_history(listing_id);
+        CREATE TABLE scores (id INTEGER PRIMARY KEY AUTOINCREMENT,
+            listing_id TEXT NOT NULL REFERENCES listings(listing_id) ON DELETE CASCADE,
+            profile_name TEXT NOT NULL, final_score REAL NOT NULL,
+            components_json TEXT NOT NULL DEFAULT '[]', scored_at TEXT NOT NULL);
+        CREATE TABLE notifications (id INTEGER PRIMARY KEY AUTOINCREMENT, listing_id TEXT NOT NULL,
+            profile_name TEXT NOT NULL, channel TEXT NOT NULL, score REAL NOT NULL,
+            price_bam REAL, sent_at TEXT NOT NULL, reason TEXT NOT NULL DEFAULT 'new');
+    """
+
+    def test_v2_database_is_upgraded_in_place(self, tmp_path) -> None:
+        import sqlite3
+
+        path, at = tmp_path / "old.db", "2026-01-01T00:00:00+00:00"
+        old = sqlite3.connect(path)
+        old.executescript(self.V2)
+        old.execute("INSERT INTO listings(listing_id, title, first_seen_at, last_seen_at, price_bam) "
+                    "VALUES ('12345', 'Old', ?, ?, 700)", (at, at))
+        old.execute("INSERT INTO price_history(listing_id, price_bam, observed_at) "
+                    "VALUES ('12345', 700, ?)", (at,))
+        old.execute("INSERT INTO scores(listing_id, profile_name, final_score, scored_at) "
+                    "VALUES ('12345', 'P', 80, ?)", (at,))
+        old.execute("INSERT INTO notifications(listing_id, profile_name, channel, score, sent_at) "
+                    "VALUES ('12345', 'P', 'console', 80, ?)", (at,))
+        old.execute("PRAGMA user_version = 2")
+        old.commit()
+        old.close()
+
+        with Storage(path) as store:
+            assert store.get_listing("12345", "olx_ba")["title"] == "Old"
+            assert store.top_scores("P")[0]["final_score"] == 80
+            assert store.was_notified("12345", source="olx_ba")
+            assert store.upsert_listing(make_listing(price=650)) == "updated"
+            assert [p.price_bam for p in store.get_price_history("12345")] == [700.0, 650.0]
+
+
 class TestScores:
     def _result(self, lid: str = "12345", score: float = 82.0) -> ScoreResult:
         return ScoreResult(
@@ -195,6 +280,27 @@ class TestScores:
         store.upsert_listing(make_listing())
         store.save_score(self._result())
         store.mark_missing_inactive(["other"])
+        assert store.top_scores("Best Value Laptop") == []
+
+    def test_unchanged_score_is_not_stored_twice(self, store) -> None:
+        store.upsert_listing(make_listing())
+        for score in (70, 70, 85, 85):
+            store.save_score(self._result(score=score))
+        rows = store._conn.execute("SELECT final_score FROM scores ORDER BY id").fetchall()
+        assert [r["final_score"] for r in rows] == [70, 85]
+
+    def test_retired_score_is_no_longer_a_deal(self, store) -> None:
+        store.upsert_listing(make_listing())
+        store.save_score(self._result())
+        store.retire_scores("Best Value Laptop", [("olx_ba", "12345")])
+        assert store.top_scores("Best Value Laptop") == []
+
+    def test_scores_of_inactive_profiles_are_retired(self, store) -> None:
+        store.upsert_listing(make_listing())
+        store.save_score(self._result())
+        store.retire_other_profiles(["Best Value Laptop"])
+        assert len(store.top_scores("Best Value Laptop")) == 1
+        store.retire_other_profiles(["Gaming"])
         assert store.top_scores("Best Value Laptop") == []
 
     def test_score_fk_requires_listing(self, store) -> None:

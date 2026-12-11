@@ -24,7 +24,7 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 
 import httpx
 
-from src.config import SourceConfig
+from src.config import DEFAULT_USER_AGENT, SourceConfig
 from src.utils.rate_limit import (
     BlockedError,
     BlockDetector,
@@ -42,6 +42,10 @@ __all__ = [
     "RawListing",
     "FetchResult",
 ]
+
+
+class PermanentHTTPError(RuntimeError):
+    """An HTTP error that a retry cannot fix (404, 410 …)."""
 
 
 # --------------------------------------------------------------------------- #
@@ -129,7 +133,8 @@ class FetchResult:
     errors: list[str] = field(default_factory=list)
     pages_fetched: int = 0
     skipped_pages: int = 0
-    completed: bool = True          # False => pagination ended early (block/cap)
+    completed: bool = True          # False => a page was lost (block/error/cap)
+    exhausted: bool = False         # True => the source's whole catalogue was read
     fetched_at: datetime = field(
         default_factory=lambda: datetime.now(timezone.utc)
     )
@@ -177,13 +182,13 @@ class BaseSourceAdapter(ABC):
         self._external_async_client = async_client
         self._owns_client = client is None
         self._headers = {
-            "User-Agent": (
-                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-                "(KHTML, like Gecko) Chrome/124.0 Safari/537.36 deal-tracker/0.1"
-            ),
+            "User-Agent": source_config.user_agent if source_config else DEFAULT_USER_AGENT,
             "Accept-Language": "en-US,en;q=0.8,bs;q=0.6",
             **(dict(headers or {})),
         }
+        self._timeout = httpx.Timeout(
+            source_config.request_timeout_seconds if source_config else 15.0, connect=10.0
+        )
         interval = (
             min_interval_seconds
             if min_interval_seconds is not None
@@ -233,7 +238,7 @@ class BaseSourceAdapter(ABC):
         if not hasattr(self, "_own_client") or self._own_client is None:
             self._own_client = httpx.Client(
                 headers=self._headers,
-                timeout=httpx.Timeout(15.0, connect=10.0),
+                timeout=self._timeout,
                 follow_redirects=True,
             )
         return self._own_client
@@ -245,7 +250,7 @@ class BaseSourceAdapter(ABC):
         if not hasattr(self, "_own_async_client") or self._own_async_client is None:
             self._own_async_client = httpx.AsyncClient(
                 headers=self._headers,
-                timeout=httpx.Timeout(15.0, connect=10.0),
+                timeout=self._timeout,
                 follow_redirects=True,
             )
         return self._own_async_client
@@ -311,7 +316,7 @@ class BaseSourceAdapter(ABC):
     ) -> httpx.Response:
         """Async GET with pacing, block awareness and exponential backoff.
 
-        Retries transient failures (network errors, 5xx, 429) up to
+        Retries transient failures (network errors, 5xx) up to
         ``max_retries`` times using :data:`DEFAULT_BACKOFF_DELAYS`. A block
         verdict from :class:`BlockDetector` short-circuits immediately —
         retrying a blocking endpoint would be impolite (PRD §3.1).
@@ -349,6 +354,8 @@ class BaseSourceAdapter(ABC):
                     status_code=resp.status_code,
                 )
             if resp.status_code not in ok:
+                if 400 <= resp.status_code < 500 and resp.status_code != 408:
+                    raise PermanentHTTPError(f"HTTP {resp.status_code} on {url}")
                 raise httpx.HTTPStatusError(
                     f"unexpected HTTP {resp.status_code}", request=resp.request, response=resp
                 )

@@ -24,23 +24,16 @@ Design rules
 Integration notes (kept minimal on purpose)
 -------------------------------------------
 * Identity is the composite ``(source, listing_id)`` key from Module 2.
-* Price-drop detection prefers normalized EUR prices; raw native prices are
-  compared only when both observations share the same currency (safe rule).
-* Scoring runs through a **cache-only** provider backed by the storage
-  hardware-score cache (keys follow ``NanoReviewService.cache_key``,
-  payloads are ``HardwareScore`` dicts on the internal 0-100 scale). The
-  scheduler itself never performs live NanoReview HTTP; an injected real
-  service gets its per-run budget reset and warms that same cache before
-  scoring. If it degrades, scoring continues with reduced confidence.
-* Notification channels belong to Module 9 (notifier scaffold untouched);
-  this module only builds candidates and hands each to the injected
-  notifier (sync or async method, awaited transparently).
-* Profile mode/use-case fields do not exist in config yet, so ``best_value``
-  is the safe default; override via ``profile_modes``.
-* Gap reported: cross-run notification dedupe uses the storage
-  ``was_notified``/``log_notification`` history, but that table keys only on
-  ``listing_id`` - no event-type awareness - so a price-drop after a prior
-  new-deal alert for the same id may be suppressed. In-run dedupe is exact.
+* Price drops are detected on EUR-normalized prices.
+* The injected NanoReview service resolves every CPU/GPU name (cache first,
+  then live within its per-run budget, then offline estimates). If it
+  degrades, scoring continues with reduced confidence.
+* Active listings from earlier runs are scored again along with the fetched
+  ones, so edited profiles and ageing listings show up in their scores
+  (PRD §15). Only fetched listings can trigger a notification.
+* Notification channels belong to Module 9; this module only picks the
+  candidates and hands each to the injected notifier (sync or async method,
+  awaited transparently).
 """
 
 from __future__ import annotations
@@ -49,19 +42,23 @@ import asyncio
 import inspect
 import logging
 import uuid
+from collections import Counter
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Literal, Mapping, Sequence
+
+from pydantic import ValidationError
 
 from ..config import AppConfig, SearchProfile, SourceConfig, load_config
 from ..models.domain import CpuSpecs, GpuSpecs, Listing, RunLogEntry, ScoreResult
 from ..sources.base import BaseSourceAdapter, FetchResult
 from ..sources.olx_adapter import OlxAdapter
 from .listing_parser import ListingParser, ParseError, ParseResult
+from .nanoreview_service import HardwareScore
 from .scoring_engine import (
-    DEFAULT_WEIGHTS,
     ExcludedListing,
     ScoredListing,
+    ScoringEngine,
     ScoringResult,
     score_listings,
 )
@@ -82,8 +79,18 @@ __all__ = [
 #: adapter_type -> concrete adapter class (task spec item 3)
 ADAPTER_REGISTRY: dict[str, type[BaseSourceAdapter]] = {"olx": OlxAdapter}
 
-DEFAULT_NOTIFY_THRESHOLD = 75.0
-DEFAULT_PRICE_DROP_MIN_PERCENT = 5.0
+#: A run reads only a marketplace's first pages, so a listing missing from them
+#: may merely have moved further back. It counts as gone after this long unseen.
+PRESUMED_GONE_AFTER = timedelta(days=7)
+
+#: How long a marketplace that blocked the app is left alone.
+BLOCK_PAUSE = timedelta(hours=6)
+
+#: Job id used by :func:`start_loop`.
+LOOP_JOB_ID = "pipeline"
+
+#: ``(source, listing_id)``
+ListingKey = tuple[str, str]
 
 
 def _utcnow() -> datetime:
@@ -139,6 +146,7 @@ class RunResult:
     enabled_sources: list[str] = field(default_factory=list)
     skipped_sources: list[str] = field(default_factory=list)
     failed_sources: list[str] = field(default_factory=list)
+    incomplete_sources: list[str] = field(default_factory=list)
     raw_listings_fetched: int = 0
     parsed_listings: int = 0
     skipped_parse_errors: int = 0
@@ -152,6 +160,7 @@ class RunResult:
     profile_results: list[ProfileScores] = field(default_factory=list)
     scored_count: int = 0
     excluded_count: int = 0
+    deals_above_threshold: int = 0
     notification_candidates: list[NotificationCandidate] = field(default_factory=list)
     notifications_sent: int = 0
     errors: list[str] = field(default_factory=list)
@@ -192,49 +201,87 @@ def make_default_adapter_factory(
     return factory
 
 
+@dataclass
+class _SourceBatch:
+    """What one source delivered this run."""
+
+    items: list[Any]
+    completed: bool = True    # False: a page was lost
+    exhausted: bool = False   # True: the whole marketplace was read
+
+
 # --------------------------------------------------------------------------- #
-# Cache-only NanoReview provider for the scoring engine
+# Hardware scores for the scoring engine
 # --------------------------------------------------------------------------- #
 
 
-class _CacheScoreProvider:
-    """Reads hardware scores exclusively from the storage score cache.
+class _HardwareScores:
+    """Answers the scoring engine from this run's lookups, else from the cache.
 
-    Keys follow :meth:`NanoReviewService.cache_key` (``cpu::name`` /
-    ``gpu::name``); payloads are ``HardwareScore.model_dump(mode="json")``
-    dicts whose ``score`` sits on our internal 0-100 scale. Never does
-    network I/O, never raises to the caller - misses read as ``None`` and
-    the scoring engine redistributes weight accordingly.
+    Never does network I/O and never raises: misses read as ``None`` and the
+    scoring engine redistributes the weight.
     """
 
-    def __init__(self, store: Any) -> None:
+    def __init__(self, store: Any, resolved: Mapping[tuple[str, str], Any] | None = None) -> None:
         self._store = store
-        self.hits = 0
-        self.misses = 0
+        self._known: dict[tuple[str, str], HardwareScore | float | None] = {
+            key: self._usable(reply) for key, reply in (resolved or {}).items()
+        }
 
-    def get_cpu_score(self, name: str) -> float | None:
+    def get_cpu_score(self, name: str) -> HardwareScore | float | None:
         return self._lookup("cpu", name)
 
-    def get_gpu_score(self, name: str) -> float | None:
+    def get_gpu_score(self, name: str) -> HardwareScore | float | None:
         return self._lookup("gpu", name)
 
-    def _lookup(self, kind: str, name: str) -> float | None:
-        key = f"{kind}::{str(name).strip().lower()}"
+    def provenance(self, listing: Listing) -> str:
+        """Least trustworthy origin among the listing's hardware scores."""
+        specs = listing.parsed_specs
+        origins = set()
+        for kind, name in (("cpu", specs.cpu.normalized_name), ("gpu", specs.gpu.normalized_name)):
+            reply = self._lookup(kind, name) if name else None
+            if reply is None:
+                continue
+            source = getattr(reply, "source", "cache")
+            if source == "internal_benchmark":
+                exact = getattr(reply, "confidence", "low") == "medium"
+                origins.add("offline_table" if exact else "heuristic")
+            else:
+                origins.add("nanoreview" if source == "nanoreview_live" else "cache")
+        for origin in ("heuristic", "offline_table", "cache", "nanoreview"):
+            if origin in origins:
+                return origin
+        return "none"
+
+    def _lookup(self, kind: str, name: str) -> HardwareScore | float | None:
+        key = (kind, str(name).strip().lower())
+        if key not in self._known:
+            self._known[key] = self._from_cache(*key)
+        return self._known[key]
+
+    def _from_cache(self, kind: str, name: str) -> HardwareScore | float | None:
+        getter = getattr(self._store, "cache_get", None)
+        if not callable(getter):
+            return None
         try:
-            row = self._store.cache_get(key)
-        except Exception:  # defensive: cache failure must not kill scoring
-            self.misses += 1
+            row = getter(f"{kind}::{name}")
+        except Exception as exc:  # a cache failure must not kill scoring
+            log.warning("hardware score cache unreadable: %s", exc)
             return None
-        if not row:
-            self.misses += 1
-            return None
-        payload = row[0] if isinstance(row, tuple) else row
-        score = payload.get("score") if isinstance(payload, Mapping) else None
-        if not isinstance(score, (int, float)):
-            self.misses += 1
-            return None
-        self.hits += 1
-        return float(score)
+        return self._usable(row[0]) if row else None
+
+    @staticmethod
+    def _usable(reply: Any) -> HardwareScore | float | None:
+        if isinstance(reply, Mapping):
+            try:
+                reply = HardwareScore.model_validate(reply)
+            except ValidationError:
+                reply = reply.get("score")
+        if isinstance(reply, HardwareScore):
+            return reply if reply.is_available else None
+        if isinstance(reply, (int, float)) and not isinstance(reply, bool):
+            return float(reply)
+        return None
 
 
 # --------------------------------------------------------------------------- #
@@ -256,7 +303,7 @@ class PipelineScheduler:
         *,
         parser: ListingParser | None = None,
         profile_modes: Mapping[str, str] | None = None,
-        default_mode: str = "best_value",
+        default_mode: str | None = None,
         now_fn: Callable[[], datetime] | None = None,
     ) -> None:
         self.config = config
@@ -268,11 +315,31 @@ class PipelineScheduler:
         self.parser = parser or ListingParser(config)
         self.profile_modes = dict(profile_modes or {})
         self.default_mode = default_mode
+        self.loop: Any | None = None  # the APScheduler, once start_loop() ran
         self._now_fn = now_fn or _utcnow
         self._run_lock = asyncio.Lock()
+        self._paused_until: dict[str, datetime] = {}
         self.active_run_id: str | None = None
 
     # -- public API ---------------------------------------------------------- #
+
+    @property
+    def is_running(self) -> bool:
+        return self._run_lock.locked()
+
+    def update_config(self, config: AppConfig) -> None:
+        """Apply edited settings; they take effect from the next run on."""
+        interval_changed = config.check_interval_minutes != self.config.check_interval_minutes
+        self.config = config
+        self.parser = ListingParser(config)
+        for service in (self.nanoreview_service, self.notifier):
+            apply = getattr(service, "update_config", None)
+            if callable(apply):
+                apply(config)
+        if interval_changed and self.loop is not None:
+            self.loop.reschedule_job(
+                LOOP_JOB_ID, trigger="interval", minutes=config.check_interval_minutes
+            )
 
     async def run_once(
         self, *, dry_run: bool = False, run_id: str | None = None
@@ -315,7 +382,9 @@ class PipelineScheduler:
         finally:
             result.finished_at = self._now_fn()
             self.active_run_id = None
-            if result.status == "success" and (result.errors or result.failed_sources):
+            if result.status == "success" and (
+                result.errors or result.failed_sources or result.incomplete_sources
+            ):
                 result.status = "partial"
             self._finalize(result)
         return result
@@ -329,34 +398,44 @@ class PipelineScheduler:
             )
 
         # 2) Fetch from enabled sources -------------------------------------- #
-        raw_by_source = await self._fetch_phase(r)
+        batches = await self._fetch_phase(r)
 
         # 3) Parse ----------------------------------------------------------- #
-        listings = self._parse_phase(r, raw_by_source)
+        listings = self._parse_phase(r, {name: b.items for name, b in batches.items()})
 
         # 4) Store + 5/6) new & price-drop detection -------------------------- #
-        new_keys, drop_keys = self._store_phase(r, listings)
+        new_keys, drops = self._store_phase(r, listings)
+        self._sweep_phase(r, batches)
+        fetched_keys = {_key(l) for l in listings}
+        listings = listings + self._stored_listings(r, fetched_keys)
 
-        # 7) NanoReview (cache-first warm-up, best-effort) -------------------- #
-        await self._nanoreview_phase(r, listings)
+        # 7) NanoReview (cache-first, best-effort) ---------------------------- #
+        resolved = await self._nanoreview_phase(r, listings)
 
         # 8) Score per profile ------------------------------------------------- #
-        provider = self._build_score_provider()
-        self._score_phase(r, listings, provider)
+        self._score_phase(r, listings, self._build_score_provider(resolved))
 
         # 9) Candidates + 11) send --------------------------------------------- #
-        await self._notification_phase(r, new_keys, drop_keys, dry_run=r.dry_run)
+        await self._notification_phase(r, fetched_keys, new_keys, drops, dry_run=r.dry_run)
 
     # -- fetch ------------------------------------------------------------------ #
 
-    async def _fetch_phase(self, r: RunResult) -> dict[str, list[Any]]:
-        out: dict[str, list[Any]] = {}
+    async def _fetch_phase(self, r: RunResult) -> dict[str, _SourceBatch]:
+        out: dict[str, _SourceBatch] = {}
         for sc in self.config.sources:
             if not sc.enabled:
                 r.skipped_sources.append(sc.name)
                 log.info("source %s disabled; skipping", sc.name)
                 continue
             r.enabled_sources.append(sc.name)
+            paused_until = self._paused_until.get(sc.name)
+            if paused_until is not None and self._now_fn() < paused_until:
+                r.failed_sources.append(sc.name)
+                hours = (paused_until - self._now_fn()) / timedelta(hours=1)
+                r.errors.append(
+                    f"source '{sc.name}' blocked the app; not asking again for {hours:.1f} h"
+                )
+                continue
             try:
                 adapter = self.adapter_factory(sc)
             except Exception as exc:
@@ -372,17 +451,25 @@ class PipelineScheduler:
                 r.errors.append(f"fetch failed for source '{sc.name}': {exc}")
                 log.error("fetch failed for %s: %s", sc.name, exc)
                 continue
+            finally:
+                await self._close_adapter(adapter)
 
             if isinstance(fetched, FetchResult):
-                items, source_name = fetched.listings, fetched.source or sc.name
-                for msg in fetched.errors:
-                    r.warnings.append(f"{source_name}: {msg}")
+                batch = _SourceBatch(
+                    list(fetched.listings),
+                    completed=fetched.completed and not fetched.blocked,
+                    exhausted=fetched.exhausted,
+                )
+                problems = list(fetched.errors)
+                for msg in problems:
+                    r.warnings.append(f"{sc.name}: {msg}")
                 if fetched.blocked:
+                    self._paused_until[sc.name] = self._now_fn() + BLOCK_PAUSE
                     r.warnings.append(
-                        f"{source_name}: blocked during fetch; partial results kept"
+                        f"{sc.name}: blocked during fetch; partial results kept"
                     )
             elif isinstance(fetched, list):
-                items, source_name = fetched, sc.name
+                batch, problems = _SourceBatch(fetched), []
             else:  # defensive against rogue adapters
                 r.failed_sources.append(sc.name)
                 r.errors.append(
@@ -391,10 +478,31 @@ class PipelineScheduler:
                 )
                 continue
 
-            out.setdefault(source_name, []).extend(items)
-            r.raw_listings_fetched += len(items)
-            log.info("source %s: %d raw listing(s)", source_name, len(items))
+            if not batch.items:
+                # A marketplace without a single laptop means the fetch or the
+                # page reading broke, never that there is nothing for sale.
+                batch.completed = False
+                r.failed_sources.append(sc.name)
+                r.errors.append(
+                    f"source '{sc.name}' returned no listings"
+                    + (f": {'; '.join(problems)}" if problems else "")
+                )
+            elif not batch.completed:
+                r.incomplete_sources.append(sc.name)
+
+            out[sc.name] = batch
+            r.raw_listings_fetched += len(batch.items)
+            log.info("source %s: %d raw listing(s)", sc.name, len(batch.items))
         return out
+
+    @staticmethod
+    async def _close_adapter(adapter: Any) -> None:
+        close = getattr(adapter, "aclose", None)
+        if callable(close):
+            try:
+                await _maybe_await(close())
+            except Exception as exc:  # cleanup must not fail the run
+                log.warning("closing source adapter failed: %s", exc)
 
     # -- parse -------------------------------------------------------------------- #
 
@@ -420,11 +528,13 @@ class PipelineScheduler:
 
     def _store_phase(
         self, r: RunResult, listings: Sequence[Listing]
-    ) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
-        new_keys: set[tuple[str, str]] = set()
-        drop_keys: set[tuple[str, str]] = set()
+    ) -> tuple[set[ListingKey], dict[ListingKey, tuple[float, float]]]:
+        """Persist the listings; report the new ones and the (old, new) EUR
+        prices of those that got cheaper."""
+        new_keys: set[ListingKey] = set()
+        drops: dict[ListingKey, tuple[float, float]] = {}
         for listing in listings:
-            key = (listing.source, listing.listing_id)
+            key = _key(listing)
             old = self._previous_effective_eur(listing)
             try:
                 outcome = self.storage.upsert_listing(listing)
@@ -439,19 +549,37 @@ class PipelineScheduler:
             elif outcome == "updated":
                 r.updated_listings += 1
                 if old is not None and self._is_price_drop(old, listing):
-                    drop_keys.add(key)
+                    drops[key] = (old, listing.effective_price_eur or 0.0)
                     r.price_drops += 1
             else:  # 'unchanged'
                 r.unchanged_listings += 1
-        # Sold/removed sweep - scoped to the composite ids we actually saw.
-        if listings and hasattr(self.storage, "mark_missing_inactive"):
-            seen = {(l.source, l.listing_id) for l in listings}
+        return new_keys, drops
+
+    def _sweep_phase(self, r: RunResult, batches: Mapping[str, _SourceBatch]) -> None:
+        """Deactivate listings that disappeared (PRD §16)."""
+        sweep = getattr(self.storage, "mark_missing_inactive", None)
+        if not callable(sweep):
+            return
+        for source_name, batch in batches.items():
+            if not batch.completed:
+                continue  # a missing listing may be on the page that was lost
+            seen = {str(getattr(raw, "listing_id", "") or "") for raw in batch.items} - {""}
+            cutoff = None if batch.exhausted else self._now_fn() - PRESUMED_GONE_AFTER
             try:
-                flipped = self.storage.mark_missing_inactive(seen)
-                r.inactive_marked = int(flipped or 0)
+                r.inactive_marked += int(sweep(seen, source_name, not_seen_since=cutoff) or 0)
             except Exception as exc:  # defensive
-                r.warnings.append(f"inactive sweep failed: {exc}")
-        return new_keys, drop_keys
+                r.warnings.append(f"inactive sweep failed for '{source_name}': {exc}")
+
+    def _stored_listings(self, r: RunResult, fetched_keys: set[ListingKey]) -> list[Listing]:
+        """Active listings from earlier runs, to be scored again (PRD §15)."""
+        getter = getattr(self.storage, "active_listings", None)
+        if not callable(getter):
+            return []
+        try:
+            return [l for l in getter() if _key(l) not in fetched_keys]
+        except Exception as exc:  # defensive
+            r.warnings.append(f"earlier listings could not be re-scored: {exc}")
+            return []
 
     def _previous_effective_eur(self, listing: Listing) -> float | None:
         """Best comparable EUR price stored from a previous run."""
@@ -470,12 +598,9 @@ class PipelineScheduler:
             return float(total)
         if norm is not None:
             return float(norm)
-        # Raw-price fallback ONLY when the currency comparison is safe.
-        raw = row.get("price_bam")
-        old_cur = str(row.get("currency") or "BAM").upper()
-        if raw is not None and old_cur == str(listing.currency).upper():
-            return float(raw)
-        return None
+        return self.config.exchange_rates.to_eur(
+            row.get("price_bam"), str(row.get("currency") or "BAM")
+        )
 
     @staticmethod
     def _is_price_drop(old_eur: float, listing: Listing) -> bool:
@@ -484,89 +609,76 @@ class PipelineScheduler:
 
     # -- nanoreview --------------------------------------------------------------------- #
 
-    async def _nanoreview_phase(self, r: RunResult, listings: Sequence[Listing]) -> None:
+    async def _nanoreview_phase(
+        self, r: RunResult, listings: Sequence[Listing]
+    ) -> dict[tuple[str, str], Any]:
+        """Resolve every CPU/GPU name; returns ``{(kind, lowercase name): reply}``."""
         svc = self.nanoreview_service
         if svc is None:
-            return
+            return {}
         reset = getattr(svc, "reset_run_budget", None)
         if callable(reset):
             try:
-                reset()  # honours max_new_lookups_per_run for this run (PRD 18)
+                reset()  # honours max_new_lookups_per_run for this run (PRD §6.5)
             except Exception as exc:  # defensive
                 r.warnings.append(f"nanoreview budget reset failed: {exc}")
 
-        cpus: set[str] = set()
-        gpus: set[str] = set()
+        names: Counter[tuple[str, str]] = Counter()
         for l in listings:
             specs = l.parsed_specs
-            cn = (specs.cpu.normalized_name or specs.cpu.raw or "").strip()
-            gn = (specs.gpu.normalized_name or specs.gpu.raw or "").strip()
-            if cn:
-                cpus.add(cn)
-            if gn:
-                gpus.add(gn)
+            for kind, name in (("cpu", specs.cpu.normalized_name), ("gpu", specs.gpu.normalized_name)):
+                if name and name.strip():
+                    names[(kind, name.strip())] += 1
 
-        budget = getattr(
-            getattr(self.config, "nanoreview", None), "max_new_lookups_per_run", None
-        )
-        attempted = 0
-        stopped_reason: str | None = None
+        resolved: dict[tuple[str, str], Any] = {}
+        failures: list[str] = []
         cache_put = getattr(self.storage, "cache_put", None)
-        for kind, pool, spec_cls in (
-            ("cpu", sorted(cpus), CpuSpecs),
-            ("gpu", sorted(gpus), GpuSpecs),
-        ):
+        # Commonest hardware first: the live-lookup budget may not cover it all.
+        for (kind, name), _count in names.most_common():
             resolver = getattr(svc, f"resolve_{kind}", None)
             if resolver is None:
                 continue
-            for name in pool:
-                if budget is not None and attempted >= int(budget):
-                    stopped_reason = f"run budget ({budget} lookups) exhausted"
-                    break
-                attempted += 1
+            spec = CpuSpecs(normalized_name=name) if kind == "cpu" else GpuSpecs(normalized_name=name)
+            try:
+                reply = await _maybe_await(resolver(spec))
+            except Exception as exc:
+                failures.append(str(exc))
+                continue
+            key = f"{kind}::{name.lower()}"
+            resolved[(kind, name.lower())] = reply
+            # NanoReviewService caches its own results; plain-dict services do not.
+            if callable(cache_put) and isinstance(reply, Mapping) and reply.get("score") is not None:
                 try:
-                    score = await _maybe_await(resolver(spec_cls(normalized_name=name)))
-                except Exception as exc:
-                    stopped_reason = f"lookup error: {exc}"
-                    break
-                # Persist the result into the storage hardware-score cache so
-                # the cache-only scoring provider can read it back. Keys match
-                # NanoReviewService.cache_key / _CacheScoreProvider._lookup.
-                if callable(cache_put) and isinstance(score, Mapping):
-                    value = score.get("score")
-                    if isinstance(value, (int, float)):
-                        key = f"{kind}::{name.strip().lower()}"
-                        payload = dict(score)
-                        payload.setdefault("resolved_name", name)
-                        try:
-                            cache_put(key, kind, name, payload)
-                        except Exception as exc:  # defensive: cache write must not kill run
-                            r.warnings.append(f"nanoreview cache write failed: {exc}")
-            if stopped_reason:
-                break
-        if stopped_reason is not None:
+                    cache_put(key, kind, name, dict(reply))
+                except Exception as exc:  # defensive: cache write must not kill run
+                    r.warnings.append(f"nanoreview cache write failed: {exc}")
+        if failures:
             r.warnings.append(
-                f"nanoreview warm-up incomplete ({stopped_reason}); "
-                "scoring continues cache-only with reduced confidence"
+                f"nanoreview warm-up incomplete ({len(failures)} lookup(s) failed: {failures[0]}); "
+                "scoring continues with reduced confidence"
             )
+        return resolved
 
     # -- scoring ------------------------------------------------------------------------- #
 
-    def _build_score_provider(self) -> Any:
+    def _build_score_provider(self, resolved: Mapping[tuple[str, str], Any]) -> Any:
         if self.score_provider_factory is not None:
             try:
                 return self.score_provider_factory()
             except Exception as exc:
                 log.warning("score_provider_factory failed: %s", exc)
                 return None
-        if callable(getattr(self.storage, "cache_get", None)):
-            return _CacheScoreProvider(self.storage)
-        log.info("storage has no hardware-score cache; scoring without NanoReview data")
-        return None
+        return _HardwareScores(self.storage, resolved)
 
     def _score_phase(self, r: RunResult, listings: Sequence[Listing], provider: Any) -> None:
+        retire = getattr(self.storage, "retire_other_profiles", None)
+        if callable(retire):
+            try:
+                retire([p.name for p in self.config.active_profiles])
+            except Exception as exc:  # defensive
+                r.warnings.append(f"scores of inactive profiles not retired: {exc}")
         for profile in self.config.active_profiles:
-            mode = self.profile_modes.get(profile.name, self.default_mode)
+            mode = self.profile_modes.get(profile.name) or self.default_mode or profile.mode
             try:
                 sr: ScoringResult = score_listings(
                     list(listings),
@@ -591,55 +703,70 @@ class PipelineScheduler:
             )
             r.scored_count += sr.scored_count
             r.excluded_count += sr.excluded_count
-            self._save_score_history(r, sr)
+            self._save_score_history(r, sr, profile, provider)
 
-    def _save_score_history(self, r: RunResult, sr: ScoringResult) -> None:
+    def _save_score_history(
+        self, r: RunResult, sr: ScoringResult, profile: SearchProfile, provider: Any
+    ) -> None:
+        retire = getattr(self.storage, "retire_scores", None)
+        if callable(retire):
+            try:
+                retire(profile.name, [_key(x.listing) for x in sr.excluded_listings])
+            except Exception as exc:  # defensive
+                r.warnings.append(f"scores of excluded listings not retired: {exc}")
         saver = getattr(self.storage, "save_score", None)
         if saver is None:
             r.warnings.append(
                 "storage has no score-history support; scores kept in RunResult only"
             )
             return
+        weights = ScoringEngine(profile).weights
+        provenance = getattr(provider, "provenance", None)
         for sl in sr.scored_listings:
+            origin = provenance(sl.listing) if callable(provenance) else None
             try:
-                saver(self._to_domain_score_result(sl), source=sl.listing.source)
+                saver(
+                    self._to_domain_score_result(sl, weights, origin), source=sl.listing.source
+                )
             except Exception as exc:
                 r.warnings.append(
                     f"score history save failed for "
                     f"{sl.listing.source}:{sl.listing.listing_id}: {exc}"
                 )
 
-    @staticmethod
-    def _to_domain_score_result(sl: ScoredListing) -> ScoreResult:
+    def _to_domain_score_result(
+        self, sl: ScoredListing, weights: Mapping[str, float], hardware_source: str | None
+    ) -> ScoreResult:
         """Bridge engine ScoredListing -> domain ScoreResult for storage."""
         from ..models.domain import ComponentScore, FilterOutcome
 
         components = [
             ComponentScore(
                 key=key,
-                weight_pct=float(DEFAULT_WEIGHTS.get(key, 0.0)),
+                weight_pct=round(weights[key], 2),
                 value=float(value),
-                evidence="; ".join(sl.reasons),
+                evidence="",
             )
             for key, value in sl.component_scores.items()
-            if value is not None
+            if value is not None and key in weights
         ]
-        hw_known = any(
-            sl.component_scores.get(k) is not None
-            for k in ("nanoreview_cpu_score", "nanoreview_gpu_score")
-        )
+        cpu = sl.component_scores.get("nanoreview_cpu_score")
+        gpu = sl.component_scores.get("nanoreview_gpu_score")
+        if hardware_source is None:
+            hardware_source = "none" if cpu is None and gpu is None else "cache"
         return ScoreResult(
             listing_id=sl.listing.listing_id,
             profile_name=sl.profile_name,
             final_score=sl.final_score,
             components=components,
             filter_outcome=FilterOutcome(profile_name=sl.profile_name, passed=True),
-            nanoreview_cpu_score=sl.component_scores.get("nanoreview_cpu_score"),
-            nanoreview_gpu_score=sl.component_scores.get("nanoreview_gpu_score"),
-            hardware_data_source="cache" if hw_known else "none",
+            nanoreview_cpu_score=cpu,
+            nanoreview_gpu_score=gpu,
+            performance_score=sl.performance_score,
+            hardware_data_source=hardware_source,
             confidence=sl.confidence,
-            explanation="; ".join(sl.reasons),
-            scored_at=_utcnow(),
+            explanation=" ".join(sl.reasons),
+            scored_at=self._now_fn(),
         )
 
     # -- notifications ------------------------------------------------------------------------ #
@@ -647,85 +774,71 @@ class PipelineScheduler:
     async def _notification_phase(
         self,
         r: RunResult,
-        new_keys: set[tuple[str, str]],
-        drop_keys: set[tuple[str, str]],
+        fetched_keys: set[ListingKey],
+        new_keys: set[ListingKey],
+        drops: Mapping[ListingKey, tuple[float, float]],
         *,
         dry_run: bool,
     ) -> None:
-        notif_cfg = getattr(self.config, "notification", None)
-        threshold = float(getattr(notif_cfg, "minimum_score", DEFAULT_NOTIFY_THRESHOLD))
-        min_pct = float(
-            getattr(notif_cfg, "min_price_drop_percent", DEFAULT_PRICE_DROP_MIN_PERCENT)
-        )
-        per_run_cap = int(getattr(notif_cfg, "max_notifications_per_run", 5))
-        allow_drops = bool(getattr(notif_cfg, "notify_price_drops", True))
-
-        best_by_key: dict[tuple[str, str], ScoredListing] = {}
+        cfg = self.config.notification
+        # Each listing is announced at most once, for the profile it suits best.
+        best_by_key: dict[ListingKey, ScoredListing] = {}
         for pr in r.profile_results:
             for sl in pr.scored:
-                key = (sl.listing.source, sl.listing.listing_id)
-                cur = best_by_key.get(key)
-                if cur is None or sl.final_score > cur.final_score:
+                key = _key(sl.listing)
+                if key not in fetched_keys or sl.final_score < self._notify_threshold(sl.profile_name):
+                    continue
+                if key not in best_by_key or sl.final_score > best_by_key[key].final_score:
                     best_by_key[key] = sl
-
-        # Per-profile overrides (notify_min_score) take precedence over the
-        # app-wide notification.minimum_score when present (PRD §14).
-        profile_thresholds: dict[str, float] = {}
-        for prof in getattr(self.config, "profiles", []) or []:
-            override = getattr(prof, "notify_min_score", None)
-            if override is not None:
-                profile_thresholds[prof.name] = float(override)
+        r.deals_above_threshold = len(best_by_key)
 
         candidates: list[NotificationCandidate] = []
-        seen_events: set[tuple[str, str, str, str]] = set()  # exact in-run dedupe
         for key, sl in best_by_key.items():
-            listing = sl.listing
-            if getattr(listing, "is_accessory_or_parts", False):
-                continue  # accessory/parts ads are never deals (PRD §7/§14)
-            eff_threshold = profile_thresholds.get(sl.profile_name, threshold)
-            if sl.final_score < eff_threshold:
+            if sl.listing.is_accessory_or_parts:
+                continue  # accessory/parts ads are never deals (PRD §17)
+            if not self._hardware_is_fast_enough(sl):
                 continue
-            old_eur = self._previous_effective_eur(listing)
-            pct = 0.0
-            if key in drop_keys and old_eur:
-                new = listing.effective_price_eur or old_eur
-                pct = (old_eur - new) / old_eur * 100.0
-            if key in drop_keys and allow_drops and pct >= min_pct:
+            threshold = self._notify_threshold(sl.profile_name)
+            old_eur, new_eur = drops.get(key, (0.0, 0.0))
+            pct = (old_eur - new_eur) / old_eur * 100.0 if old_eur else 0.0
+            if key in drops and cfg.notify_price_drops and pct >= cfg.min_price_drop_percent:
+                if self._drop_alert_is_recent(sl.listing):
+                    continue
                 event = "price_drop"
                 reason = (
                     f"price dropped {pct:.1f}% (was ~{old_eur:.0f} EUR); score "
-                    f"{sl.final_score:.1f} >= {eff_threshold:.0f}"
+                    f"{sl.final_score:.1f} >= {threshold:.0f}"
                 )
-            elif key in new_keys:
+            elif key in new_keys or not cfg.notify_only_new_listings:
+                if self._already_notified(sl.listing):
+                    log.info("already notified about %s:%s", *key)
+                    continue
                 event = "new_deal"
                 reason = (
-                    f"new listing above score threshold "
-                    f"({sl.final_score:.1f} >= {eff_threshold:.0f})"
+                    f"{'new listing' if key in new_keys else 'listing'} above score threshold "
+                    f"({sl.final_score:.1f} >= {threshold:.0f})"
                 )
             else:
                 continue
-            ev_key = (event, sl.profile_name, key[0], key[1])
-            if ev_key in seen_events:
-                continue
-            seen_events.add(ev_key)
             candidates.append(
                 NotificationCandidate(
                     event_type=event,
                     profile_name=sl.profile_name,
-                    listing=listing,
+                    listing=sl.listing,
                     scored_listing=sl,
                     final_score=sl.final_score,
-                    reason_summary=reason,
+                    reason_summary=" ".join([f"{reason}.", *sl.reasons]),
                 )
             )
 
         candidates.sort(key=lambda c: c.final_score, reverse=True)
-        if len(candidates) > per_run_cap:
+        cap = cfg.max_notifications_per_run
+        if len(candidates) > cap:
             r.warnings.append(
                 f"notification candidates trimmed from {len(candidates)} "
-                f"to per-run cap {per_run_cap}"
+                f"to per-run cap {cap}"
             )
-            candidates = candidates[:per_run_cap]
+            candidates = candidates[:cap]
         r.notification_candidates = candidates
 
         if not candidates:
@@ -733,51 +846,98 @@ class PipelineScheduler:
         if dry_run:
             log.info("dry-run: %d notification candidate(s) NOT sent", len(candidates))
             return
+        if not cfg.enabled:
+            log.info("notifications disabled; %d candidate(s) not sent", len(candidates))
+            return
         if self.notifier is None:
             r.warnings.append(
                 "notification candidates generated but no notifier configured"
             )
             return
 
-        sent = 0
-        for cand in candidates:
-            # price_drop events always re-notify (PRD §13); new_deal alerts
-            # are once per listing. Cross-run suppression therefore only
-            # applies to new_deal candidates — the Notification Service
-            # (Module 9) enforces the same semantics, incl. per-profile and
-            # composite (source, listing_id) scoping.
-            if getattr(cand, "event_type", "new_deal") == "price_drop":
-                pass
-            else:
-                checker = getattr(self.storage, "was_notified", None)
-                if callable(checker):
-                    try:
-                        try:
-                            already = checker(cand.listing.listing_id,
-                                              source=cand.listing.source)
-                        except TypeError:  # older storages lack `source` kwarg
-                            already = checker(cand.listing.listing_id)
-                        if already:
-                            r.warnings.append(
-                                f"skipping re-notification for "
-                                f"{cand.listing.source}:{cand.listing.listing_id} "
-                                "(notification history says already notified)"
-                            )
-                            continue
-                    except Exception as exc:  # defensive
-                        r.warnings.append(f"notification history check failed: {exc}")
-            try:
-                await _maybe_await(self._dispatch_notification(cand))
-            except Exception as exc:
-                r.errors.append(
-                    f"notifier failed for "
-                    f"{cand.listing.source}:{cand.listing.listing_id}: {exc}"
-                )
-                log.error("notifier error: %s", exc)
-                continue
-            sent += 1
-            self._log_notification(cand)
-        r.notifications_sent = sent
+        batch = getattr(self.notifier, "notify_batch", None)
+        if cfg.batch_notifications and callable(batch):
+            await self._send(r, batch, candidates, candidates)
+        else:
+            for cand in candidates:
+                await self._send(r, self._dispatch_notification, cand, [cand])
+
+    async def _send(
+        self,
+        r: RunResult,
+        dispatch: Callable[[Any], Any],
+        payload: Any,
+        candidates: Sequence[NotificationCandidate],
+    ) -> None:
+        names = ", ".join(f"{c.listing.source}:{c.listing.listing_id}" for c in candidates)
+        try:
+            outcome = await _maybe_await(dispatch(payload))
+        except Exception as exc:
+            r.errors.append(f"notifier failed for {names}: {exc}")
+            log.error("notifier error: %s", exc)
+            return
+        delivered = getattr(outcome, "sent_count", None)
+        if delivered is None:  # a plain notifier, which keeps no history itself
+            r.notifications_sent += len(candidates)
+            for cand in candidates:
+                self._log_notification(cand)
+            return
+        r.notifications_sent += int(delivered)
+        if getattr(outcome, "failed", None):
+            r.errors.append(f"no notification channel could deliver {names}")
+        else:
+            for channel in getattr(outcome, "channels_failed", {}):
+                r.warnings.append(f"{channel} could not deliver {names}")
+
+    # -- notification rules (PRD §13, §16) ------------------------------------ #
+
+    def _notify_threshold(self, profile_name: str) -> float:
+        profile = self.config.get_profile(profile_name)
+        own = profile.notify_min_score if profile is not None else None
+        return own if own is not None else self.config.notification.minimum_score
+
+    def _hardware_is_fast_enough(self, sl: ScoredListing) -> bool:
+        cfg = self.config.notification
+        for key, minimum in (
+            ("nanoreview_cpu_score", cfg.minimum_nanoreview_cpu_score),
+            ("nanoreview_gpu_score", cfg.minimum_nanoreview_gpu_score),
+        ):
+            score = sl.component_scores.get(key)
+            if minimum is not None and (score is None or score < minimum):
+                return False
+        return True
+
+    def _already_notified(self, listing: Listing) -> bool:
+        """Whether this ad, or an identical earlier one, was announced."""
+        check = getattr(self.storage, "was_notified", None)
+        if not callable(check):
+            return False
+        duplicates = getattr(self.storage, "find_duplicates", None)
+        try:
+            return check(listing.listing_id, source=listing.source) or any(
+                check(dup["listing_id"], source=dup["source"])
+                for dup in (duplicates(listing) if callable(duplicates) else [])
+            )
+        except Exception as exc:  # defensive
+            log.warning("notification history check failed: %s", exc)
+            return False
+
+    def _drop_alert_is_recent(self, listing: Listing) -> bool:
+        """Whether a price drop of this listing was announced within the cooldown."""
+        history = getattr(self.storage, "notification_history", None)
+        if not callable(history):
+            return False
+        since = self._now_fn() - timedelta(hours=self.config.notification.cooldown_hours)
+        try:
+            return any(
+                row["reason"] == "price_drop"
+                and row["source"] == listing.source
+                and datetime.fromisoformat(row["sent_at"]) > since
+                for row in history(listing.listing_id)
+            )
+        except Exception as exc:  # defensive
+            log.warning("notification history check failed: %s", exc)
+            return False
 
     def _dispatch_notification(self, cand: NotificationCandidate) -> Any:
         n = self.notifier
@@ -786,12 +946,7 @@ class PipelineScheduler:
         for meth in ("notify", "send", "send_batch", "notify_all"):
             fn = getattr(n, meth, None)
             if callable(fn):
-                try:
-                    params = len(inspect.signature(fn).parameters)
-                except (TypeError, ValueError):  # pragma: no cover
-                    params = 1
-                args: tuple[Any, ...] = ([cand],) if params >= 2 else (cand,)
-                return fn(*args)
+                return fn(cand)
         raise TypeError(
             "notifier exposes none of notify/send/send_batch/notify_all/__call__"
         )
@@ -801,25 +956,15 @@ class PipelineScheduler:
         if not callable(writer):
             return
         try:
-            try:
-                writer(
-                    cand.listing.listing_id,
-                    cand.profile_name,
-                    "scheduler",
-                    cand.final_score,
-                    cand.listing.price_bam,
-                    reason=cand.event_type,
-                    source=cand.listing.source,
-                )
-            except TypeError:  # storages predating the multi-source `source` kwarg
-                writer(
-                    cand.listing.listing_id,
-                    cand.profile_name,
-                    "scheduler",
-                    cand.final_score,
-                    cand.listing.price_bam,
-                    reason=cand.event_type,
-                )
+            writer(
+                cand.listing.listing_id,
+                cand.profile_name,
+                "scheduler",
+                cand.final_score,
+                cand.listing.price_bam,
+                reason=cand.event_type,
+                source=cand.listing.source,
+            )
         except Exception as exc:  # defensive
             log.warning("notification history write failed: %s", exc)
 
@@ -843,10 +988,10 @@ class PipelineScheduler:
                         status=r.status,
                         listings_fetched=r.raw_listings_fetched,
                         listings_new=r.new_listings,
-                        price_changes=r.price_drops + r.updated_listings,
-                        deals_above_threshold=len(r.notification_candidates),
+                        price_changes=r.updated_listings,
+                        deals_above_threshold=r.deals_above_threshold,
                         notifications_sent=r.notifications_sent,
-                        errors=list(r.errors),
+                        errors=r.errors + [f"warning: {w}" for w in r.warnings] + _parse_problems(r),
                     )
                 )
             except Exception as exc:
@@ -855,6 +1000,16 @@ class PipelineScheduler:
     @staticmethod
     def _new_run_id() -> str:
         return uuid.uuid4().hex[:12]
+
+
+def _key(listing: Listing) -> ListingKey:
+    return (listing.source, listing.listing_id)
+
+
+def _parse_problems(r: RunResult) -> list[str]:
+    """Run-log lines about listings that could not be read (PRD §15, §17)."""
+    reasons = Counter(e.reason for e in r.parse_errors)
+    return [f"warning: {n} listing(s) skipped: {reason}" for reason, n in reasons.most_common()]
 
 
 async def _maybe_await(value: Any) -> Any:
@@ -873,7 +1028,11 @@ def start_loop(  # pragma: no cover - wiring helper
     *,
     interval_minutes: int | None = None,
 ):
-    """Return a started APScheduler running ``scheduler.run_once`` on interval."""
+    """Return a started APScheduler running ``scheduler.run_once`` on interval.
+
+    The first run starts right away; a run that is still going when the next
+    one is due delays it instead of overlapping (PRD §4).
+    """
     from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
     minutes = interval_minutes or scheduler.config.check_interval_minutes
@@ -882,8 +1041,18 @@ def start_loop(  # pragma: no cover - wiring helper
         await scheduler.run_once()
 
     sched = AsyncIOScheduler()
-    sched.add_job(_job, "interval", minutes=minutes)
+    sched.add_job(
+        _job,
+        "interval",
+        minutes=minutes,
+        id=LOOP_JOB_ID,
+        next_run_time=datetime.now(timezone.utc),
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=None,
+    )
     sched.start()
+    scheduler.loop = sched
     return sched
 
 

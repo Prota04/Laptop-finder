@@ -36,3 +36,80 @@ tbody tr:nth-child(even) { background: #f6f9fc; }   /* striped rows */
 .explanation { white-space: pre-wrap; background: #f2f6fb; padding: 0.6rem;
                border-radius: 6px; font-family: inherit; }
 .description { background: #fff; border: 1px solid #d7dee8; border-radius: 6px; padding: 0.8rem; }
+
+/* ---- Module 11: Config Editor ---- */
+
+/* Buttons */
+.btn { display: inline-block; padding: 0.45rem 0.9rem; border-radius: 5px;
+       text-decoration: none; font-size: 0.9rem; cursor: pointer;
+       border: 1px solid transparent; font-weight: 500; line-height: 1.4; }
+.btn-primary { background: #24587e; color: #fff; border-color: #1a4666; }
+.btn-primary:hover { background: #1a4666; }
+.btn-secondary { background: #e8ecf1; color: #2c3e50; border-color: #c3ccd8; }
+.btn-secondary:hover { background: #d7dee8; }
+.btn-danger { background: #c0392b; color: #fff; border-color: #a93226; }
+.btn-danger:hover { background: #a93226; }
+.btn-run { background: #27ae60; color: #fff; border-color: #1e8449; font-weight: 600; }
+.btn-run:hover { background: #1e8449; }
+.btn-sm { padding: 0.25rem 0.55rem; font-size: 0.8rem; }
+
+/* Navbar run form */
+.nav-run-form { margin-left: auto; display: flex; align-items: center; }
+
+/* Header with action button */
+.header-action-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem; }
+.header-action-row h1 { margin: 0; }
+
+/* Toolbar */
+.toolbar { display: flex; gap: 0.6rem; margin-bottom: 1rem; flex-wrap: wrap; }
+
+/* Badges */
+.badge { display: inline-block; padding: 0.15rem 0.5rem; border-radius: 3px;
+         font-size: 0.78rem; font-weight: 600; }
+.badge-ok { background: #d4edda; color: #155724; }
+.badge-inactive { background: #e2e6ea; color: #495057; }
+
+/* Actions cell */
+.actions { white-space: nowrap; }
+.actions form { margin: 0; }
+
+/* Alerts / flash messages */
+.alert { padding: 0.7rem 1rem; border-radius: 6px; margin-bottom: 1rem; font-size: 0.9rem; }
+.alert-success { background: #d4edda; color: #155724; border: 1px solid #c3e6cb; }
+.alert-error { background: #f8d7da; color: #721c24; border: 1px solid #f5c6cb; }
+.alert ul { margin: 0.3rem 0 0 1.2rem; padding: 0; }
+.alert li { margin: 0.15rem 0; }
+
+/* Config forms */
+.config-form fieldset { background: #fff; border: 1px solid #d7dee8; border-radius: 8px;
+                         padding: 1rem 1.2rem; margin-bottom: 1.2rem; }
+.config-form legend { font-weight: 600; font-size: 1rem; padding: 0 0.4rem;
+                      color: #24587e; }
+
+.form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+             gap: 0.8rem; }
+.form-grid label { display: flex; flex-direction: column; font-size: 0.85rem;
+                   font-weight: 500; gap: 0.25rem; color: #3d4f5f; }
+.form-grid label.full-width { grid-column: 1 / -1; }
+.form-grid input[type="text"],
+.form-grid input[type="number"],
+.form-grid select { padding: 0.4rem 0.5rem; border: 1px solid #c3ccd8;
+                    border-radius: 4px; font-size: 0.9rem; }
+.form-grid input:focus, .form-grid select:focus { outline: none;
+  border-color: #24587e; box-shadow: 0 0 0 2px rgba(36, 88, 126, 0.15); }
+
+.checkbox-label { flex-direction: row !important; align-items: center; gap: 0.4rem !important; }
+.checkbox-label input[type="checkbox"] { width: 1rem; height: 1rem; }
+
+.form-group { margin-top: 0.5rem; }
+.form-label { font-size: 0.85rem; font-weight: 500; color: #3d4f5f; display: block;
+              margin-bottom: 0.3rem; }
+.checkbox-group { display: flex; flex-wrap: wrap; gap: 0.8rem; }
+.checkbox-inline { display: flex; align-items: center; gap: 0.3rem; font-size: 0.85rem;
+                   font-weight: 400; }
+
+.weight-sum-display { margin-top: 0.6rem; font-size: 0.9rem; padding: 0.4rem 0; }
+
+.form-actions { display: flex; gap: 0.6rem; margin-top: 0.5rem; margin-bottom: 2rem; }
+
+.required { color: #c0392b; }

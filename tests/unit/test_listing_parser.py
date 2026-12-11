@@ -312,3 +312,71 @@ class TestPriceFormats:
         l = result.listings[0]
         assert l.ships_to_target_country is True
         assert l.total_price_normalized == pytest.approx(l.price_normalized, abs=0.01)
+
+
+# --------------------------------------------------------------------------- #
+# Structured values supplied by the adapter
+# --------------------------------------------------------------------------- #
+class TestStructuredFields:
+    def _one(self, parser, olx_source, **kw):
+        return parser.parse([raw(**kw)], olx_source).listings[0]
+
+    def test_numeric_price_beats_display_text(self, parser, olx_source):
+        listing = self._one(parser, olx_source, fields={"price_text": None, "price_value": 849.0})
+        assert listing.price == 849.0
+
+    def test_implausible_numeric_price_is_rejected(self, parser, olx_source):
+        listing = self._one(parser, olx_source, fields={"price_text": None, "price_value": 5.0})
+        assert listing.price is None
+        assert any("suspicious" in w for w in listing.parse_warnings)
+
+    def test_price_on_request_is_negotiable_not_suspicious(self, parser, olx_source):
+        listing = self._one(parser, olx_source, fields={"price_text": "Na upit", "price_value": None})
+        assert listing.price is None
+        assert listing.negotiable is True
+        assert not any("suspicious" in w for w in listing.parse_warnings)
+
+    def test_stated_condition_is_used(self, parser, olx_source):
+        assert self._one(parser, olx_source, fields={"condition": "used"}).condition == "used"
+
+    def test_admitted_damage_beats_stated_condition(self, parser, olx_source):
+        listing = self._one(
+            parser, olx_source, title="Dell i5 8GB oštećen ekran", fields={"condition": "new"}
+        )
+        assert listing.condition == "damaged"
+
+    def test_seller_type_and_extra_attributes(self, parser, olx_source):
+        listing = self._one(
+            parser, olx_source,
+            fields={"seller_type": "business", "source_attributes": {"city_id": 37}},
+        )
+        assert listing.seller_type == "business"
+        assert listing.raw_attributes["city_id"] == "37"
+
+    def test_coordinates_never_become_a_location(self, parser, olx_source):
+        listing = self._one(parser, olx_source, fields={"location": {"lat": 1.0, "lon": 2.0}})
+        assert listing.location is None
+
+    def test_hardware_details_reach_the_model(self, parser, olx_source):
+        specs = self._one(
+            parser, olx_source, title="Lenovo i5-8250U RTX 3050 8GB RAM 256GB SSD"
+        ).parsed_specs
+        assert specs.cpu.model == "8250U"
+        assert specs.gpu.brand == "NVIDIA"
+        assert specs.gpu.gpu_type == "dedicated"
+
+
+class TestAccessories:
+    @pytest.mark.parametrize(
+        "title",
+        ["Tastatura za Lenovo T480", "Punjač Dell 65W", "Laptop baterija nova", "Torba za laptop",
+         "Rezervni dijelovi HP"],
+    )
+    def test_parts_are_flagged(self, parser, olx_source, title):
+        assert parser.parse([raw(title=title)], olx_source).listings[0].is_accessory_or_parts
+
+    @pytest.mark.parametrize(
+        "title", ["Dell Latitude 7490 nova baterija", "HP 840 ekran 15.6 touch"]
+    )
+    def test_laptops_mentioning_a_part_are_not(self, parser, olx_source, title):
+        assert not parser.parse([raw(title=title)], olx_source).listings[0].is_accessory_or_parts

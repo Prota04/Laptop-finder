@@ -1,0 +1,447 @@
+"""Module 11 — Config & profile editor routes (CRUD + general settings).
+
+Mutation endpoints that validate through the existing Pydantic models,
+write via ``save_config()``'s atomic temp-file strategy, then hot-reload
+``app.state.config`` and the scheduler so changes apply immediately.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+from urllib.parse import parse_qsl, quote
+
+from fastapi import APIRouter, Request
+from fastapi.responses import RedirectResponse
+from pydantic import ValidationError
+from starlette.datastructures import FormData
+
+from src.config import (
+    WEIGHT_COMPONENTS,
+    AppConfig,
+    SearchProfile,
+    load_config,
+    save_config,
+)
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter()
+
+# ---- helpers --------------------------------------------------------------- #
+
+
+def reload_config(app: Any) -> None:
+    """Reload config.json and hand it to the dashboard and the scheduler.
+
+    Called after ``save_config()`` so edits apply without a restart.
+    """
+    config_path = getattr(app.state, "config_path", None)
+    try:
+        kwargs: dict[str, Any] = {}
+        if config_path:
+            kwargs["path"] = config_path
+        app.state.config = load_config(**kwargs)
+        update = getattr(app.state.scheduler, "update_config", None)
+        if callable(update):
+            update(app.state.config)
+        logger.info("Configuration hot-reloaded successfully.")
+    except Exception:
+        logger.exception("Failed to reload config — keeping previous state.")
+
+
+# Fields that the general-settings form manages.
+_NOTIFICATION_FLOAT_FIELDS = ("minimum_score", "min_price_drop_percent", "cooldown_hours")
+_NOTIFICATION_INT_FIELDS = ("max_notifications_per_run",)
+
+
+def _redirect_with_flash(url: str, msg: str) -> RedirectResponse:
+    """Redirect (303 → GET) with a flash message in the query string."""
+    sep = "&" if "?" in url else "?"
+    return RedirectResponse(f"{url}{sep}flash={quote(msg)}", status_code=303)
+
+
+async def _extract_form_data(request: Request) -> FormData:
+    """Extract FormData from request, falling back to urllib.parse.parse_qsl
+    if python-multipart is not installed.
+    """
+    try:
+        return await request.form()
+    except (AssertionError, Exception):
+        body = await request.body()
+        pairs = parse_qsl(body.decode("utf-8", errors="replace"), keep_blank_values=True)
+        return FormData(pairs)
+
+
+def _parse_number(
+    form: FormData, key: str, cast: type[int] | type[float], errors: list[str]
+) -> Any:
+    """Number in a form field; ``None`` when empty or, with an error, invalid."""
+    raw = str(form.get(key) or "").strip()
+    if not raw:
+        return None
+    try:
+        return cast(raw)
+    except ValueError:
+        errors.append(f"{key}: '{raw}' is not a {'whole ' if cast is int else ''}number")
+        return None
+
+
+def _parse_words(form: FormData, key: str) -> list[str]:
+    """Comma-separated text field as a list."""
+    return [word.strip() for word in str(form.get(key) or "").split(",") if word.strip()]
+
+
+def _parse_profile_form(form: FormData, errors: list[str]) -> dict[str, Any]:
+    """Convert flat HTML form data into a nested SearchProfile dict.
+
+    HTML forms submit everything as strings.  This helper converts numeric
+    fields, collects multi-select checkboxes, and structures the weights
+    sub-dict expected by the ``SearchProfile`` Pydantic model. Fields that
+    are not numbers are reported in ``errors``.
+    """
+    filters: dict[str, Any] = {
+        "price_min": _parse_number(form, "price_min", float, errors),
+        "price_max": _parse_number(form, "price_max", float, errors),
+        "ram_min_gb": _parse_number(form, "ram_min_gb", int, errors),
+        "storage_min_gb": _parse_number(form, "storage_min_gb", int, errors),
+        "max_listing_age_hours": _parse_number(form, "max_listing_age_hours", int, errors),
+        "dedicated_gpu_required": form.get("dedicated_gpu_required") == "on" or None,
+        "exclude_damaged": form.get("exclude_damaged") == "on" or None,
+        "condition_allowed": [str(c) for c in form.getlist("condition_allowed")] or None,
+        "seller_type_allowed": [str(c) for c in form.getlist("seller_type_allowed")] or None,
+        "excluded_keywords": _parse_words(form, "excluded_keywords") or None,
+        "required_os": _parse_words(form, "required_os") or None,
+    }
+    storage_type = str(form.get("storage_type_required") or "any").strip()
+    if storage_type != "any":
+        filters["storage_type_required"] = storage_type
+
+    weights = {
+        key: _parse_number(form, f"weight_{key}", float, errors) for key in sorted(WEIGHT_COMPONENTS)
+    }
+    profile: dict[str, Any] = {
+        "name": str(form.get("name") or "").strip(),
+        "active": form.get("active") == "on",
+        "description": str(form.get("description") or "").strip() or None,
+        "mode": str(form.get("mode") or "").strip() or None,
+        "notify_min_score": _parse_number(form, "notify_min_score", float, errors),
+        "filters": {k: v for k, v in filters.items() if v is not None},
+        "weights": {k: v for k, v in weights.items() if v is not None},
+    }
+    return {k: v for k, v in profile.items() if v is not None}
+
+
+def _form_values(form: FormData) -> dict[str, Any]:
+    """What the user typed, in the shape the profile form is pre-filled from."""
+    values: dict[str, Any] = {k: v for k, v in form.items() if not k.startswith("weight_")}
+    for key in ("condition_allowed", "seller_type_allowed"):
+        values[key] = form.getlist(key)
+    values["weights"] = {
+        k.removeprefix("weight_"): v for k, v in form.items() if k.startswith("weight_")
+    }
+    return values
+
+
+def _get_config(request: Request) -> AppConfig | None:
+    """Retrieve the current config from app state."""
+    return getattr(request.app.state, "config", None)
+
+
+def _get_config_path(request: Request) -> str | None:
+    """Retrieve the config file path from app state."""
+    return getattr(request.app.state, "config_path", None)
+
+
+def _save_and_reload(
+    request: Request,
+    new_cfg: AppConfig,
+) -> None:
+    """Persist validated config to disk and hot-reload app state."""
+    config_path = _get_config_path(request)
+    kwargs: dict[str, Any] = {}
+    if config_path:
+        kwargs["path"] = config_path
+    save_config(new_cfg, **kwargs)
+    reload_config(request.app)
+
+
+def _rebuild_config(
+    current_cfg: AppConfig,
+    *,
+    updates: dict[str, Any] | None = None,
+    profiles: list[dict[str, Any]] | None = None,
+) -> AppConfig:
+    """Dump the current config, apply selective updates, and re-validate.
+
+    Sections NOT managed by the GUI (sources, exchange_rates, customs, etc.)
+    are preserved verbatim.
+    """
+    data = current_cfg.model_dump(mode="json", exclude_none=True)
+    if updates:
+        for key, value in updates.items():
+            if isinstance(value, dict) and isinstance(data.get(key), dict):
+                data[key].update(value)
+            else:
+                data[key] = value
+    if profiles is not None:
+        data["profiles"] = profiles
+    return AppConfig.model_validate(data)
+
+
+def _profile_to_form_dict(profile: SearchProfile) -> dict[str, Any]:
+    """Flatten a SearchProfile into a dict suitable for pre-filling forms."""
+    d = profile.model_dump(mode="json", exclude_none=True)
+    # Flatten filters to top level for easy form access.
+    filters = d.pop("filters", {})
+    d.update(filters)
+    for key in ("excluded_keywords", "required_os"):
+        d[key] = ", ".join(d.get(key, []))
+    d["weights"] = {k: round(v, 2) for k, v in d["weights"].items()}
+    return d
+
+
+def _format_validation_errors(exc: ValidationError) -> list[str]:
+    """Extract human-readable error strings from a Pydantic ValidationError."""
+    errors = []
+    for err in exc.errors(include_url=False):
+        loc = ".".join(str(part) for part in err["loc"]) or "<root>"
+        errors.append(f"{loc}: {err['msg']}")
+    return errors
+
+
+# ---- profile list ---------------------------------------------------------- #
+
+
+@router.get("/settings/profiles")
+async def profiles_list(request: Request):
+    config = _get_config(request)
+    profile_list = list(config.profiles) if config else []
+    flash = request.query_params.get("flash", "")
+    return request.app.state.templates.TemplateResponse(
+        request,
+        "settings_profiles.html",
+        {"profiles": profile_list, "flash": flash},
+    )
+
+
+# ---- new profile ----------------------------------------------------------- #
+
+
+@router.get("/settings/profiles/new")
+async def profile_new_form(request: Request):
+    return request.app.state.templates.TemplateResponse(
+        request,
+        "settings_profile_form.html",
+        {
+            "form_data": {},
+            "errors": [],
+            "is_new": True,
+            "weight_components": sorted(WEIGHT_COMPONENTS),
+        },
+    )
+
+
+# ---- edit profile ---------------------------------------------------------- #
+
+
+@router.get("/settings/profiles/{profile_name:path}/edit")
+async def profile_edit_form(request: Request, profile_name: str):
+    config = _get_config(request)
+    if config is None:
+        return _redirect_with_flash("/settings/profiles", "No configuration loaded.")
+
+    profile = config.get_profile(profile_name)
+    if profile is None:
+        return _redirect_with_flash(
+            "/settings/profiles", f"Profile '{profile_name}' not found."
+        )
+
+    form_data = _profile_to_form_dict(profile)
+    return request.app.state.templates.TemplateResponse(
+        request,
+        "settings_profile_form.html",
+        {
+            "form_data": form_data,
+            "errors": [],
+            "is_new": False,
+            "original_name": profile_name,
+            "weight_components": sorted(WEIGHT_COMPONENTS),
+        },
+    )
+
+
+# ---- save profile (create or update) --------------------------------------- #
+
+
+@router.post("/settings/profiles/save")
+async def profile_save(request: Request):
+    config = _get_config(request)
+    if config is None:
+        return _redirect_with_flash("/settings/profiles", "No configuration loaded.")
+
+    form = await _extract_form_data(request)
+    original_name = str(form.get("original_name", "")).strip()
+    is_new = form.get("is_new") == "true"
+    errors: list[str] = []
+    form_dict = _parse_profile_form(form, errors)
+
+    def form_again(messages: list[str]):
+        return request.app.state.templates.TemplateResponse(
+            request,
+            "settings_profile_form.html",
+            {
+                "form_data": _form_values(form),
+                "errors": messages,
+                "is_new": is_new,
+                "original_name": original_name,
+                "weight_components": sorted(WEIGHT_COMPONENTS),
+            },
+            status_code=422,
+        )
+
+    if errors:
+        return form_again(errors)
+
+    # --- validate the profile in isolation first ---
+    try:
+        SearchProfile.model_validate(form_dict)
+    except ValidationError as exc:
+        return form_again(_format_validation_errors(exc))
+
+    # --- rebuild profiles list ---
+    other_names = {p.name for p in config.profiles if is_new or p.name != original_name}
+    if form_dict["name"] in other_names:
+        return form_again([f"A profile named '{form_dict['name']}' already exists."])
+    profiles = [p.model_dump(mode="json", exclude_none=True) for p in config.profiles]
+    position = next(
+        (i for i, p in enumerate(profiles) if not is_new and p["name"] == original_name), None
+    )
+    if position is None:
+        profiles.append(form_dict)
+    else:
+        profiles[position] = form_dict
+
+    # --- validate the full config ---
+    updates: dict[str, Any] = {}
+    if position is not None and config.scoring.default_profile == original_name:
+        updates["scoring"] = {"default_profile": form_dict["name"]}
+    elif not config.profiles:
+        updates["scoring"] = {"default_profile": form_dict["name"]}
+    try:
+        new_cfg = _rebuild_config(config, updates=updates, profiles=profiles)
+    except ValidationError as exc:
+        return form_again(_format_validation_errors(exc))
+
+    _save_and_reload(request, new_cfg)
+    return _redirect_with_flash(
+        "/settings/profiles",
+        f"Profile '{form_dict['name']}' saved successfully.",
+    )
+
+
+# ---- delete profile -------------------------------------------------------- #
+
+
+@router.post("/settings/profiles/{profile_name:path}/delete")
+async def profile_delete(request: Request, profile_name: str):
+    config = _get_config(request)
+    if config is None:
+        return _redirect_with_flash("/settings/profiles", "No configuration loaded.")
+
+    remaining = [
+        p.model_dump(mode="json", exclude_none=True)
+        for p in config.profiles
+        if p.name != profile_name
+    ]
+
+    if len(remaining) == len(config.profiles):
+        return _redirect_with_flash(
+            "/settings/profiles", f"Profile '{profile_name}' not found."
+        )
+
+    updates: dict[str, Any] = {}
+    if remaining and config.scoring.default_profile == profile_name:
+        successor = next((p for p in remaining if p["active"]), remaining[0])
+        updates["scoring"] = {"default_profile": successor["name"]}
+    try:
+        new_cfg = _rebuild_config(config, updates=updates, profiles=remaining)
+    except ValidationError as exc:
+        return _redirect_with_flash(
+            "/settings/profiles",
+            f"Cannot delete: {'; '.join(_format_validation_errors(exc))}",
+        )
+
+    _save_and_reload(request, new_cfg)
+    return _redirect_with_flash(
+        "/settings/profiles",
+        f"Profile '{profile_name}' deleted.",
+    )
+
+
+# ---- general settings ------------------------------------------------------ #
+
+
+@router.get("/settings/general")
+async def general_settings_form(request: Request):
+    config = _get_config(request)
+    form_data: dict[str, Any] = {}
+    if config:
+        form_data = {
+            "check_interval_minutes": config.check_interval_minutes,
+            "minimum_score": config.notification.minimum_score,
+            "max_notifications_per_run": config.notification.max_notifications_per_run,
+            "min_price_drop_percent": config.notification.min_price_drop_percent,
+            "cooldown_hours": config.notification.cooldown_hours,
+        }
+    flash = request.query_params.get("flash", "")
+    return request.app.state.templates.TemplateResponse(
+        request,
+        "settings_general.html",
+        {"form_data": form_data, "errors": [], "flash": flash},
+    )
+
+
+@router.post("/settings/general")
+async def general_settings_save(request: Request):
+    config = _get_config(request)
+    if config is None:
+        return _redirect_with_flash("/settings", "No configuration loaded.")
+
+    form = await _extract_form_data(request)
+    errors: list[str] = []
+
+    updates: dict[str, Any] = {}
+
+    interval = _parse_number(form, "check_interval_minutes", int, errors)
+    if interval is not None:
+        updates["check_interval_minutes"] = interval
+
+    # -- notification fields ---------------------------------------------------
+    notif_updates: dict[str, Any] = {}
+    for fields, cast in ((_NOTIFICATION_FLOAT_FIELDS, float), (_NOTIFICATION_INT_FIELDS, int)):
+        for fld in fields:
+            val = _parse_number(form, fld, cast, errors)
+            if val is not None:
+                notif_updates[fld] = val
+    if notif_updates:
+        updates["notification"] = notif_updates
+
+    if not errors:
+        try:
+            new_cfg = _rebuild_config(config, updates=updates)
+        except ValidationError as exc:
+            errors = _format_validation_errors(exc)
+    if errors:
+        return request.app.state.templates.TemplateResponse(
+            request,
+            "settings_general.html",
+            {"form_data": dict(form), "errors": errors, "flash": ""},
+            status_code=422,
+        )
+
+    _save_and_reload(request, new_cfg)
+    return _redirect_with_flash(
+        "/settings/general",
+        "General settings saved successfully.",
+    )

@@ -6,6 +6,7 @@ from typing import Any
 
 from fastapi import APIRouter, Request
 
+from src.services.scheduler import LOOP_JOB_ID
 from src.web.deal_queries import (
     count_notifications_recent,
     fetch_deals,
@@ -33,6 +34,17 @@ def _last_runs(storage: Any) -> tuple[dict | None, dict | None]:
     return last_success, last_failure
 
 
+def _monitor_status(scheduler: Any, config: Any) -> tuple[str, str | None]:
+    """Whether checks run on their own, and when the next one is due."""
+    if scheduler is not None and getattr(scheduler, "is_running", False):
+        return "Checking now", None
+    loop = getattr(scheduler, "loop", None)
+    job = loop.get_job(LOOP_JOB_ID) if loop is not None else None
+    if job is None:
+        return "Off: checks run only on demand", None
+    return f"On: every {config.check_interval_minutes} min", job.next_run_time.isoformat()
+
+
 @router.get("/")
 async def dashboard_home(request: Request):
     storage = request.app.state.storage
@@ -48,14 +60,17 @@ async def dashboard_home(request: Request):
     last_success, last_failure = _last_runs(storage)
     recent_notifications = count_notifications_recent(storage)
     top_deals = fetch_deals(storage, sort_by="score", order="desc", limit=5)
+    monitor_status, next_check = _monitor_status(request.app.state.scheduler, config)
 
     return request.app.state.templates.TemplateResponse(
         request,
         "dashboard.html",
         {
-                        "active": True,
             "total_active": total_active,
             "profile_count": profile_count,
+            "active_profiles": [p.name for p in config.active_profiles] if config else [],
+            "monitor_status": monitor_status,
+            "next_check": next_check,
             "last_success": last_success,
             "last_failure": last_failure,
             "recent_notifications": recent_notifications,

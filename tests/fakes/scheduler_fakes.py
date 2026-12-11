@@ -38,6 +38,10 @@ def make_raw_listing(
     parts = [title]
     if cpu:
         parts.append(cpu)
+    if ram_gb:
+        parts.append(f"{ram_gb}GB RAM")
+    if storage_gb:
+        parts.append(f"{storage_gb}GB {storage_type}")
     fields: dict[str, Any] = {
         "title": " ".join(parts),
         "price_text": f"{price} KM" if price is not None else "Po dogovoru",
@@ -45,9 +49,6 @@ def make_raw_listing(
         "description": "Solid laptop, well kept.",
         "condition": condition,
         "seller_type": "private",
-        "ram_gb": ram_gb,
-        "storage_gb": storage_gb,
-        "storage_type": storage_type,
         "is_sponsored": False,
     }
     if gpu:
@@ -139,6 +140,8 @@ class FakeAdapter(BaseSourceAdapter):
         result = FetchResult(source=self.get_source_name(), errors=list(self._errors))
         result.listings = list(self._listings)
         result.blocked = self._blocked
+        result.completed = not (self._blocked or self._errors)
+        result.exhausted = result.completed  # the canned list is the whole site
         result.pages_fetched = 1
         return result
 
@@ -226,9 +229,12 @@ class DictStorage:
                 return row
         return None
 
-    def mark_missing_inactive(self, seen_ids: Any) -> int:
-        seen = set(seen_ids)
-        stale = [k for k in self.listings if k not in seen]
+    def mark_missing_inactive(
+        self, seen_ids: Any, source: str | None = None, *, not_seen_since: Any = None
+    ) -> int:
+        assert not_seen_since is None, "the fake keeps no timestamps"
+        seen = {(source, i) for i in seen_ids}
+        stale = [k for k in self.listings if k[0] == source and k not in seen]
         for k in stale:
             self.listings[k]["status"] = "inactive"
         return len(stale)
@@ -245,12 +251,14 @@ class DictStorage:
     def log_run(self, entry: Any) -> None:
         self.run_logs.append(entry)
 
-    def was_notified(self, listing_id: str, channel: str | None = None) -> bool:
+    def was_notified(
+        self, listing_id: str, channel: str | None = None, source: str | None = None
+    ) -> bool:
         return listing_id in self.notified
 
     def log_notification(
         self, listing_id: str, profile_name: str, channel: str,
-        score: float, price: float | None, reason: str = "new",
+        score: float, price: float | None, reason: str = "new", source: str | None = None,
     ) -> None:
         self.notified.add(listing_id)
 

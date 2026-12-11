@@ -1,11 +1,7 @@
 """Unit tests for the OLX.ba source adapter (Module 5).
 
-All HTTP is mocked — these tests NEVER touch the real olx.ba website.
-Since the Cloudflare-bypass swap, the production engine is
-``curl_cffi.requests.AsyncSession``; the mocks below inject a fake session
-with the same ``request(method, url, params=..., headers=...)`` coroutine
-API and return curl_cffi-shaped response objects carrying valid HTML
-strings, so the parser paths stay fully exercised.
+All HTTP goes into an ``httpx.MockTransport`` — these tests NEVER touch the
+real olx.ba website.
 Synthetic HTML fixtures live in tests/fixtures/olx/.
 """
 
@@ -13,6 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import httpx
 import pytest
 
 from src.config import SourceConfig
@@ -24,45 +21,6 @@ FIXTURES = Path(__file__).resolve().parent.parent / "fixtures" / "olx"
 
 def _read(name: str) -> str:
     return (FIXTURES / name).read_text(encoding="utf-8")
-
-
-class FakeCffiResponse:
-    """Mimics curl_cffi.requests.Response: status_code / headers / text."""
-
-    def __init__(self, status_code: int = 200, *, html: str = "", headers=None):
-        self.status_code = status_code
-        self.headers = headers or {"server": "nginx"}
-        self.text = html
-
-
-def _url_for(handler_request) -> str:
-    # convenience: build absolute URL with query like curl_cffi would
-    return handler_request
-
-
-class FakeAsyncSession:
-    """Stand-in for curl_cffi.requests.AsyncSession used by OlxAdapter.
-
-    Records every request (method, full URL incl. params, headers) and
-    answers via ``handler(url) -> FakeCffiResponse``.
-    """
-
-    def __init__(self, handler):
-        self.handler = handler
-        self.calls: list[dict] = []
-
-    async def request(self, method, url, *, params=None, headers=None, **kwargs):
-        full = str(url)
-        if params:
-            from urllib.parse import urlencode
-
-            sep = "&" if "?" in full else "?"
-            full = f"{full}{sep}{urlencode(dict(params))}"
-        self.calls.append({"method": method, "url": full, "headers": dict(headers or {})})
-        return self.handler(full)
-
-    def close(self):  # pragma: no cover - teardown safety
-        return None
 
 
 @pytest.fixture()
@@ -81,19 +39,25 @@ def olx_source_config() -> SourceConfig:
 
 
 def make_adapter(config: SourceConfig, handler, **kw) -> OlxAdapter:
-    """Build an OlxAdapter whose curl_cffi engine is a FakeAsyncSession.
+    """OlxAdapter whose own HTTP client is answered by ``handler(url)``.
 
-    ``handler(url) -> FakeCffiResponse`` receives the full request URL,
-    including any pagination params appended by the adapter.
+    The requests it makes are collected in ``adapter.requests``.
     """
     kw.setdefault("sleeper", lambda s: None)
     adapter = OlxAdapter(config, **kw)
-    adapter._own_async_session = FakeAsyncSession(handler)
+    adapter.requests = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        adapter.requests.append(request)
+        return handler(str(request.url))
+
+    adapter.async_client._transport = httpx.MockTransport(answer)
+    adapter.async_client._mounts = {}
     return adapter
 
 
-def _resp(html: str, status: int = 200, headers=None) -> FakeCffiResponse:
-    return FakeCffiResponse(status, html=html, headers=headers)
+def _resp(html: str, status: int = 200, headers=None) -> httpx.Response:
+    return httpx.Response(status, text=html, headers=headers)
 
 
 PAGE1_IDS = {"6543210", "6543211", "6543212", "6543213", "6543214"}
@@ -113,34 +77,30 @@ class TestIdentity:
             OlxAdapter(olx_source_config.model_copy(update={"adapter_type": "ebay"}))
 
 
-class TestHttpEngine:
-    """The Cloudflare bypass: requests must go through curl_cffi AsyncSession."""
+class TestIdentification:
+    """PRD §3.1: the app does not disguise itself to get past bot protection."""
 
-    def test_default_engine_is_curl_cffi_chrome_session(self, olx_source_config):
-        from curl_cffi.requests import AsyncSession as CffiAsyncSession
+    @pytest.mark.asyncio
+    async def test_sends_the_configured_user_agent(self, olx_source_config):
+        config = olx_source_config.model_copy(update={"user_agent": "my-tracker/2"})
+        adapter = make_adapter(config, lambda url: _resp(_read("results_page1.html")))
+        await adapter.fetch_raw_listings(max_pages=1)
+        assert [r.headers["user-agent"] for r in adapter.requests] == ["my-tracker/2"]
 
-        adapter = OlxAdapter(olx_source_config)
-        try:
-            session = adapter.async_session
-            assert isinstance(session, CffiAsyncSession)
-            assert session.impersonate == "chrome120"
-        finally:
-            import asyncio as _a
+    @pytest.mark.parametrize("configured", [True, False])
+    def test_never_claims_to_be_a_browser(self, olx_source_config, configured):
+        adapter = OlxAdapter(olx_source_config if configured else None)
+        assert "Mozilla" not in adapter.async_client.headers["user-agent"]
 
-            _a.run(adapter.aclose())
-
-    def test_httpx_client_never_used_for_fetches(self, olx_source_config):
-        # If anything still called the httpx client, this would raise.
-        def exploding_client():
-            raise AssertionError("httpx async client must not be used by OlxAdapter")
-
-        adapter = make_adapter(olx_source_config, lambda url: _resp(""))
-        type(adapter).async_client.fget  # property exists on base but is unused here
-        adapter._external_async_client = None
-        import asyncio as _a
-
-        result = _a.run(adapter.fetch_raw_listings(max_pages=1))
-        assert result.pages_fetched == 1  # served entirely by the fake cffi session
+    @pytest.mark.asyncio
+    async def test_a_refusal_is_final(self, olx_source_config):
+        adapter = make_adapter(
+            olx_source_config,
+            lambda url: _resp("Just a moment...", status=403, headers={"cf-mitigated": "challenge"}),
+        )
+        result = await adapter.fetch_raw_listings()
+        assert result.blocked is True
+        assert len(adapter.requests) == 1
 
 
 class TestUrlBuilding:
@@ -148,12 +108,12 @@ class TestUrlBuilding:
         adapter = make_adapter(olx_source_config, lambda url: _resp(""))
         url = adapter._build_search_url(1)
         assert url == "https://www.olx.ba/pretraga?category_id=39"
-        assert "stranica" not in url
+        assert "page=" not in url
 
-    def test_pagination_appends_stranica_param(self, olx_source_config):
+    def test_pagination_appends_page_param(self, olx_source_config):
         adapter = make_adapter(olx_source_config, lambda url: _resp(""))
         assert adapter._build_search_url(2) == (
-            "https://www.olx.ba/pretraga?category_id=39&stranica=2"
+            "https://www.olx.ba/pretraga?category_id=39&page=2"
         )
 
     def test_numeric_category_id_passes_through(self, olx_source_config):
@@ -161,20 +121,9 @@ class TestUrlBuilding:
         adapter = make_adapter(cfg, lambda url: _resp(""))
         assert adapter._build_search_url(1).endswith("category_id=42")
 
-    def test_realistic_user_agent_header(self, olx_source_config):
-        adapter = make_adapter(
-            olx_source_config, lambda url: _resp(_read("results_page1.html"))
-        )
-        import asyncio as _a
-
-        _a.run(adapter.fetch_raw_listings(max_pages=1))
-        seen = [c["headers"].get("User-Agent", "") for c in adapter._own_async_session.calls]
-        assert seen and all("Chrome/120.0.0.0" in ua for ua in seen)
-        assert not any(ua.startswith("python-httpx") for ua in seen)
-
-    def test_pagination_params_reach_the_session(self, olx_source_config):
+    def test_pagination_params_reach_the_site(self, olx_source_config):
         def handler(url):
-            if "stranica=2" in url:
+            if "page=2" in url:
                 return _resp(_read("results_page2.html"))
             return _resp(_read("results_page1.html"))
 
@@ -182,18 +131,18 @@ class TestUrlBuilding:
         import asyncio as _a
 
         _a.run(adapter.fetch_raw_listings(max_pages=2))
-        urls = [c["url"] for c in adapter._own_async_session.calls]
+        urls = [str(r.url) for r in adapter.requests]
         assert urls[0] == "https://www.olx.ba/pretraga?category_id=39"
-        assert urls[1] == "https://www.olx.ba/pretraga?category_id=39&stranica=2"
+        assert urls[1] == "https://www.olx.ba/pretraga?category_id=39&page=2"
 
 
 class TestFetchHappyPath:
     @pytest.mark.asyncio
     async def test_returns_fetch_result_with_expected_listings(self, olx_source_config):
-        def handler(url: str) -> FakeCffiResponse:
-            if "stranica=2" in url:
+        def handler(url: str) -> httpx.Response:
+            if "page=2" in url:
                 return _resp(_read("results_page2.html"))
-            if "stranica=3" in url:
+            if "page=3" in url:
                 return _resp(_read("empty_page.html"))
             return _resp(_read("results_page1.html"))
 
@@ -219,7 +168,7 @@ class TestFetchHappyPath:
         assert isinstance(first, RawListing)
         assert first.listing_id == "6543210"
         assert "Lenovo ThinkPad T480" in (first.title or "")
-        assert first.url == "https://www.olx.ba/oglas/6543210/lenovo-thinkpad-t480"
+        assert first.url == "https://www.olx.ba/artikal/6543210/lenovo-thinkpad-t480"
         assert first.source == "olx_ba"
         assert first.currency_hint == "BAM"
         assert first.fields["price_text"] == "900 KM"
@@ -290,30 +239,233 @@ class TestEdgeCases:
         assert by_id["6543212"].fields["price_value"] == 1250.0
 
 
+class TestHoistedPayload:
+    """Real pages hoist repeated values into function parameters."""
+
+    @pytest.fixture()
+    def listings(self, olx_source_config):
+        import asyncio as _a
+
+        adapter = make_adapter(
+            olx_source_config, lambda url: _resp(_read("results_hoisted.html"))
+        )
+        result = _a.run(adapter.fetch_raw_listings(max_pages=1))
+        assert result.errors == []
+        return {r.listing_id: r for r in result.listings}
+
+    def test_hoisted_price_is_resolved(self, listings):
+        assert listings["80583685"].fields["price_value"] == 849.0
+        assert listings["80583685"].fields["price_text"] == "849 KM"
+        assert listings["80583686"].fields["price_value"] == 849.0
+
+    def test_title_with_quotes_and_braces_survives(self, listings):
+        assert listings["80583685"].title == (
+            'Laptop LENOVO 15.6" RYZEN 3; 8GB DDR5 {Slim},{3}'
+        )
+
+    def test_condition_and_seller_type(self, listings):
+        assert listings["80583685"].fields["condition"] == "new"
+        assert listings["80583685"].fields["seller_type"] == "business"
+        assert listings["80583686"].fields["condition"] == "used"
+        assert listings["80583686"].fields["seller_type"] == "private"
+
+    def test_wanted_and_hidden_ads_are_skipped(self, listings):
+        assert set(listings) == {"80583685", "80583686", "80583688"}
+
+    def test_price_on_request_has_no_price(self, listings):
+        fields = listings["80583688"].fields
+        assert fields["price_value"] is None
+        assert fields["negotiable"] is True
+        assert "price_suspicious" not in fields
+
+    def test_coordinates_are_not_a_place_name(self, listings):
+        assert listings["80583686"].fields["location"] is None
+
+    def test_promotion_level_is_kept_but_not_trusted(self, listings):
+        fields = listings["80583685"].fields
+        assert fields["is_sponsored"] is False
+        assert fields["source_attributes"]["sponsored_level"] == 2
+
+    def test_image_urls_are_decoded(self, listings):
+        assert listings["80583685"].fields["images"][0] == "https://cdn.olx.ba/1.webp"
+
+
+class TestRebuiltSite:
+    """Pages of the site OLX launched in late 2026."""
+
+    @pytest.fixture()
+    def page(self, olx_source_config):
+        import asyncio as _a
+
+        adapter = make_adapter(
+            olx_source_config, lambda url: _resp(_read("results_rebuilt_site.html"))
+        )
+        result = _a.run(adapter.fetch_raw_listings(max_pages=1))
+        assert result.errors == []
+        return {r.listing_id: r for r in result.listings}
+
+    def test_rentals_are_skipped(self, page):
+        assert set(page) == {"90000001", "90000002", "90000003", "90000005"}
+
+    def test_listing_fields(self, page):
+        listing = page["90000001"]
+        assert listing.title == "ThinkPad T14 i5-1135G7"
+        assert listing.url == "https://www.olx.ba/artikal/ad-90000001"
+        assert listing.fields["price_value"] == 799.0  # not the crossed-out 999
+        assert listing.fields["condition"] == "used"
+        assert listing.fields["seller_type"] == "business"
+        assert listing.fields["images_count"] == 2
+        assert listing.fields["is_sponsored"] is False
+        assert listing.fields["posted_text"].startswith("2026-12-11T")
+
+    def test_private_seller_with_a_place(self, page):
+        fields = page["90000002"].fields
+        assert (fields["seller_type"], fields["location"]) == ("private", "Tuzla")
+        assert fields["price_value"] == 1200.0
+
+    @pytest.mark.parametrize("listing_id", ["90000003", "90000005"])
+    def test_hidden_price_and_auction_bid_are_not_prices(self, page, listing_id):
+        assert page[listing_id].fields["price_value"] is None
+
+    def test_specs_stated_in_the_ad_form_are_used(self, page, olx_source_config, base_config_dict):
+        from src.config import AppConfig
+        from src.services.listing_parser import ListingParser
+
+        parser = ListingParser(AppConfig.model_validate(base_config_dict))
+        listing = parser.parse([page["90000001"]], olx_source_config).listings[0]
+        assert listing.parsed_specs.ram_gb == 16
+        assert listing.parsed_specs.storage_gb == 512
+        auction = parser.parse([page["90000005"]], olx_source_config).listings[0]
+        assert auction.price is None
+
+    def test_page_number_is_checked(self, olx_source_config):
+        import asyncio as _a
+
+        # The site answers every request with its first page.
+        adapter = make_adapter(
+            olx_source_config, lambda url: _resp(_read("results_rebuilt_site.html"))
+        )
+        result = _a.run(adapter.fetch_raw_listings(max_pages=3))
+        assert len(adapter.requests) == 2
+        assert any("repeated" in e for e in result.errors)
+
+    @pytest.mark.parametrize("table", ['[{"data":1},{}]', "[]", "{broken", '[{"data":9}]', '[["Ref"]]'])
+    def test_damaged_payload_is_an_error(self, olx_source_config, table):
+        import asyncio as _a
+
+        html = f'<script id="__NUXT_DATA__">{table}</script>'
+        adapter = make_adapter(olx_source_config, lambda url: _resp(html))
+        result = _a.run(adapter.fetch_raw_listings(max_pages=1))
+        assert result.completed is False
+        assert any("not recognised" in e for e in result.errors)
+
+
+class TestUnreadablePages:
+    @pytest.mark.asyncio
+    async def test_challenge_page_is_reported_as_blocked(self, olx_source_config):
+        adapter = make_adapter(
+            olx_source_config,
+            lambda url: _resp("<html><title>Just a moment...</title></html>"),
+        )
+        result = await adapter.fetch_raw_listings()
+        assert result.blocked is True
+        assert result.completed is False
+        assert result.pages_fetched == 1
+        assert any("bot-check" in e for e in result.errors)
+
+    @pytest.mark.asyncio
+    async def test_page_without_payload_is_an_error(self, olx_source_config):
+        adapter = make_adapter(olx_source_config, lambda url: _resp("<html></html>"))
+        result = await adapter.fetch_raw_listings()
+        assert result.blocked is False
+        assert result.completed is False
+        assert any("not recognised" in e for e in result.errors)
+
+    @pytest.mark.asyncio
+    async def test_payload_without_results_is_an_error(self, olx_source_config):
+        adapter = make_adapter(
+            olx_source_config,
+            lambda url: _resp("<script>window.__NUXT__={state:{}};</script>"),
+        )
+        result = await adapter.fetch_raw_listings()
+        assert result.completed is False
+        assert any("not recognised" in e for e in result.errors)
+
+    @pytest.mark.asyncio
+    async def test_missing_page_is_not_retried(self, olx_source_config):
+        calls: list[str] = []
+
+        def handler(url: str) -> httpx.Response:
+            calls.append(url)
+            return _resp("", status=404)
+
+        adapter = make_adapter(olx_source_config, handler)
+        result = await adapter.fetch_raw_listings(max_pages=1)
+        assert len(calls) == 1
+        assert result.completed is False
+
+
+class TestConfiguredPoliteness:
+    def test_retry_and_timeout_come_from_config(self, olx_source_config):
+        from src.config import RetryConfig
+
+        cfg = olx_source_config.model_copy(
+            update={
+                "retry": RetryConfig(max_retries=1, backoff_seconds=[2.0]),
+                "request_timeout_seconds": 42.0,
+            }
+        )
+        adapter = OlxAdapter(cfg)
+        assert adapter._retry_budget() == 1
+        assert adapter.backoff_delays == (2.0,)
+        assert adapter.async_client.timeout.read == 42.0
+
+
 class TestPaginationBehavior:
     @pytest.mark.asyncio
     async def test_stops_at_max_pages(self, olx_source_config):
         calls: list[str] = []
 
-        def handler(url: str) -> FakeCffiResponse:
+        def handler(url: str) -> httpx.Response:
             calls.append(url)
             return _resp(_read("results_page1.html"))
 
         adapter = make_adapter(olx_source_config, handler)
-        result = await adapter.fetch_raw_listings()  # config max_pages=3
-        assert len(calls) == 3
-        assert result.pages_fetched == 3
-        assert len(result.listings) == 15  # 5 per page × 3, dedup keeps cross-page dupes out? see below
-        # same ids repeat across pages → dedup within one page only; batch may repeat
+        result = await adapter.fetch_raw_listings(max_pages=1)
+        assert len(calls) == 1
+        assert result.pages_fetched == 1
+        assert len(result.listings) == 5
         assert result.completed is True
+        assert result.exhausted is False  # more pages may exist
+
+    @pytest.mark.asyncio
+    async def test_repeated_page_stops_and_is_reported(self, olx_source_config):
+        """OLX answers an unknown page parameter with page 1 again."""
+        adapter = make_adapter(
+            olx_source_config, lambda url: _resp(_read("results_page1.html"))
+        )
+        result = await adapter.fetch_raw_listings()  # config max_pages=3
+        assert result.pages_fetched == 2
+        assert len(result.listings) == 5  # nothing counted twice
+        assert result.completed is False
+        assert any("repeated" in e for e in result.errors)
+
+    @pytest.mark.asyncio
+    async def test_stops_at_last_page_of_catalogue(self, olx_source_config):
+        html = _read("results_hoisted.html").replace("last_page:674", "last_page:1")
+        adapter = make_adapter(olx_source_config, lambda url: _resp(html))
+        result = await adapter.fetch_raw_listings()
+        assert result.pages_fetched == 1
+        assert result.completed is True
+        assert result.exhausted is True
 
     @pytest.mark.asyncio
     async def test_stops_on_empty_page(self, olx_source_config):
         calls: list[str] = []
 
-        def handler(url: str) -> FakeCffiResponse:
+        def handler(url: str) -> httpx.Response:
             calls.append(url)
-            if "stranica=2" in url:
+            if "page=2" in url:
                 return _resp(_read("empty_page.html"))
             return _resp(_read("results_page1.html"))
 
@@ -338,9 +490,9 @@ class TestPoliteness:
     async def test_block_signal_stops_pagination(self, olx_source_config):
         calls: list[str] = []
 
-        def handler(url: str) -> FakeCffiResponse:
+        def handler(url: str) -> httpx.Response:
             calls.append(url)
-            if "stranica=2" in url:
+            if "page=2" in url:
                 return _resp("", status=429, headers={"Retry-After": "60"})
             return _resp(_read("results_page1.html"))
 
@@ -350,13 +502,13 @@ class TestPoliteness:
         assert result.completed is False
         assert any("blocked" in e for e in result.errors)
         # no further pages requested after the block
-        assert not any("stranica=3" in c for c in calls)
+        assert not any("page=3" in c for c in calls)
         assert len(result.listings) == 5  # partial results preserved
 
     @pytest.mark.asyncio
     async def test_rate_limiter_paces_requests(self, olx_source_config):
-        def handler(url: str) -> FakeCffiResponse:
-            if "stranica=1" in url or "stranica" not in url:
+        def handler(url: str) -> httpx.Response:
+            if "page=" not in url:
                 return _resp(_read("results_page1.html"))
             return _resp(_read("empty_page.html"))
 
@@ -372,23 +524,15 @@ class TestPoliteness:
 
     @pytest.mark.asyncio
     async def test_transport_errors_are_retried_then_recorded(self, olx_source_config):
-        from curl_cffi import CurlError
+        def handler(url: str) -> httpx.Response:
+            raise httpx.ConnectError("connection reset")
 
-        attempts: list[int] = []
-
-        class FlakySession(FakeAsyncSession):
-            async def request(self, method, url, **kw):
-                attempts.append(1)
-                raise CurlError("connection reset")
-
-        adapter = make_adapter(
-            olx_source_config, lambda url: _resp(""), backoff_delays=(0.0, 0.0, 0.0)
-        )
-        adapter._own_async_session = FlakySession(lambda url: _resp(""))
+        adapter = make_adapter(olx_source_config, handler, backoff_delays=(0.0, 0.0, 0.0))
         result = await adapter.fetch_raw_listings(max_pages=1)
         # retry_async semantics: initial attempt + max_retries backoff attempts
-        assert len(attempts) == 4          # 1 + 3 (config RetryConfig.max_attempts)
+        assert len(adapter.requests) == 4          # 1 + 3 (config RetryConfig.max_retries)
         assert result.skipped_pages == 1
+        assert result.completed is False
         assert any("fetch failed" in e for e in result.errors)
 
     @pytest.mark.asyncio

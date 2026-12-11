@@ -141,7 +141,7 @@ async def test_successful_run_counts(base_config_dict):
     storage = DictStorage()
     adapters = {"olx_ba": FakeAdapter(listings=two_raw())}
     sched = scheduler_for(cfg, storage, adapters=adapters,
-                          score_provider_factory=provider_map({"intel core i5-8350u": 6.5}))
+                          score_provider_factory=provider_map({"intel core i5-8350u": 65.0}))
 
     result = await sched.run_once()
 
@@ -264,7 +264,7 @@ async def test_one_source_failure_does_not_block_another(base_config_dict):
     sched = scheduler_for(
         cfg, storage,
         adapters={"olx_ba": FakeAdapter(listings=two_raw()), "laptopi_ba": boom},
-        score_provider_factory=provider_map({"intel core i5-8350u": 6.5}),
+        score_provider_factory=provider_map({"intel core i5-8350u": 65.0}),
     )
 
     result = await sched.run_once()
@@ -318,11 +318,9 @@ async def test_invalid_raw_listing_recorded_not_fatal(base_config_dict):
 async def test_accessory_title_is_parsed_but_flagged_and_never_notified(base_config_dict):
     """The parser keeps accessory ads (warning + is_accessory flag) rather than
     dropping them; the scheduler must at least never treat one as a deal."""
-    # Accessory ads fall back to the neutral 50.0 baseline; keep them below
-    # the alerting threshold via the per-profile override.
-    cfg = make_app_cfg(base_config_dict, profiles=[profile_dict(notify_min_score=55.0)])
+    cfg = make_app_cfg(base_config_dict, notification={"minimum_score": 0.0})
     storage = DictStorage()
-    acc = make_raw_listing("A1", "Laptop baterij nova", 50)
+    acc = make_raw_listing("A1", "Laptop baterij nova", 50, cpu="", ram_gb=0, storage_gb=0)
     sched = scheduler_for(cfg, storage, adapters={"olx_ba": FakeAdapter(listings=[acc])},
                           notifier=RecordingNotifier())
 
@@ -503,10 +501,8 @@ async def test_score_provider_factory_failure_degrades_to_none(base_config_dict)
 async def test_cache_only_provider_reads_storage_cache(base_config_dict):
     cfg = make_app_cfg(base_config_dict)
     storage = DictStorage()
-    # Cache payload on the NanoReview native 0-10 scale; the scoring engine
-    # normalizes it onto the internal 0-100 scale (6.5 -> 65.0).
     storage.cache_put("cpu::intel core i5-8350u", "cpu", "Intel Core i5-8350u",
-                      {"kind": "cpu", "query_name": "Intel Core i5-8350U", "score": 6.5})
+                      {"kind": "cpu", "query_name": "Intel Core i5-8350U", "score": 65.0})
     sched = scheduler_for(cfg, storage, adapters={"olx_ba": FakeAdapter(listings=two_raw())})
     result = await sched.run_once()
     scored = {sl.listing.listing_id: sl for pr in result.profile_results for sl in pr.scored}
@@ -518,10 +514,10 @@ async def test_cache_only_provider_reads_storage_cache(base_config_dict):
 async def test_nanoreview_warmup_populates_cache_for_scoring(base_config_dict):
     """End-to-end seam: injected service resolves names -> scheduler persists
     them into the storage cache -> the default cache-only provider reads them
-    back during scoring (native 0-10 payload scaled to internal 0-100)."""
+    back during scoring."""
     cfg = make_app_cfg(base_config_dict)
     storage = DictStorage()
-    nr = FakeNanoReviewService(mode="ok", cpu_score=6.5, gpu_score=5.5)
+    nr = FakeNanoReviewService(mode="ok", cpu_score=65.0, gpu_score=55.0)
     sched = scheduler_for(cfg, storage,
                           adapters={"olx_ba": FakeAdapter(listings=two_raw())},
                           nr=nr)  # no score_provider_factory -> _CacheScoreProvider
@@ -549,16 +545,13 @@ async def test_new_high_score_produces_candidate_low_score_does_not(base_config_
     sched = scheduler_for(cfg, storage,
                           adapters={"olx_ba": FakeAdapter(listings=[hot, cold])},
                           notifier=notifier,
-                          score_provider_factory=provider_map({"intel core i5-8350u": 6.5}))
+                          score_provider_factory=provider_map({"intel core i5-8350u": 65.0}))
 
     result = await sched.run_once()
 
     ids = {c.listing.listing_id for c in result.notification_candidates}
     assert "HOT" in ids
-    # NOTE: with the offline fakes every valid laptop scores identically
-    # (~58.6 — the scoring engine ignores raw price), so COLD also clears the
-    # lowered suite threshold of 50. The discriminating assertion is the sort
-    # order: candidates are ranked by final_score descending.
+    assert "COLD" not in ids
     cand = result.notification_candidates[0]
     assert cand.event_type == "new_deal"
     assert cand.profile_name == "Best Value Laptop"
@@ -579,7 +572,7 @@ async def test_threshold_from_notification_config_is_used(base_config_dict):
     storage = DictStorage()
     sched = scheduler_for(cfg, storage,
                           adapters={"olx_ba": FakeAdapter(listings=[make_raw_listing("L1", "T480", 600)])},
-                          score_provider_factory=provider_map({"intel core i5-8350u": 6.5}))
+                          score_provider_factory=provider_map({"intel core i5-8350u": 65.0}))
     result = await sched.run_once()
     assert result.notification_candidates == []  # nothing clears 99
 
@@ -591,12 +584,10 @@ async def test_per_profile_threshold_when_present(base_config_dict):
     storage = DictStorage()
     sched = scheduler_for(cfg, storage,
                           adapters={"olx_ba": FakeAdapter(listings=[make_raw_listing("L1", "T480", 600)])},
-                          score_provider_factory=provider_map({"intel core i5-8350u": 6.5}))
+                          score_provider_factory=provider_map({"intel core i5-8350u": 65.0}))
     result = await sched.run_once()
-    # AppConfig has no per-profile notify field today -> falls back sensibly.
-    # Candidate should still respect app minimum (75) or default 75.
-    for c in result.notification_candidates:
-        assert c.final_score >= 75.0
+    assert result.scored_count == 1
+    assert result.notification_candidates == []  # above the app-wide 50, below its own 90
 
 
 # --------------------------------------------------------------------------- #
@@ -612,7 +603,7 @@ async def test_dry_run_builds_candidates_but_sends_nothing(base_config_dict):
     sched = scheduler_for(cfg, storage,
                           adapters={"olx_ba": FakeAdapter(listings=[make_raw_listing("L1", "T480", 600)])},
                           notifier=notifier,
-                          score_provider_factory=provider_map({"intel core i5-8350u": 6.5}))
+                          score_provider_factory=provider_map({"intel core i5-8350u": 65.0}))
 
     result = await sched.run_once(dry_run=True)
 
@@ -638,7 +629,7 @@ async def test_notifier_failure_recorded_run_completes(base_config_dict):
     sched = scheduler_for(cfg, storage,
                           adapters={"olx_ba": FakeAdapter(listings=[make_raw_listing("L1", "T480", 600)])},
                           notifier=FailingNotifier(),
-                          score_provider_factory=provider_map({"intel core i5-8350u": 6.5}))
+                          score_provider_factory=provider_map({"intel core i5-8350u": 65.0}))
 
     result = await sched.run_once()
 
@@ -657,7 +648,7 @@ async def test_async_notifier_is_awaited(base_config_dict):
     sched = scheduler_for(cfg, storage,
                           adapters={"olx_ba": FakeAdapter(listings=[make_raw_listing("L1", "T480", 600)])},
                           notifier=notifier,
-                          score_provider_factory=provider_map({"intel core i5-8350u": 6.5}))
+                          score_provider_factory=provider_map({"intel core i5-8350u": 65.0}))
     result = await sched.run_once()
     assert result.notifications_sent >= 1
     assert len(notifier.sent) == result.notifications_sent
@@ -669,7 +660,7 @@ async def test_no_notifier_yields_warning(base_config_dict):
     storage = DictStorage()
     sched = scheduler_for(cfg, storage,
                           adapters={"olx_ba": FakeAdapter(listings=[make_raw_listing("L1", "T480", 600)])},
-                          score_provider_factory=provider_map({"intel core i5-8350u": 6.5}))
+                          score_provider_factory=provider_map({"intel core i5-8350u": 65.0}))
     result = await sched.run_once()
     assert result.notification_candidates
     assert any("no notifier configured" in w for w in result.warnings)
@@ -732,9 +723,8 @@ async def test_sqlite_integration_scores_history_and_run_log(base_config_dict, t
     cfg = make_app_cfg(base_config_dict)
     db = Storage(tmp_path / "deals.db")
     try:
-        # Native NanoReview 0-10 rating; engine scales to internal 0-100.
         db.cache_put("cpu::intel core i5-8350u", "cpu", "Intel Core i5-8350U",
-                     {"kind": "cpu", "query_name": "Intel Core i5-8350U", "score": 6.5,
+                     {"kind": "cpu", "query_name": "Intel Core i5-8350U", "score": 65.0,
                       "confidence": "high"})
         sched = scheduler_for(cfg, db,
                               adapters={"olx_ba": FakeAdapter(listings=two_raw())},
@@ -769,7 +759,7 @@ async def test_storage_without_score_history_reports_gap(base_config_dict):
     storage2 = NoHistory()
     sched = scheduler_for(cfg, storage2,
                           adapters={"olx_ba": FakeAdapter(listings=[make_raw_listing("L1", "T480", 600)])},
-                          score_provider_factory=provider_map({"intel core i5-8350u": 6.5}))
+                          score_provider_factory=provider_map({"intel core i5-8350u": 65.0}))
     result = await sched.run_once()
     assert any("score-history" in w for w in result.warnings)
     assert result.scored_count == 1  # results kept in RunResult despite gap
@@ -834,3 +824,334 @@ def test_start_loop_requires_apscheduler_or_raises(base_config_dict):
 
 def test_adapter_registry_has_olx():
     assert ADAPTER_REGISTRY["olx"] is OlxAdapter
+
+
+# --------------------------------------------------------------------------- #
+# Regressions: what used to keep deals from ever being announced
+# --------------------------------------------------------------------------- #
+
+
+def sqlite_scheduler(cfg, db, listings, *, notifier=None, now=NOW, **fake) -> PipelineScheduler:
+    return PipelineScheduler(
+        cfg, db,
+        adapter_factory=adapter_map_factory({"olx_ba": FakeAdapter(listings=listings, **fake)}),
+        notifier=notifier,
+        now_fn=lambda: now,
+    )
+
+
+@pytest.fixture()
+def db(tmp_path):
+    with Storage(tmp_path / "deals.db") as storage:
+        yield storage
+
+
+@pytest.mark.asyncio
+async def test_price_drop_is_announced(base_config_dict, db):
+    cfg = make_app_cfg(base_config_dict, notification={"minimum_score": 0.0})
+    notifier = RecordingNotifier()
+    for price in (800, 600):
+        result = await sqlite_scheduler(
+            cfg, db, [make_raw_listing("L1", "ThinkPad T480", price)], notifier=notifier
+        ).run_once()
+    assert result.price_drops == 1
+    assert [c.event_type for c in notifier.sent] == ["new_deal", "price_drop"]
+    assert "dropped 25.0%" in notifier.sent[-1].reason_summary
+    assert db.recent_runs()[0]["price_changes"] == 1
+
+
+@pytest.mark.asyncio
+async def test_small_price_drop_is_not_announced(base_config_dict, db):
+    cfg = make_app_cfg(base_config_dict, notification={"minimum_score": 0.0})
+    for price in (800, 790):  # 1.25 %, below min_price_drop_percent = 5
+        result = await sqlite_scheduler(
+            cfg, db, [make_raw_listing("L1", "ThinkPad T480", price)], notifier=RecordingNotifier()
+        ).run_once()
+    assert result.price_drops == 1
+    assert result.notification_candidates == []
+
+
+@pytest.mark.asyncio
+async def test_repeated_price_drops_respect_the_cooldown(base_config_dict, db):
+    from src.services.notification_service import NotificationService
+
+    cfg = make_app_cfg(base_config_dict, notification={"minimum_score": 0.0})
+    now = datetime.now(timezone.utc)  # the history is stamped with the real time
+    events = []
+    for price in (800, 700, 600):
+        result = await sqlite_scheduler(
+            cfg, db, [make_raw_listing("L1", "ThinkPad T480", price)],
+            notifier=NotificationService(cfg, db), now=now,
+        ).run_once()
+        events.append([c.event_type for c in result.notification_candidates])
+    assert events == [["new_deal"], ["price_drop"], []]
+
+
+@pytest.mark.asyncio
+async def test_notification_history_is_written_once(base_config_dict, db):
+    from src.services.notification_service import NotificationService
+
+    cfg = make_app_cfg(base_config_dict, notification={"minimum_score": 0.0})
+    result = await sqlite_scheduler(
+        cfg, db, [make_raw_listing("L1", "ThinkPad T480", 600)],
+        notifier=NotificationService(cfg, db),
+    ).run_once()
+    assert result.notifications_sent == 1
+    assert [h["channel"] for h in db.notification_history("L1")] == ["console"]
+
+
+@pytest.mark.asyncio
+async def test_undelivered_notification_is_not_counted_as_sent(base_config_dict, db):
+    from src.services.notification_service import NotificationService
+
+    cfg = make_app_cfg(base_config_dict, notification={"minimum_score": 0.0})
+    result = await sqlite_scheduler(
+        cfg, db, [make_raw_listing("L1", "ThinkPad T480", 600)],
+        notifier=NotificationService(cfg, db, channels=["email"]),
+    ).run_once()
+    assert result.notifications_sent == 0
+    assert any("no notification channel" in e for e in result.errors)
+
+
+@pytest.mark.asyncio
+async def test_batch_mode_sends_one_summary(base_config_dict, db, caplog):
+    from src.services.notification_service import NotificationService
+
+    cfg = make_app_cfg(
+        base_config_dict, notification={"minimum_score": 0.0, "batch_notifications": True}
+    )
+    with caplog.at_level(logging.INFO, logger="olx_tracker.notifier"):
+        result = await sqlite_scheduler(
+            cfg, db, two_raw(), notifier=NotificationService(cfg, db)
+        ).run_once()
+    assert result.notifications_sent == 2
+    assert caplog.text.count("deal notification") == 1
+    assert "2 OLX deals found" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_listing_below_one_profiles_threshold_can_pass_anothers(base_config_dict, db):
+    strict = profile_dict(name="Strict", notify_min_score=95.0)
+    relaxed = profile_dict(name="Relaxed", notify_min_score=10.0)
+    cfg = make_app_cfg(
+        {**base_config_dict, "scoring": {"default_profile": "Strict"}}, profiles=[strict, relaxed]
+    )
+    result = await sqlite_scheduler(
+        cfg, db, [make_raw_listing("L1", "ThinkPad T480", 600)], notifier=RecordingNotifier()
+    ).run_once()
+    assert [c.profile_name for c in result.notification_candidates] == ["Relaxed"]
+
+
+@pytest.mark.asyncio
+async def test_minimum_hardware_score_is_respected(base_config_dict):
+    for minimum, expected in ((60.0, 1), (70.0, 0)):
+        cfg = make_app_cfg(
+            base_config_dict,
+            notification={"minimum_score": 0.0, "minimum_nanoreview_cpu_score": minimum},
+        )
+        result = await scheduler_for(
+            cfg, DictStorage(),
+            adapters={"olx_ba": FakeAdapter(listings=[make_raw_listing("L1", "T480", 600)])},
+            notifier=RecordingNotifier(),
+            score_provider_factory=provider_map({"intel core i5-8350u": 65.0}),
+        ).run_once()
+        assert len(result.notification_candidates) == expected
+
+
+@pytest.mark.asyncio
+async def test_seen_listing_can_be_announced_when_allowed(base_config_dict, db):
+    listing = [make_raw_listing("L1", "ThinkPad T480", 600)]
+    strict = make_app_cfg(base_config_dict, notification={"minimum_score": 99.0})
+    await sqlite_scheduler(strict, db, listing, notifier=RecordingNotifier()).run_once()
+
+    for only_new, expected in ((True, 0), (False, 1)):
+        cfg = make_app_cfg(
+            base_config_dict,
+            notification={"minimum_score": 0.0, "notify_only_new_listings": only_new},
+        )
+        result = await sqlite_scheduler(cfg, db, listing, notifier=RecordingNotifier()).run_once()
+        assert len(result.notification_candidates) == expected
+
+
+@pytest.mark.asyncio
+async def test_repost_of_an_announced_ad_is_not_announced_again(base_config_dict, db):
+    cfg = make_app_cfg(base_config_dict, notification={"minimum_score": 0.0})
+    for listing_id, title in (("L1", "ThinkPad T480"), ("L2", "Thinkpad T480!")):
+        result = await sqlite_scheduler(
+            cfg, db, [make_raw_listing(listing_id, title, 600)], notifier=RecordingNotifier()
+        ).run_once()
+        assert result.new_listings == 1
+    assert result.notification_candidates == []
+
+
+@pytest.mark.asyncio
+async def test_hardware_scores_of_the_real_service_reach_the_scorer(base_config_dict, db):
+    from src.services.nanoreview_service import HardwareScore
+
+    class Service(FakeNanoReviewService):
+        async def resolve_cpu(self, cpu):
+            return HardwareScore(
+                kind="cpu", query_name=cpu.normalized_name, score=41.0,
+                source="internal_benchmark", confidence="low",
+            )
+
+    cfg = make_app_cfg(base_config_dict)
+    sched = sqlite_scheduler(cfg, db, [make_raw_listing("L1", "ThinkPad T480", 600)])
+    sched.nanoreview_service = Service(mode="empty")
+    result = await sched.run_once()
+    assert result.profile_results[0].scored[0].component_scores["nanoreview_cpu_score"] == 41.0
+    stored = db.top_scores("Best Value Laptop")[0]
+    assert stored["nanoreview_cpu_score"] == 41.0
+    assert stored["hardware_data_source"] == "heuristic"
+
+
+@pytest.mark.asyncio
+async def test_one_failed_lookup_does_not_stop_the_others(base_config_dict):
+    class Flaky(FakeNanoReviewService):
+        async def resolve_cpu(self, cpu):
+            if "8350" in cpu.normalized_name:
+                raise RuntimeError("down")
+            return await super().resolve_cpu(cpu)
+
+    result = await scheduler_for(
+        make_app_cfg(base_config_dict), DictStorage(),
+        adapters={"olx_ba": FakeAdapter(listings=two_raw())}, nr=Flaky(),
+    ).run_once()
+    scores = {
+        sl.listing.listing_id: sl.component_scores["nanoreview_cpu_score"]
+        for sl in result.profile_results[0].scored
+    }
+    assert scores["L1"] is None
+    assert any(v == 65.0 for v in scores.values()) or scores["L2"] is None
+    assert any("warm-up incomplete" in w for w in result.warnings)
+
+
+@pytest.mark.asyncio
+async def test_no_listings_is_not_a_success(base_config_dict, db):
+    result = await sqlite_scheduler(
+        make_app_cfg(base_config_dict), db, [], errors=["page not recognised"]
+    ).run_once()
+    assert result.status != "success"
+    assert "page not recognised" in db.recent_runs()[0]["errors_json"]
+
+
+@pytest.mark.asyncio
+async def test_partial_fetch_expires_nothing(base_config_dict, db):
+    cfg = make_app_cfg(base_config_dict)
+    await sqlite_scheduler(cfg, db, two_raw()).run_once()
+    result = await sqlite_scheduler(cfg, db, two_raw()[:1], errors=["page 2 lost"]).run_once()
+    assert result.status == "partial"
+    assert result.inactive_marked == 0
+    assert db.count_active_listings() == 2
+
+
+@pytest.mark.asyncio
+async def test_listing_pushed_off_the_first_pages_stays_active(base_config_dict, db):
+    class FirstPages(FakeAdapter):
+        async def fetch_raw_listings(self, **kw):
+            fetched = await super().fetch_raw_listings(**kw)
+            fetched.exhausted = False
+            return fetched
+
+    cfg = make_app_cfg(base_config_dict)
+    await sqlite_scheduler(cfg, db, two_raw()).run_once()
+    today = datetime.now(timezone.utc)
+    for days, active in ((1, 2), (8, 1)):
+        sched = PipelineScheduler(
+            cfg, db, now_fn=lambda: today + timedelta(days=days),
+            adapter_factory=adapter_map_factory({"olx_ba": FirstPages(listings=two_raw()[:1])}),
+        )
+        if days == 8:  # L1 is seen again just before
+            db._conn.execute(
+                "UPDATE listings SET last_seen_at = ? WHERE listing_id = 'L1'",
+                ((today + timedelta(days=8)).isoformat(timespec="seconds"),),
+            )
+        await sched.run_once()
+        assert db.count_active_listings() == active
+
+
+@pytest.mark.asyncio
+async def test_earlier_listings_are_scored_again(base_config_dict, db):
+    generous = make_app_cfg(base_config_dict, profiles=[profile_dict(filters={"price_max": 900})])
+    await sqlite_scheduler(generous, db, two_raw()).run_once()  # 700 and 800 BAM
+    assert len(db.top_scores("Best Value Laptop")) == 2
+
+    tight = make_app_cfg(base_config_dict, profiles=[profile_dict(filters={"price_max": 750})])
+    sched = sqlite_scheduler(tight, db, two_raw()[:1], errors=["page 2 lost"])
+    await sched.run_once()
+    assert [s["listing_id"] for s in db.top_scores("Best Value Laptop")] == ["L1"]
+
+
+@pytest.mark.asyncio
+async def test_profile_mode_is_used(base_config_dict):
+    cfg = make_app_cfg(base_config_dict, profiles=[profile_dict(mode="cheapest_acceptable")])
+    result = await scheduler_for(
+        cfg, DictStorage(), adapters={"olx_ba": FakeAdapter(listings=two_raw())}
+    ).run_once()
+    assert result.profile_results[0].mode == "cheapest_acceptable"
+
+
+@pytest.mark.asyncio
+async def test_stored_weights_are_the_profiles_own(base_config_dict, db):
+    cfg = make_app_cfg(base_config_dict, profiles=[profile_dict(weights={"price_value": 3, "ram": 1})])
+    await sqlite_scheduler(cfg, db, two_raw()[:1]).run_once()
+    import json
+
+    components = json.loads(db.top_scores("Best Value Laptop")[0]["components_json"])
+    assert {c["key"]: c["weight_pct"] for c in components} == {"price_value": 75.0, "ram": 25.0}
+
+
+@pytest.mark.asyncio
+async def test_adapters_are_closed(base_config_dict):
+    closed = []
+
+    class Closing(FakeAdapter):
+        async def aclose(self):
+            closed.append(True)
+
+    for adapter in (Closing(listings=two_raw()), Closing(raise_on_fetch=RuntimeError("x"))):
+        await scheduler_for(
+            make_app_cfg(base_config_dict), DictStorage(), adapters={"olx_ba": adapter}
+        ).run_once()
+    assert closed == [True, True]
+
+
+@pytest.mark.asyncio
+async def test_loop_starts_at_once_and_follows_the_interval(base_config_dict):
+    from src.services.scheduler import LOOP_JOB_ID, start_loop
+
+    storage = DictStorage()
+    sched = scheduler_for(
+        make_app_cfg(base_config_dict), storage,
+        adapters={"olx_ba": FakeAdapter(listings=two_raw())},
+    )
+    loop = start_loop(sched)
+    try:
+        for _ in range(100):
+            if storage.run_logs:
+                break
+            await asyncio.sleep(0.02)
+        assert len(storage.run_logs) == 1
+
+        sched.update_config(make_app_cfg({**base_config_dict, "check_interval_minutes": 45}))
+        assert loop.get_job(LOOP_JOB_ID).trigger.interval == timedelta(minutes=45)
+    finally:
+        loop.shutdown(wait=False)
+
+
+@pytest.mark.asyncio
+async def test_a_source_that_blocked_the_app_is_left_alone(base_config_dict, db):
+    from src.services.scheduler import BLOCK_PAUSE
+
+    cfg = make_app_cfg(base_config_dict)
+    sched = sqlite_scheduler(cfg, db, [], blocked=True)
+    adapter = sched.adapter_factory(cfg.sources[0])
+    await sched.run_once()
+    result = await sched.run_once()
+    assert adapter.fetch_calls == 1
+    assert result.status == "partial"
+    assert any("blocked the app" in e for e in result.errors)
+
+    sched._now_fn = lambda: NOW + BLOCK_PAUSE
+    await sched.run_once()
+    assert adapter.fetch_calls == 2

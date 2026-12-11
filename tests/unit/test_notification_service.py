@@ -493,3 +493,56 @@ def test_format_price_variants():
     assert format_price(750.0, "BAM") == "750 BAM"
     assert format_price(499.99, "EUR") == "499.99 EUR" if 499.99 != int(499.99) else True
     assert format_price(None, "BAM") == "price N/A"
+
+
+def test_message_states_when_the_ad_was_posted():
+    from datetime import timedelta
+
+    listing = make_listing(posted_at=datetime.now(timezone.utc) - timedelta(minutes=18, seconds=5))
+    assert "Posted: 18 minutes ago" in format_notification_message(make_candidate(listing=listing))
+
+
+@pytest.mark.parametrize(
+    ("minutes", "expected"),
+    [(0, "just now"), (1, "1 minute ago"), (60, "1 hour ago"), (2879, "47 hours ago"), (4320, "3 days ago")],
+)
+def test_format_age(minutes, expected):
+    from datetime import timedelta
+
+    from src.utils.formatters import format_age
+
+    assert format_age(NOW - timedelta(minutes=minutes), NOW) == expected
+
+
+@pytest.mark.asyncio
+async def test_failed_channel_is_reported_even_if_another_delivered(telegram_env):
+    async with NotificationService(
+        make_app_cfg(), FakeStorage(), channels=["console", "telegram"],
+        http_client=tg_client(lambda request: httpx.Response(500)),
+    ) as svc:
+        report = await svc.notify_all([make_candidate()])
+    assert report.sent_count == 1
+    assert report.channels_failed == {"telegram": 1}
+
+
+@pytest.mark.asyncio
+async def test_overlong_telegram_message_is_cut(telegram_env):
+    bodies = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(request.read())
+        return httpx.Response(200, json={"ok": True})
+
+    async with NotificationService(
+        make_app_cfg(), FakeStorage(), channels=["telegram"], http_client=tg_client(handler)
+    ) as svc:
+        await svc.notify_batch([make_candidate(listing=make_listing(f"L{i}")) for i in range(60)])
+    import json
+
+    assert len(json.loads(bodies[0])["text"]) == 4096
+
+
+def test_config_update_changes_the_channels():
+    svc = NotificationService(make_app_cfg(), FakeStorage())
+    svc.update_config(make_app_cfg({"channels": ["telegram"]}))
+    assert svc.channels == ["telegram"]

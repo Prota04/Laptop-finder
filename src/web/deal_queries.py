@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 __all__ = [
@@ -42,36 +42,40 @@ SELECT
     l.currency,
     l.total_price_normalized,
     l.condition,
-    l.confidence,
+    s.confidence,
     l.parsed_specs_json,
     s.profile_name,
     s.final_score,
     s.nanoreview_cpu_score,
     s.nanoreview_gpu_score,
+    s.performance_score,
     s.hardware_data_source,
     s.explanation,
     s.components_json,
     s.scored_at
 FROM listings l
 JOIN scores s ON s.id = (
-    SELECT MAX(s2.id)
+    SELECT s2.id
     FROM scores s2
     WHERE s2.source = l.source
       AND s2.listing_id = l.listing_id
+      AND s2.is_current = 1
       {profile_filter}
+    ORDER BY s2.final_score DESC, s2.id DESC
+    LIMIT 1
 )
 {where}
-ORDER BY {order} {direction}, l.last_seen_at DESC
+ORDER BY {order} {direction} NULLS LAST, l.last_seen_at DESC
 LIMIT ?
 """
 
 # Whitelisted ORDER BY expressions — never interpolate raw user input into SQL.
 _SORT_COLUMNS: dict[str, str] = {
     "score": "s.final_score",
-    "price": "COALESCE(l.price_bam, 1e18)",
-    "age": "l.last_seen_at",
-    "cpu_score": "COALESCE(s.nanoreview_cpu_score, -1)",
-    "gpu_score": "COALESCE(s.nanoreview_gpu_score, -1)",
+    "price": "l.price_bam",
+    "age": "-julianday(COALESCE(l.posted_at, l.first_seen_at))",
+    "cpu_score": "s.nanoreview_cpu_score",
+    "gpu_score": "s.nanoreview_gpu_score",
 }
 
 
@@ -87,7 +91,7 @@ def fetch_profile_names(storage: Any) -> list[str]:
     try:
         conn = _connect(storage)
         rows = conn.execute(
-            "SELECT DISTINCT profile_name FROM scores ORDER BY profile_name"
+            "SELECT DISTINCT profile_name FROM scores WHERE is_current = 1 ORDER BY profile_name"
         ).fetchall()
         return [r["profile_name"] for r in rows]
     except sqlite3.Error:
@@ -127,7 +131,10 @@ def fetch_deals(
     include_inactive: bool = False,
     limit: int = 100,
 ) -> list[dict[str, Any]]:
-    """Latest score per listing joined to listing fields, sorted server-side.
+    """Each listing with its current score, sorted server-side.
+
+    Without ``profile_name``, a listing scored by several profiles is shown
+    with its best score.
 
     Returns fully-materialised dicts (specs parsed, age humanized) ready for
     template rendering. Empty DB → empty list.
@@ -135,10 +142,9 @@ def fetch_deals(
     sort_col = _SORT_COLUMNS.get(sort_by, _SORT_COLUMNS["score"])
     direction = "ASC" if str(order).lower() == "asc" else "DESC"
 
-    # Correlated sub-select predicate that scopes "latest score per listing" to
-    # one profile. Without it MAX(id) picks the newest score of *any* profile
-    # and the outer WHERE would then wrongly drop listings scored by several
-    # profiles (combined profile_name + min_score filter bug, PRD §14).
+    # Scopes the score sub-select to one profile. Without it another profile's
+    # score may be picked, and the outer WHERE would then wrongly drop the
+    # listing (combined profile_name + min_score filter, PRD §14).
     profile_filter = ""
     where_parts: list[str] = []
     # Bind order must follow SQL placeholder order: the correlated sub-select
@@ -175,15 +181,12 @@ def fetch_deals(
         d["specs"] = specs
         cpu = specs.get("cpu") or {}
         gpu = specs.get("gpu") or {}
-        d["cpu_name"] = cpu.get("model") or cpu.get("raw") or None
-        d["gpu_name"] = gpu.get("model") or gpu.get("raw") or None
+        d["cpu_name"] = cpu.get("normalized_name") or cpu.get("raw") or None
+        d["gpu_name"] = gpu.get("normalized_name") or gpu.get("raw") or None
         d["ram_gb"] = specs.get("ram_gb")
         d["storage_display"] = _storage_display(specs)
         d["age_display"] = humanize_age(d.get("posted_at") or d.get("first_seen_at"), now)
-        d["is_new"] = bool(
-            d.get("first_seen_at")
-            and d.get("first_seen_at") == d.get("last_seen_at")
-        )
+        d["is_new"] = str(d["first_seen_at"]) >= (now - timedelta(days=1)).isoformat()
         deals.append(d)
     return deals
 

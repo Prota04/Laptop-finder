@@ -8,9 +8,10 @@ candidate is consumed duck-typed so importing here never creates a cycle).
 
 from __future__ import annotations
 
-from typing import Any
+from datetime import datetime, timezone
+from typing import Any, Sequence
 
-__all__ = ["format_notification_message", "format_price"]
+__all__ = ["format_age", "format_notification_digest", "format_notification_message", "format_price"]
 
 
 def _fmt_num(value: float | int | None) -> str:
@@ -45,6 +46,23 @@ def format_price(price: float | None, currency: str | None) -> str:
         rendered = str(price)
     cur = (currency or "").strip()
     return f"{rendered} {cur}".strip()
+
+
+def format_age(posted_at: datetime | None, now: datetime | None = None) -> str:
+    """``'18 minutes ago'`` / ``'3 hours ago'`` / ``'2 days ago'``."""
+    if posted_at is None:
+        return "N/A"
+    if posted_at.tzinfo is None:
+        posted_at = posted_at.replace(tzinfo=timezone.utc)
+    elapsed = (now or datetime.now(timezone.utc)) - posted_at
+    minutes = max(int(elapsed.total_seconds() // 60), 0)
+    if minutes < 1:
+        return "just now"
+    for unit, size in (("day", 2 * 1440), ("hour", 60), ("minute", 1)):
+        if minutes >= size:
+            count = minutes // (1440 if unit == "day" else size)
+            return f"{count} {unit}{'' if count == 1 else 's'} ago"
+    return "just now"
 
 
 def _hardware_scores(candidate: Any) -> tuple[float | None, float | None]:
@@ -113,9 +131,26 @@ def format_notification_message(candidate: Any) -> str:
         f"NanoReview GPU Score: {_fmt_num(gpu)}",
         f"Reason: {reason}",
         f"Location: {location}",
+        f"Posted: {format_age(getattr(listing, 'posted_at', None))}",
         f"Link: {url}",
         f"Event: {event}",
         "",
         f"Matched profile: {profile}",
     ]
+    return "\n".join(lines)
+
+
+def format_notification_digest(candidates: Sequence[Any]) -> str:
+    """One message for a whole run's deals (PRD §13 "periodic summary")."""
+    lines = [f"{len(candidates)} OLX deals found"]
+    for cand in candidates:
+        listing = getattr(cand, "listing", None)
+        price = format_price(getattr(listing, "price", None), getattr(listing, "currency", None))
+        drop = "price drop, " if getattr(cand, "event_type", "") == "price_drop" else ""
+        lines += [
+            "",
+            f"{_fmt_num(getattr(cand, 'final_score', None))}/100 | {price} | "
+            f"{getattr(listing, 'title', None) or '(untitled listing)'}",
+            f"({drop}{getattr(cand, 'profile_name', '?')}) {getattr(listing, 'url', None) or ''}".strip(),
+        ]
     return "\n".join(lines)

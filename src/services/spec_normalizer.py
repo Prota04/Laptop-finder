@@ -1,29 +1,20 @@
 """Spec Normalizer (PRD §8.2, §8.3, §7) — Module 3 of the implementation order.
 
 Pure function module: turns messy listing text into normalized values *before*
-any NanoReview lookup happens. No I/O, no database, no network — trivially
-testable and safe to call from the Parser (Module 6).
+any NanoReview lookup happens. No I/O, no database, no network.
 
-What it normalizes:
-* CPU names      → canonical vendor-prefixed form ("i5 1240p" → "Intel Core i5-1240P",
-                   "r5 5500u" → "AMD Ryzen 5 5500U") with unknown-but-plausible
-                   passthrough flagged for low confidence (PRD §8.3).
-* GPU names      → "rtx3050" → "NVIDIA GeForce RTX 3050 Laptop"; integrated
-                   graphics detected explicitly (PRD §9.1: never assume a GPU
-                   exists just because the title mentions one loosely).
-* RAM / storage  → "16GB DDR4" → 16; "512 ssd m.2" → (512, "SSD"); TB handling;
-                   soldered/dual-channel notes preserved as flags.
-* Prices         → "900 KM", "1.200KM", "950 BAM", "Cijena po dogovoru" → None +
-                   negotiable flag, "Gratis" → 0.0 (PRD §6.2, §17.1).
-* Conditions     → Bosnian/English vocabulary → Condition literal; damage words
-                   ("oštećen ekran", "napuklo kućište") force 'damaged'
-                   (PRD §6.2, §17.2).
-* OS             → Win 10/11, Linux, DOS, "bez OS-a"…
-* Screen/battery/date-time strings incl. Bosnian relative dates ("Danas u 14:32",
-  "Jučer", "Prije 2 sata") (PRD §6.1).
+* CPU names   → canonical vendor-prefixed form ("i5 1240p" → "Intel Core i5-1240P",
+                "r5 5500u" → "AMD Ryzen 5 5500U"). A CPU without a model number
+                keeps its stated generation ("i5 11. gen" → "Intel Core i5 11th Gen").
+* GPU names   → "rtx3050" → "NVIDIA GeForce RTX 3050 Laptop"; integrated graphics
+                are flagged explicitly (PRD §9.1).
+* RAM/storage → "16GB DDR4" → 16; "16/512" → 16 + 512; "1TB NVMe" → (1024, "SSD").
+* Prices      → "1.200 KM" → 1200; "Po dogovoru" → None + negotiable.
+* Condition   → Bosnian/English vocabulary; damage words win (PRD §6.2, §17.2).
+* OS, screen, battery and posted-date strings ("Danas u 14:32", "Prije 2 sata").
 
-Every normalizer returns ``None``/neutral value on failure rather than raising:
-malformed listings must never crash the pipeline (PRD §18).
+Every normalizer returns ``None``/a neutral value instead of raising: malformed
+listings must never crash the pipeline (PRD §18).
 """
 
 from __future__ import annotations
@@ -32,6 +23,7 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from src.models.domain import Condition
 
@@ -46,7 +38,7 @@ class CpuNorm:
     recognized: bool               # matched our known-pattern vocabulary
     family: str | None = None      # e.g. "Intel Core i5", "AMD Ryzen 7"
     generation: int | None = None  # Intel gen / Ryzen series number when derivable
-    integrated_only: bool = False  # e.g. chips where we should not assume dGPU
+    model: str | None = None       # e.g. "8250U"; None for a bare family mention
 
 
 @dataclass(frozen=True)
@@ -54,13 +46,14 @@ class GpuNorm:
     canonical: str | None
     recognized: bool
     is_dedicated: bool | None      # None = unknown/not stated
-    family: str | None = None      # "RTX 30", "GTX 16", "Radeon RX 6", "Iris Xe"
+    family: str | None = None      # "RTX 30", "GTX 16", "RX 6", "Iris Xe"
+    vram_gb: int | None = None
 
 
 @dataclass(frozen=True)
 class StorageNorm:
     capacity_gb: int | None
-    type: str | None               # "SSD" | "HDD" | "hybrid" | None
+    type: str | None               # "SSD" | "HDD" | "hybrid" | "eMMC" | None
     notes: list[str] = field(default_factory=list)
 
 
@@ -77,142 +70,132 @@ class PriceNorm:
 
 _WS_RE = re.compile(r"\s+")
 _PAREN_RE = re.compile(r"\(([^()]*)\)")
-#: C0/C1 control chars, DEL, and the Unicode "control/format/surrogate/private"
-# families that OLX scrapes pick up from HTML entities or mojibake. Kept \t\n\r
-# out of the removal set because \s+ collapsing below handles them uniformly.
+#: Control characters picked up from HTML entities or mojibake (\t\n\r are left
+#: for the whitespace collapse).
 _CTRL_RE = re.compile(r"[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]")
-#: Replacement chars / mojibake artifacts commonly seen in scraped Bosnian text.
-_MOJIBAKE_RE = re.compile(r"[\ufffd\u00a0\u200b\u200e\u200f\ufeff]")
+_MOJIBAKE_RE = re.compile(r"[� ​‎‏﻿]")
 
 
 def clean_text(text: str | None) -> str:
     """Normalize *text* for safe regex matching (PRD §9, §17).
 
-    Steps: accept bytes/None gracefully → NFKC Unicode normalization (so
-    fullwidth digits, ligatures and compatibility decompositions fold to a
-    canonical form) → strip control characters, zero-width joiners and
-    replacement glyphs → map typographic dashes/quotes to ASCII equivalents →
-    collapse whitespace → drop empty parentheses → trim separators.
+    NFKC normalization, control characters and zero-width glyphs removed,
+    typographic dashes/quotes mapped to ASCII, brackets dropped (their content
+    is kept), whitespace collapsed.
     """
     if text is None:
         return ""
     if isinstance(text, bytes):  # tolerate raw bytes from an adapter layer
-        try:
-            text = text.decode("utf-8", errors="replace")
-        except Exception:
-            return ""
-    t = unicodedata.normalize("NFKC", text)
+        text = text.decode("utf-8", errors="replace")
+    t = unicodedata.normalize("NFKC", str(text))
     t = _MOJIBAKE_RE.sub(" ", t)
     t = _CTRL_RE.sub("", t)
-    # Bosnian/EU typography → ASCII so word-boundary regexes behave.
-    t = t.replace("\u2013", "-").replace("\u2014", "-").replace("\u2019", "'")
-    t = t.replace("\u201c", '"').replace("\u201d", '"')
-    t = _WS_RE.sub(" ", t).strip()
-    t = _PAREN_RE.sub(lambda m: m.group(1).strip(), t)
+    t = t.replace("–", "-").replace("—", "-").replace("’", "'")
+    t = t.replace("“", '"').replace("”", '"')
+    t = t.replace("′′", '"').replace("″", '"')
+    t = _PAREN_RE.sub(r" \1 ", t)
+    t = _WS_RE.sub(" ", t)
     return t.strip(" ,;|/-\t")
-
-
-def _norm_key(name: str) -> str:
-    """Aggressive key for matching: lowercase, alnum only ('i5-1240p'→'i51240p')."""
-    return re.sub(r"[^a-z0-9]", "", name.lower())
 
 
 # --------------------------------------------------------------------------- #
 # CPU normalization (PRD §8.2, §9.1: "i7" is NOT automatically better)
 # --------------------------------------------------------------------------- #
 
-_INTEL_SERIES = {
-    "core i3": "Intel Core i3",
-    "core i5": "Intel Core i5",
-    "core i7": "Intel Core i7",
-    "core i9": "Intel Core i9",
-    "pentium": "Intel Pentium",
-    "celeron": "Intel Celeron",
-    "atom": "Intel Atom",
-    "core ultra 5": "Intel Core Ultra 5",
-    "core ultra 7": "Intel Core Ultra 7",
-    "core ultra 9": "Intel Core Ultra 9",
-    "xeon": "Intel Xeon",
-}
+#: A number followed by one of these is a capacity, resolution or speed.
+_NOT_A_MODEL = r"(?!\s*(?:gb|tb|gib|mb|g\b|ghz|mhz|hz|km|eur))"
+#: Four digits that read as a calendar year rather than a CPU model.
+_YEAR = r"(?!(?:19[89]|20[012])\d(?![a-z0-9]))"
 
-_AMD_SERIES = {
-    "ryzen 3": "AMD Ryzen 3",
-    "ryzen 5": "AMD Ryzen 5",
-    "ryzen 7": "AMD Ryzen 7",
-    "ryzen 9": "AMD Ryzen 9",
-    "athlon": "AMD Athlon",
-    "epyc": "AMD EPYC",
-}
-
-#: Shorthand people write: "i5", "r7" (no space), "u7" etc.
-_CPU_SHORTHAND = [
-    (re.compile(r"\bi([3579])\b"), "core i\\1"),
-    (re.compile(r"\br([3579])\b"), "ryzen \\1"),
-    (re.compile(r"\bry([3579])\b"), "ryzen \\1"),
-]
-
-#: Model-number patterns applied after series expansion.
-_INTEL_MODEL_RE = re.compile(
-    r"\bcore\s+i([3579])\s*(?:ultra\s+)?[\- ]?(\d{4,5})\s*([a-z]{0,2})\b", re.IGNORECASE
+_CORE_I_RE = re.compile(
+    r"(?<![a-z0-9])(?:core[\s\-]*)?i\s?-?([3579])[\s\-]*(?:procesor[\s\-]*)?" + _YEAR +
+    r"(?:(\d{4,5})(?:\s?(g[1-7])(?![a-z0-9])|\s?([a-z]{1,2}\d?)(?![a-z0-9]))?|(\d{3})\s?(u?m|lm|qm|xm|e)(?![a-z]))"
+    r"(?![a-z0-9])" + _NOT_A_MODEL,
 )
-_INTEL_ULTRA_RE = re.compile(
-    r"\bcore\s+ultra\s+([579])[\- ]?(\d{3,4})\s*([a-z]{0,2})\b", re.IGNORECASE
+_ULTRA_RE = re.compile(
+    r"(?<![a-z0-9])(?:core[\s\-]*)?(?:ultra[\s\-]*|u)([579])[\s\-]*(?:pro[\s\-]*)?"
+    r"(\d{3})\s?(hx|[uhv])(?![a-z0-9])"
 )
-_INTEL_LEGACY_RE = re.compile(r"\bcore\s+2\s+duo\b", re.IGNORECASE)
-_AMD_MODEL_RE = re.compile(
-    r"\bryzen\s+([3579])[\- ](\d{4})([a-z]{0,3})\b", re.IGNORECASE
+_CORE_SERIES_RE = re.compile(
+    r"(?<![a-z0-9])core[\s\-]*([3579])[\s\-]+(\d{3})\s?(hx|[uh])(?![a-z0-9])"
 )
-_AMD_ATHLON_RE = re.compile(r"\bathlon\s+(silver|gold|black)?[\- ]?(\d{3,4})?\b", re.IGNORECASE)
-
-#: Suffixes that indicate laptop/mobile parts (helps NanoReview query later).
-_MOBILE_SUFFIXES = {"u", "y", "h", "hx", "hs", "p", "g7", "g6"}
-
-
-#: Master tokenizer for CPU mentions. Notes on the patterns:
-#:  * Intel model numbers are 4-5 digits ("i5-8250U", "i7-12700H") — the old
-#:    `\d{4}` silently failed every 5-digit part and pushed those listings
-#:    into the bare-series fallback, which then corrupted output (§9 rescue).
-#:  * The trailing suffix group must never eat a digit ([a-z]{0,2} after
-#:    \d{4,5} is safe because the quantifier is greedy over letters only).
-#:  * Xeon/Pentium/Celeron/Atom accept letter-led SKU numbers ("E5-2670",
-#:    "N3540", "G6950", "J1900").
-_CPU_TOKEN_RE = re.compile(
-    r"\b(?:"
-    r"(?P<intel_ultra>core[\- ]+ultra[\- ]+[579][\- ]?\d{3}[a-z]{0,2})"
-    r"|(?P<xeon>xeon[\- ]+[a-z]\d(?:[\- ]?\d{3,4}[a-z]{0,3})?)"
-    r"|(?P<pentium>pentium[\- ]+(?:[a-z]\d{3,4}|n\d{3,4}|g\d{3,4}|j\d{3,4})\b)"
-    r"|(?P<celeron>celeron[\- ]+(?:[a-z]?\d{3,4}[a-z]{0,2})\b)"
-    r"|(?P<atom>atom[\- ]+(?:[a-z]\d{3,4}|\d{3,4})\b)"
-    r"|(?P<ryzen>ryzen[\- ]?[3579][\- ]?\d{4}[a-z]{0,3})"
-    r"|(?P<athl>athlon(?:[\- ]+(?:silver|gold|black))?(?:[\- ]?\d{3,4})?)"
-    r"|(?P<epyc>epyc[\- ]+[a-z]?\d{3,4}[a-z0-9]*)"
-    r"|(?P<corei>(?:core[\- ]?)?i[3579][\s\-]?\d{4,5}[a-z0-9]{0,2}(?![a-z0-9]))"
-    r"|(?P<ryshort>[ry]([3579])[\- ]\d{4}[a-z]{0,3})"
-    r")(?![a-z0-9])",
-    re.IGNORECASE,
+_RYZEN_AI_RE = re.compile(
+    r"(?<![a-z0-9])ryzen[\s\-]*ai[\s\-]*(max\+?)?[\s\-]*([579])?[\s\-]*(?:pro[\s\-]*)?(hx)?[\s\-]*(\d{3})(?![a-z0-9])"
+    + _NOT_A_MODEL
 )
+_RYZEN_RE = re.compile(
+    r"(?<![a-z0-9])(?:ryzen|(?<!radeon )(?<!radeon-)ry?(?=[\s\-]?[3579][\s\-]))[\s\-]*([3579])?[\s\-]*(?:pro[\s\-]*)?" + _YEAR +
+    r"(\d{4})(?:\s?(x3d|[a-z]{1,2})(?![a-z0-9]))?(?![a-z0-9])" + _NOT_A_MODEL
+)
+#: The 2025 naming scheme: "Ryzen 5 220", "Ryzen 7 250".
+_RYZEN_3DIGIT_RE = re.compile(
+    r"(?<![a-z0-9])ryzen[\s\-]*([3579])[\s\-]+((?:1[0-7]|2[0-7])0)(?![a-z0-9])" + _NOT_A_MODEL +
+    r"(?!\s*(?:ssd|hdd|nvme))"
+)
+_APPLE_RE = re.compile(
+    r"(?<![a-z0-9.])m([1-5])(?:[\s\-](pro|max|ultra))?(?![a-z0-9])(?!\s*(?:ssd|nvme|sata|pcie|disk))"
+)
+_LEGACY_INTEL_RE = re.compile(
+    r"(?<![a-z0-9])(pentium|celeron|atom)(?:[\s\-]+(?:gold|silver|dual[\s\-]?core|quad[\s\-]?core|processor|procesor))*"
+    r"(?:[\s\-]+([nbjgtx]?\d{3,4}[a-z]{0,2})(?![a-z0-9])" + _NOT_A_MODEL + r")?(?![a-z0-9])"
+)
+_INTEL_N_RE = re.compile(r"(?<![a-z0-9])n(95|97|100|150|200|305)(?![a-z0-9])")
+_XEON_RE = re.compile(
+    r"(?<![a-z0-9])xeon(?:[\s\-]+((?:e[357]|w|d)[\s\-]?\d{3,5}[a-z]{0,2}(?:\s?v\d)?))?(?![a-z0-9])"
+)
+_ATHLON_RE = re.compile(
+    r"(?<![a-z0-9])athlon(?:[\s\-]+(silver|gold|black))?(?:[\s\-]+(\d{3,4}[a-z]{0,2}))?(?![a-z0-9])" + _NOT_A_MODEL
+)
+_EPYC_RE = re.compile(r"(?<![a-z0-9])epyc(?:[\s\-]+(\d{3,4}[a-z0-9]*))?(?![a-z0-9])")
+_AMD_APU_RE = re.compile(
+    r"(?<![a-z0-9])(?:amd[\s\-]+(a(?:4|6|8|9|10|12)|e[12])(?:[\s\-]+(\d{4}[a-z]{0,2}))?"
+    r"|(a(?:4|6|8|9|10|12))-(\d{4}[a-z]{0,2}))(?![a-z0-9])"
+)
+_SNAPDRAGON_RE = re.compile(r"(?<![a-z0-9])snapdragon(?:[\s\-]+x(?:[\s\-]+(elite|plus))?)?(?![a-z0-9])")
+_CORE2_RE = re.compile(r"(?<![a-z0-9])core[\s\-]*2[\s\-]*(duo|quad)(?![a-z0-9])")
+
+_BARE_CORE_I_RE = re.compile(r"(?<![a-z0-9])(?:core[\s\-]*)?i([3579])(?![a-z0-9])")
+_BARE_ULTRA_RE = re.compile(r"(?<![a-z0-9])(?:core[\s\-]*)?ultra[\s\-]*([579])(?![a-z0-9])")
+_BARE_RYZEN_RE = re.compile(
+    r"(?<![a-z0-9])(?:ryzen[\s\-]*([3579])|(?<!radeon )(?<!radeon-)r([3579])(?!\s*m\d))(?![a-z0-9])"
+)
+_BARE_RYZEN_ANY_RE = re.compile(r"(?<![a-z0-9])ryzen(?![a-z0-9])")
+
+#: "11th gen", "11. gen", "11 generacija", "i5-11th", "gen 11" …
+_GEN_RE = re.compile(
+    r"(?<![a-z0-9.,])(\d{1,2})(?:\s?(?:th|st|nd|rd|te|ta)(?![a-z])|\s?[.\-]?\s?gen(?![a-z])|\s?[.\-]?\s?generacij[aeu])"
+    r"|(?<![a-z0-9])generacij[aeu]\s*[:\-]?\s*(\d{1,2})(?![a-z0-9])"
+)
+
+_RYZEN_TIER_BY_DIGIT = {"1": "3", "2": "3", "3": "3", "4": "3", "5": "5", "6": "5",
+                        "7": "7", "8": "7", "9": "9", "0": "5"}
 
 
 def _intel_gen(num: str) -> int | None:
-    """Derive Intel generation from the model number (PRD §9: best-effort)."""
-    if num.startswith(("10", "11", "12", "13", "14")):
+    """Derive the Intel Core generation from the model number."""
+    if len(num) == 3:
+        return 1
+    if len(num) == 5 or num[:2] in ("10", "11", "12", "13", "14"):
         return int(num[:2])
-    if len(num) == 4 and num[0] in "6789":
-        return int(num[0])
-    return None
+    return int(num[0]) if num[0] in "23456789" else None
+
+
+def _ordinal(n: int) -> str:
+    suffix = "th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{n}{suffix}"
 
 
 def normalize_cpu(text: str | None) -> CpuNorm:
     """Extract & canonicalize a CPU name from free text.
 
-    Returns recognized=False with a raw candidate when something CPU-like was
-    seen but didn't match known patterns (PRD §8.3 "flag as unknown hardware").
-    Never raises: any internal failure degrades to an unrecognized result so
-    malformed listings cannot crash the pipeline (PRD §18).
+    The first CPU with a model number wins; a bare family ("i5", "Ryzen 7") is
+    used only when no model number appears anywhere. ``recognized=False`` with a
+    raw candidate means something CPU-like was seen that matches no known
+    pattern (PRD §8.3 "flag as unknown hardware").
     """
     try:
         return _normalize_cpu_inner(text)
-    except Exception:  # defensive: parsing must not take down a run (§18)
+    except Exception:  # parsing must not take down a run (PRD §18)
         return CpuNorm(None, False)
 
 
@@ -220,127 +203,153 @@ def _normalize_cpu_inner(text: str | None) -> CpuNorm:
     t = clean_text(text)
     if not t:
         return CpuNorm(None, False)
-
     low = t.lower()
 
-    # Apple silicon first — never confusable with PC parts.
-    m = re.search(r"\bm([1-4])(?:[\- ](pro|max|ultra))?\b", low)
-    if m and ("macbook" in low or "mac" in low or "apple" in low or m.group(2)):
-        tier = f" {m.group(2).title()}" if m.group(2) else ""
-        return CpuNorm(f"Apple M{m.group(1)}{tier}", True, "Apple Silicon", None)
+    found: list[tuple[int, CpuNorm]] = []
 
-    # Core 2 Duo legacy
-    if re.search(r"\bcore\s*2\s*duo\b", low):
-        return CpuNorm("Intel Core 2 Duo", True, "Intel Core 2 Duo", None)
+    def add(m: re.Match[str] | None, build) -> None:
+        if m is not None:
+            norm = build(m)
+            if norm is not None:
+                found.append((m.start(), norm))
 
-    for m in _CPU_TOKEN_RE.finditer(t):
-        kind = m.lastgroup
-        tok = m.group().lower()
+    add(_CORE_I_RE.search(low), _build_core_i)
+    add(_ULTRA_RE.search(low), lambda m: CpuNorm(
+        f"Intel Core Ultra {m.group(1)} {m.group(2)}{m.group(3).upper()}", True,
+        f"Intel Core Ultra {m.group(1)}", int(m.group(2)[0]), f"{m.group(2)}{m.group(3).upper()}"))
+    add(_CORE_SERIES_RE.search(low), lambda m: CpuNorm(
+        f"Intel Core {m.group(1)} {m.group(2)}{m.group(3).upper()}", True,
+        f"Intel Core {m.group(1)}", int(m.group(2)[0]), f"{m.group(2)}{m.group(3).upper()}"))
+    add(_RYZEN_AI_RE.search(low), _build_ryzen_ai)
+    add(_RYZEN_RE.search(low), _build_ryzen)
+    add(_RYZEN_3DIGIT_RE.search(low), lambda m: CpuNorm(
+        f"AMD Ryzen {m.group(1)} {m.group(2)}", True, f"AMD Ryzen {m.group(1)}",
+        int(m.group(2)[0]), m.group(2)))
+    add(_apple_match(low), lambda m: CpuNorm(
+        f"Apple M{m.group(1)}" + (f" {m.group(2).title()}" if m.group(2) else ""),
+        True, "Apple Silicon", int(m.group(1)), f"M{m.group(1)}"))
+    add(_XEON_RE.search(low), lambda m: _build_word("Intel Xeon", m.group(1)))
+    add(_LEGACY_INTEL_RE.search(low), lambda m: _build_word(f"Intel {m.group(1).title()}", m.group(2)))
+    if "intel" in low or "cpu" in low or "procesor" in low:
+        add(_INTEL_N_RE.search(low), lambda m: CpuNorm(
+            f"Intel N{m.group(1)}", True, "Intel N-series", None, f"N{m.group(1)}"))
+    add(_ATHLON_RE.search(low), lambda m: _build_word(
+        " ".join(x for x in ("AMD Athlon", (m.group(1) or "").title()) if x), m.group(2), "AMD Athlon"))
+    add(_EPYC_RE.search(low), lambda m: _build_word("AMD EPYC", m.group(1)))
+    add(_AMD_APU_RE.search(low), _build_amd_apu)
+    add(_SNAPDRAGON_RE.search(low), lambda m: CpuNorm(
+        "Qualcomm Snapdragon" + (f" X {m.group(1).title()}" if m.group(1) else ""),
+        True, "Qualcomm Snapdragon"))
+    add(_CORE2_RE.search(low), lambda m: CpuNorm(
+        f"Intel Core 2 {m.group(1).title()}", True, f"Intel Core 2 {m.group(1).title()}"))
 
-        if kind == "intel_ultra":
-            mm = re.match(r"core[\- ]+ultra[\- ]+([579])[\- ]?(\d{3})([a-z]{0,2})", tok)
-            if not mm:
-                continue
-            tier, num, suf = mm.group(1), mm.group(2), mm.group(3)
-            canon = f"Intel Core Ultra {tier} {num}{suf.upper()}"
-            return CpuNorm(canon, True, f"Intel Core Ultra {tier}", None)
+    with_model = [f for f in found if f[1].model]
+    if with_model:
+        return min(with_model, key=lambda f: f[0])[1]
 
-        if kind == "corei":
-            # Capture the FULL alphanumeric tail ("1005g1" → num='1005',
-            # suf='G1'); the old 4-digit-only split silently dropped trailing
-            # SKU digits. Generation is read from the leading digits only.
-            mm = re.search(r"i([3579])[\s\-]?(\d{4,5})([a-z0-9]{0,2})", tok)
-            if not mm:
-                continue
-            tier, num, suf = mm.groups()
-            canon = f"Intel Core i{tier}-{num}{suf.upper()}"
-            return CpuNorm(canon, True, f"Intel Core i{tier}", _intel_gen(num))
+    bare = _bare_cpu(low)
+    if bare is not None:
+        return bare
+    if found:
+        return min(found, key=lambda f: f[0])[1]
 
-        if kind == "ryzen":
-            mm = re.search(r"ryzen[\- ]?([3579])[\- ]?(\d{4})([a-z]{0,3})", tok)
-            if not mm:
-                continue
-            tier, num, suf = mm.groups()
-            canon = f"AMD Ryzen {tier} {num}{suf.upper()}"
-            return CpuNorm(canon, True, f"AMD Ryzen {tier}", int(num[0]))
-
-        if kind == "ryshort":
-            mm = re.search(r"[ry]([3579])[\- ](\d{4})([a-z]{0,3})", tok)
-            if not mm:
-                continue
-            tier, num, suf = mm.groups()
-            canon = f"AMD Ryzen {tier} {num}{suf.upper()}"
-            return CpuNorm(canon, True, f"AMD Ryzen {tier}", int(num[0]))
-
-        if kind in ("pentium", "celeron", "atom", "xeon", "epyc"):
-            word = {"xeon": "Intel Xeon", "epyc": "AMD EPYC",
-                    "pentium": "Intel Pentium", "celeron": "Intel Celeron",
-                    "atom": "Intel Atom"}[kind]
-            rest = re.sub(r"^(?:" + kind + r")[\- ]*", "", tok).strip()
-            # Uppercase the SKU letter prefix ("e5"/"n3540" → "E5"/"N3540"),
-            # keep model digits as-is.
-            rest = re.sub(
-                r"^([a-z])(\d.*)$", lambda mm: mm.group(1).upper() + mm.group(2), rest
-            )
-            canon = f"{word} {rest}".strip() if rest else word
-            return CpuNorm(canon, True, word, None)
-
-        if kind == "athl":
-            mm = re.search(r"athlon(?:[\- ]+(silver|gold|black))?(?:[\- ]?(\d{3,4}))?", tok)
-            if not mm:
-                continue
-            tier_word = (mm.group(1) or "").title()
-            num = mm.group(2) or ""
-            canon = " ".join(x for x in ["AMD Athlon", tier_word, num] if x)
-            return CpuNorm(canon, True, "AMD Athlon", None)
-
-    # Bare series mention without a model number ("Intel i5", "Ryzen 7").
-    # NOTE: plain string concatenation — the previous implementation used
-    # re.sub backreferences against a template and injected literal \x01
-    # control characters into the canonical name.
-    bare = [
-        (r"\bcore[\- ]?ultra[\- ]?([579])\b", "Intel Core Ultra ", "Intel Core Ultra"),
-        (r"\bi([3579])\b", "Intel Core i", "Intel Core i"),
-        (r"\b(?:amd[\- ]+)?ryzen[\- ]?([3579])\b", "AMD Ryzen ", "AMD Ryzen"),
-        (r"\bpentium\b", "Intel Pentium", "Intel Pentium"),
-        (r"\bceleron\b", "Intel Celeron", "Intel Celeron"),
-        (r"\bathlon\b", "AMD Athlon", "AMD Athlon"),
-        (r"\bxeon\b", "Intel Xeon", "Intel Xeon"),
-    ]
-    for rx, prefix, family in bare:
-        m = re.search(rx, low)
-        if m:
-            captured = next((g for g in m.groups() if g), "")
-            canon = re.sub(r"\s+", " ", prefix + captured).strip()
-            return CpuNorm(canon, True, family, None)
-
-    # Something Intel/AMD-ish but unrecognized → keep raw candidate, flag it.
     candidate = _guess_unknown_cpu(t)
-    if candidate:
-        return CpuNorm(candidate, False)
-
-    return CpuNorm(None, False)
+    return CpuNorm(candidate, False) if candidate else CpuNorm(None, False)
 
 
+def _build_core_i(m: re.Match[str]) -> CpuNorm | None:
+    tier = m.group(1)
+    num = m.group(2) or m.group(5)
+    suffix = (m.group(3) or m.group(4) or m.group(6) or "").upper()
+    if suffix in ("GB", "TB", "IN", "TH", "SD", "RA") or (num == "1080" and suffix == "P"):
+        return None
+    gen = _intel_gen(num)
+    if gen is None or (len(num) == 5 and not 10 <= gen <= 14):
+        return None
+    model = f"{num}{suffix}"
+    return CpuNorm(f"Intel Core i{tier}-{model}", True, f"Intel Core i{tier}", gen, model)
 
-_UNKNOWN_CPU_RES = [
-    re.compile(r"\b(?:intel|amd)\s+[a-z0-9][a-z0-9\- ]{2,25}?(?=[,;|(]|$)", re.IGNORECASE),
-    re.compile(r"\b(?:apple\s+)?m[1-4]\s*(?:pro|max|ultra)?\b", re.IGNORECASE),
-    re.compile(r"\b(?:snapdragon|x1e|krackan|z1? extreme|ryzen)\b[^\s,;|]*", re.IGNORECASE),
-]
+
+def _build_ryzen(m: re.Match[str]) -> CpuNorm | None:
+    tier, num, suffix = m.group(1), m.group(2), (m.group(3) or "").upper()
+    if suffix in ("GB", "TB", "SS", "RA", "IN"):
+        suffix = ""
+    if num[0] not in "123456789":
+        return None
+    if tier is None:
+        tier = _RYZEN_TIER_BY_DIGIT[num[1]]
+    model = f"{num}{suffix}"
+    return CpuNorm(f"AMD Ryzen {tier} {model}", True, f"AMD Ryzen {tier}", int(num[0]), model)
+
+
+def _build_ryzen_ai(m: re.Match[str]) -> CpuNorm | None:
+    family = "AMD Ryzen AI" + (" Max" if m.group(1) else "") + (f" {m.group(2)}" if m.group(2) else "")
+    model = ("HX " if m.group(3) else "") + m.group(4)
+    return CpuNorm(f"{family} {model}", True, family, int(m.group(4)[0]), model)
+
+
+def _build_word(word: str, model: str | None, family: str | None = None) -> CpuNorm:
+    model = re.sub(r"\s+", "", model).upper() if model else None
+    return CpuNorm(f"{word} {model}" if model else word, True, family or word, None, model)
+
+
+def _build_amd_apu(m: re.Match[str]) -> CpuNorm:
+    family = f"AMD {(m.group(1) or m.group(3)).upper()}"
+    model = (m.group(2) or m.group(4) or "").upper()
+    return CpuNorm(f"{family}-{model}" if model else family, True, family, None, model or None)
+
+
+def _apple_match(low: str) -> re.Match[str] | None:
+    m = _APPLE_RE.search(low)
+    if m and (m.group(2) or re.search(r"mac|apple", low)):
+        return m
+    return None
+
+
+def _bare_cpu(low: str) -> CpuNorm | None:
+    """A CPU family without a model number, plus its generation when stated."""
+    m = _BARE_ULTRA_RE.search(low)
+    if m:
+        family = f"Intel Core Ultra {m.group(1)}"
+        return CpuNorm(family, True, family)
+    m = _BARE_CORE_I_RE.search(low)
+    if m:
+        family = f"Intel Core i{m.group(1)}"
+        gen = _stated_generation(low, m)
+        return CpuNorm(f"{family} {_ordinal(gen)} Gen" if gen else family, True, family, gen)
+    m = _BARE_RYZEN_RE.search(low)
+    if m:
+        family = f"AMD Ryzen {m.group(1) or m.group(2)}"
+        return CpuNorm(family, True, family)
+    if _BARE_RYZEN_ANY_RE.search(low):
+        return CpuNorm("AMD Ryzen", True, "AMD Ryzen")
+    return None
+
+
+def _stated_generation(low: str, cpu: re.Match[str]) -> int | None:
+    """Intel generation written next to the CPU ("i5-11th", "11th gen i5")."""
+    best: tuple[int, int] | None = None
+    for m in _GEN_RE.finditer(low):
+        gen = int(m.group(1) or m.group(2))
+        distance = m.start() - cpu.end() if m.start() >= cpu.end() else cpu.start() - m.end()
+        if 1 <= gen <= 14 and distance <= 25 and (best is None or distance < best[0]):
+            best = (distance, gen)
+    return best[1] if best else None
+
+
+_UNKNOWN_CPU_RE = re.compile(
+    r"\b(intel|amd)[\s\-]+((?!hd\b|uhd\b|iris\b|arc\b|radeon\b|rx\b|vega\b|graphics\b|grafik|firepro\b|quadro\b)"
+    r"[a-z]+[\s\-]?[a-z]?\d{2,4}[a-z]{0,2})\b",
+    re.IGNORECASE,
+)
 
 
 def _guess_unknown_cpu(text: str) -> str | None:
-    m = re.search(r"\b(M[1-4](?:\s(?:Pro|Max|Ultra))?)\b", text, re.IGNORECASE)
-    if m:
-        return f"Apple {m.group(1).title()}"
-    for rx in _UNKNOWN_CPU_RES:
-        m = rx.search(text)
-        if m:
-            cand = clean_text(m.group(0))
-            if len(cand) >= 4:
-                return cand.title() if cand.islower() else cand
-    return None
+    m = _UNKNOWN_CPU_RE.search(text)
+    if not m:
+        return None
+    vendor = "Intel" if m.group(1).lower() == "intel" else "AMD"
+    return f"{vendor} {m.group(2)}"
 
 
 def cpu_is_apple_silicon(cpu: CpuNorm) -> bool:
@@ -351,61 +360,69 @@ def cpu_is_apple_silicon(cpu: CpuNorm) -> bool:
 # GPU normalization (PRD §9: GTX ≠ RTX ≠ "better just because NVIDIA")
 # --------------------------------------------------------------------------- #
 
-_RTX_RE = re.compile(r"\brtx[\s\-]*(\d{3,4})\s*(ti|super)?\b", re.IGNORECASE)
-_GTX_RE = re.compile(r"\bgtx[\s\-]*(\d{3,4})\s*(ti|max)?\b", re.IGNORECASE)
-_MX_RE = re.compile(r"\bmx[\s\-]*(\d{3})\b", re.IGNORECASE)
-_QUADRO_RE = re.compile(r"\bquadro[\s\-]+([a-z]?\d{2,4}[a-z]?)\b", re.IGNORECASE)
+_RTX_A_RE = re.compile(r"\brtx[\s\-]*a(\d{3,4})\b", re.IGNORECASE)
+_RTX_ADA_RE = re.compile(r"\brtx[\s\-]*(\d{3,4})[\s\-]*ada\b", re.IGNORECASE)
+_RTX_PRO_RE = re.compile(r"\brtx[\s\-]*pro[\s\-]*(\d{3,4})\b", re.IGNORECASE)
+_RTX_RE = re.compile(r"\brtx[\s\-]*(\d{4})[\s\-]*(ti|super)?(?![a-z0-9])", re.IGNORECASE)
+_GTX_RE = re.compile(r"\bgtx[\s\-]*(\d{3,4})[\s\-]*(ti|super|m|mx)?(?![a-z0-9])", re.IGNORECASE)
+_GEFORCE_M_RE = re.compile(
+    r"\b(?:(?:geforce|nvidia)[\s\-]+(?:gt[\s\-]*)?|gt[\s\-]*)(\d{3})[\s\-]?(mx?|m)\b", re.IGNORECASE
+)
+_MX_RE = re.compile(r"\bmx[\s\-]*([1-5][1-9]0)\b", re.IGNORECASE)
+_QUADRO_RE = re.compile(r"\bquadro[\s\-]+(rtx[\s\-]*)?([tpmk]?[\s\-]?\d{3,4}m?)\b", re.IGNORECASE)
+_NVIDIA_T_RE = re.compile(r"\bt(400|500|550|600|1000|1200|2000)\b", re.IGNORECASE)
 _TESLA_RE = re.compile(r"\btesla[\s\-]+([a-z]?\d{2,4})\b", re.IGNORECASE)
-_RADEON_RX_RE = re.compile(
-    r"\bradeon[\s\-]+rx[\s\-]*(\d{3,4})\s*(xt\s*xx|xt|xe|m|laptop)?\b", re.IGNORECASE
+
+_RX_RE = re.compile(
+    r"\b(?:radeon[\s\-]+)?rx[\s\-]*([4-9]\d{2,3})[\s\-]?(xtx|xt|m|s)?(?![a-z0-9])", re.IGNORECASE
 )
-#: AMD iGPUs: "Radeon Vega 8 Graphics", "AMD Radeon R5 Graphics",
-#: "Radeon 610 Graphics", bare "Vega 10" / "Ryzen with Radeon Graphics".
-#: (No trailing \b — the match legitimately ends inside the word "Graphics";
-#: RX dGPUs are matched earlier so they never reach this pattern.)
-_AMD_IGPU_RE = re.compile(
-    r"\b(?:(?:radeon[\s\-]+)?vega[\s\-]*(\d{2,3})(?:[\s\-]+graphics)?"
-    r"|radeon[\s\-]+r(\d{2})[\s\-]+graphics"
-    r"|radeon[\s\-]+(\d{2,3}m?)[\s\-]+graphics)",
+_RADEON_PRO_RE = re.compile(
+    r"\b(?:radeon[\s\-]+pro[\s\-]+(?:wx[\s\-]*)?|firepro[\s\-]+)(w?\d{3,4}[mx]?)\b", re.IGNORECASE
+)
+_RADEON_RM_RE = re.compile(r"\b(?:radeon[\s\-]+)?r([579])[\s\-]+(m\d{3}x?)\b", re.IGNORECASE)
+_RADEON_HD_M_RE = re.compile(r"\bradeon[\s\-]+hd[\s\-]*(\d{4}m)\b", re.IGNORECASE)
+_RADEON_DGPU_RE = re.compile(r"\bradeon[\s\-]+(520|530|535|540x?|550x?|620|625|630)\b", re.IGNORECASE)
+_RADEON_IGPU_M_RE = re.compile(r"\b(610|660|680|740|760|780|840|860|880|890)m\b", re.IGNORECASE)
+_RADEON_IGPU_R_RE = re.compile(r"\bradeon[\s\-]+r([2-7])\b", re.IGNORECASE)
+_RADEON_IGPU_NUM_RE = re.compile(r"\bradeon[\s\-]+(\d{3})[\s\-]+graphics\b", re.IGNORECASE)
+_VEGA_RE = re.compile(r"\bvega(?:[\s\-]*(\d{1,2}))?\b", re.IGNORECASE)
+
+_ARC_DGPU_RE = re.compile(r"\barc[\s\-]*(?:graphics[\s\-]*)?([ab]\d{3}m?)\b", re.IGNORECASE)
+_ARC_RE = re.compile(r"\b(?:intel[\s\-]+arc|arc[\s\-]+graphics|arc[\s\-]+(1[34]0[vt]))\b(?:[\s\-]*(1[34]0[vt])\b)?", re.IGNORECASE)
+_IRIS_RE = re.compile(r"\biris(?:[\s\-]*(xe|plus|pro))?(?:[\s\-]+graphics)?(?:[\s\-]*(5\d0|6[45]\d))?\b", re.IGNORECASE)
+_INTEL_HD_RE = re.compile(
+    r"\b(?:intel[\s\-]+)?(u?hd)[\s\-]*(?:graphics[\s\-]*)?"
+    r"(2000|2500|3000|4000|4200|4400|4600|5000|5300|5500|6000|400|405|500|505|510|515|520|530|600|605|610|615|617|620|630|730|750|770)\b"
+    r"|\bintel[\s\-]+(u?hd)\b|\b(u?hd)[\s\-]+graphics\b",
     re.IGNORECASE,
 )
-_INTEL_IGPU_RE = re.compile(
-    r"\bintel[\s\-]+"
-    r"(?:(hd|uhd|iris\s*xe|iris|arc)[\s\-]*(?:graphics[\s\-]*)?(\d{2,4}[a-z]{0,3})?"
-    r"|(?:uhd|hd)\s+graphics)",
+
+_VRAM_RE = re.compile(
+    r"(?<![\w.,])(\d{1,2})\s*gb\s*(?:vram|gddr\d?x?)\b|\b(?:vram|gddr\d?x?)\s*:?\s*(\d{1,2})\s*gb\b",
     re.IGNORECASE,
 )
-_IRIS_XE_RE = re.compile(r"\biris[\s\-]+xe(?:[\s\-]+graphics)?\b", re.IGNORECASE)
-_ARC_RE = re.compile(r"\bintel[\s\-]*arc[\s\-]*(a\d{3})?\b", re.IGNORECASE)
-
-#: Canonical spellings for bare integrated-graphics mentions.
-_CANON_INTEL_GPU = {
-    "hd": "Intel HD Graphics",
-    "uhd": "Intel UHD Graphics",
-    "iris": "Intel Iris Graphics",
-    "iris xe": "Intel Iris Xe Graphics",
-}
 
 
-def _rtx_family(model: str) -> str:
-    """RTX generation family: 3050→'RTX 30', 4060→'RTX 40', 2070→'RTX 20'.
+#: "GTX 1650 4GB": a figure this small right after a graphics card is its own memory.
+_GPU_VRAM_RE = re.compile(
+    r"\b(?:rtx|gtx|mx|rx|quadro)[\s\-]*[a-z]?\d{3,4}(?:[\s\-]?(?:ti|super|xt|ada|m))?[\s,]+([246])\s?gb\b",
+    re.IGNORECASE,
+)
 
-    Bug fixed: the old code did f\"RTX {model[:2]}0\" which produced 'RTX 300'
-    for a 3050 and mangled every 4-digit model.
-    """
-    if len(model) >= 3:
-        return f"RTX {model[:-2]}" if len(model) == 4 else f"RTX {model[:2]}"
-    return "RTX"
+
+#: "32GB RTX 5060 8GB": with the RAM already stated, a figure after the card is the card's.
+_RAM_THEN_VRAM_RE = re.compile(
+    r"((?<!\d)\d{1,2}\s?gb\b.{0,30}?\b(?:rtx|gtx|rx|quadro)[\s\-]*[a-z]?\d{3,4}"
+    r"(?:[\s\-]?(?:ti|super|xt|ada|m))?[\s,]+)\d{1,2}\s?gb\b",
+    re.IGNORECASE,
+)
 
 
 def normalize_gpu(text: str | None) -> GpuNorm:
     """Canonicalize a GPU name; distinguish integrated vs dedicated vs absent.
 
-    Absence of any GPU mention → (None, recognized=False, is_dedicated=None):
-    the caller must treat this as *unknown*, not as "no GPU" (PRD §8.3).
-    Integrated parts are explicitly flagged ``is_dedicated=False`` so that no
-    downstream heuristic mistakes Iris Xe/UHD/HD/Vega for a discrete card.
-    Never raises (§18).
+    No GPU mention → ``(None, recognized=False, is_dedicated=None)``: the caller
+    must treat this as *unknown*, not as "no GPU" (PRD §8.3). Never raises.
     """
     try:
         return _normalize_gpu_inner(text)
@@ -417,98 +434,122 @@ def _normalize_gpu_inner(text: str | None) -> GpuNorm:
     t = clean_text(text)
     if not t:
         return GpuNorm(None, False, None)
-
     low = t.lower()
-    # Normalize spacing so "RTX3050"/"RTX-3050" all match ("PRD §8.2").
-    squished = re.sub(r"\b(rtx|gtx|mx)[\s\-]*(\d{3,4})", r"\1 \2", t, flags=re.IGNORECASE)
-    is_laptop_ctx = "laptop" in low or "mobile" in low
+    vm = _VRAM_RE.search(t) or _GPU_VRAM_RE.search(t)
+    vram = next((int(g) for g in vm.groups() if g), None) if vm else None
+
+    def dedicated(canonical: str | None, family: str | None = None) -> GpuNorm:
+        return GpuNorm(canonical, True, True, family, vram)
 
     # --- Dedicated NVIDIA -------------------------------------------------- #
-    m = _RTX_RE.search(squished)
+    m = _RTX_A_RE.search(t)
     if m:
-        model, variant = m.group(1), (m.group(2) or "").title()
-        suffix = " Laptop" if not is_laptop_ctx else ""
-        canonical = f"NVIDIA GeForce RTX {model}{' ' + variant if variant else ''}{suffix}"
-        return GpuNorm(canonical, True, True, _rtx_family(model))
-
-    m = _GTX_RE.search(squished)
+        return dedicated(f"NVIDIA RTX A{m.group(1)}", "RTX A")
+    m = _RTX_ADA_RE.search(t)
     if m:
-        model, variant = m.group(1), (m.group(2) or "").title()
-        suffix = " Laptop" if not is_laptop_ctx else ""
-        canonical = f"NVIDIA GeForce GTX {model}{' ' + variant if variant else ''}{suffix}"
-        # GTX family = hundreds digit series ("GTX 16", "GTX 10"), not full model.
-        return GpuNorm(canonical, True, True, f"GTX {model[:-2]}" if len(model) >= 3 else "GTX")
-
-    m = _MX_RE.search(squished)
-    if m:  # MX150/MX250/MX350/MX450 — entry-level but genuinely *dedicated*.
-        return GpuNorm(f"NVIDIA GeForce MX{m.group(1)}", True, True, "GeForce MX")
-
+        return dedicated(f"NVIDIA RTX {m.group(1)} Ada", "RTX Ada")
+    m = _RTX_PRO_RE.search(t)
+    if m:
+        return dedicated(f"NVIDIA RTX PRO {m.group(1)}", "RTX PRO")
     m = _QUADRO_RE.search(t)
     if m:
-        return GpuNorm(f"NVIDIA Quadro {m.group(1).upper()}", True, True, "Quadro")
-
+        model = re.sub(r"[\s\-]", "", m.group(2)).upper()
+        return dedicated(f"NVIDIA Quadro {'RTX ' if m.group(1) else ''}{model}", "Quadro")
+    m = _RTX_RE.search(t)
+    if m:
+        model, variant = m.group(1), (m.group(2) or "").title()
+        if not re.fullmatch(r"[2-5]0[5-9]0", model):  # RTX 3000/4000… are workstation parts
+            return dedicated(f"NVIDIA Quadro RTX {model}", "Quadro")
+        return dedicated(
+            f"NVIDIA GeForce RTX {model}{' ' + variant if variant else ''} Laptop",
+            f"RTX {model[:2]}",
+        )
+    m = _GTX_RE.search(t)
+    if m:
+        model, variant = m.group(1), (m.group(2) or "").lower()
+        if variant in ("m", "mx"):
+            return dedicated(f"NVIDIA GeForce GTX {model}M", f"GTX {model[:-2]}")
+        return dedicated(
+            f"NVIDIA GeForce GTX {model}{' ' + variant.title() if variant else ''} Laptop",
+            f"GTX {model[:-2]}",
+        )
+    m = _MX_RE.search(t)
+    if m:
+        return dedicated(f"NVIDIA GeForce MX{m.group(1)}", "GeForce MX")
+    m = _GEFORCE_M_RE.search(t)
+    if m:
+        return dedicated(f"NVIDIA GeForce {m.group(1)}{m.group(2).upper()}", "GeForce M")
     m = _TESLA_RE.search(t)
     if m:
-        return GpuNorm(f"NVIDIA Tesla {m.group(1).upper()}", True, True, "Tesla")
+        return dedicated(f"NVIDIA Tesla {m.group(1).upper()}", "Tesla")
+    if "nvidia" in low:
+        m = _NVIDIA_T_RE.search(t)
+        if m:
+            return dedicated(f"NVIDIA T{m.group(1)}", "NVIDIA T")
 
-    # --- Dedicated AMD ----------------------------------------------------- #
-    m = _RADEON_RX_RE.search(t)
+    # --- Dedicated AMD / Intel Arc ------------------------------------------ #
+    m = _RX_RE.search(t)
     if m:
-        model, variant = m.group(1), (m.group(2) or "")
-        v = variant.upper().replace(" ", "")
-        disp = f"{model}{variant.replace('xt xx', 'XTX').title() if 'xt' in variant.lower() else ''}"
-        # rebuild cleanly: number + spaced capitalized suffix ("6600M", "6600 XT")
-        canon_num = model
-        canon = f"AMD Radeon RX {canon_num}{' ' + v.title().replace('Xtx', 'XTX') if v else ''}"
-        return GpuNorm(canon, True, True, f"RX {canon_num[:2]}")
-
-    # --- Integrated graphics (must be checked BEFORE generic word fallbacks) - #
-    # Order matters: "iris xe" first so it isn't flattened to plain Iris.
-    m = _IRIS_XE_RE.search(t)
+        model, variant = m.group(1), (m.group(2) or "").upper()
+        joined = f"{model}{variant}" if variant in ("M", "S", "") else f"{model} {variant}"
+        return dedicated(f"AMD Radeon RX {joined}", f"RX {model[0]}")
+    m = _RADEON_PRO_RE.search(t)
     if m:
-        return GpuNorm("Intel Iris Xe Graphics", True, False, "Intel Iris Xe")
-
-    m = _INTEL_IGPU_RE.search(t)
+        return dedicated(f"AMD Radeon Pro {m.group(1).upper()}", "Radeon Pro")
+    m = _RADEON_RM_RE.search(t)
     if m:
-        kind = (m.group(1) or "").lower().replace("  ", " ").strip()
-        num = (m.group(2) or "").upper()
-        if kind.startswith("iris"):
-            kind = "iris xe" if "xe" in kind else "iris"
-        base = _CANON_INTEL_GPU.get(kind, "Intel Graphics")
-        canonical = f"{base} {num}".strip() if num and base != "Intel Iris Xe Graphics" else base
-        return GpuNorm(canonical, True, False, canonical)
+        return dedicated(f"AMD Radeon R{m.group(1)} {m.group(2).upper()}", "Radeon R")
+    m = _RADEON_HD_M_RE.search(t)
+    if m:
+        return dedicated(f"AMD Radeon HD {m.group(1).upper()}", "Radeon HD")
+    m = _RADEON_DGPU_RE.search(t)
+    if m:
+        return dedicated(f"AMD Radeon {m.group(1).upper()}", "Radeon 500")
+    m = _ARC_DGPU_RE.search(t)
+    if m:
+        return dedicated(f"Intel Arc {m.group(1).upper()}", "Intel Arc")
 
+    # --- Integrated -------------------------------------------------------- #
+    m = _IRIS_RE.search(t)
+    if m:
+        kind = (m.group(1) or "").title()
+        canonical = f"Intel Iris {kind} Graphics" if kind else "Intel Iris Graphics"
+        if m.group(2) and kind != "Xe":
+            canonical += f" {m.group(2)}"
+        return GpuNorm(canonical, True, False, f"Intel Iris {kind}".strip())
     m = _ARC_RE.search(t)
-    if m:  # Intel Arc A-series in laptops is a discrete dGPU.
-        num = (m.group(1) or "").upper()
-        canon = f"Intel Arc{' ' + num if num else ''}"
-        return GpuNorm(canon, True, bool(num), canon)
-
-    m = _AMD_IGPU_RE.search(t)
     if m:
-        vega, rnum, plain = m.group(1), m.group(2), m.group(3)
-        if rnum:
-            return GpuNorm(f"AMD Radeon R{rnum} Graphics", True, False, f"Radeon R{rnum}")
-        if vega and len(vega) <= 2:  # "Vega 8", "Vega 10" — AMD iGPU generation
-            return GpuNorm(f"AMD Radeon Vega {vega} Graphics", True, False, "Radeon Vega")
-        if vega:                     # "Radeon 610 Graphics"-style number
-            return GpuNorm(f"AMD Radeon {vega} Graphics", True, False, "Radeon Graphics")
-        if plain:
-            return GpuNorm(f"AMD Radeon {plain.upper()} Graphics", True, False, "Radeon Graphics")
-
-    # Bare "radeon graphics" with no model number → modern AMD iGPU branding.
+        model = (m.group(1) or m.group(2) or "").upper()
+        return GpuNorm(f"Intel Arc {model}" if model else "Intel Arc Graphics", True, False, "Intel Arc")
+    m = _RADEON_IGPU_M_RE.search(t)
+    if m and re.search(r"radeon|ryzen|amd|grafi", low):
+        return GpuNorm(f"AMD Radeon {m.group(1)}M", True, False, "Radeon Graphics")
+    m = _VEGA_RE.search(t)
+    if m:
+        num = f" {m.group(1)}" if m.group(1) else ""
+        return GpuNorm(f"AMD Radeon Vega{num} Graphics", True, False, "Radeon Vega")
+    m = _RADEON_IGPU_R_RE.search(t)
+    if m:
+        return GpuNorm(f"AMD Radeon R{m.group(1)} Graphics", True, False, "Radeon R")
+    m = _RADEON_IGPU_NUM_RE.search(t)
+    if m:
+        return GpuNorm(f"AMD Radeon {m.group(1)} Graphics", True, False, "Radeon Graphics")
+    m = _INTEL_HD_RE.search(t)
+    if m:
+        kind = (m.group(1) or m.group(3) or m.group(4)).upper()
+        num = f" {m.group(2)}" if m.group(2) else ""
+        return GpuNorm(f"Intel {kind} Graphics{num}", True, False, f"Intel {kind} Graphics")
     if re.search(r"\bradeon\s+graphics\b", low):
         return GpuNorm("AMD Radeon Graphics", True, False, "Radeon Graphics")
-
-    # Any other bare "radeon" mention without a model → ambiguous family;
-    # flag integrated-likely but unrecognized-model (never claim it's dGPU).
-    if "radeon" in low and not _RADEON_RX_RE.search(t):
+    # "Vrsta grafičke: Zasebna" is the seller's own answer on OLX's ad form.
+    stated_dedicated = re.search(r"\bzasebn\w*", low)
+    if "radeon" in low and not stated_dedicated:  # no model stated: likely integrated, never claimed dedicated
         return GpuNorm("AMD Radeon Graphics", False, False, "Radeon Graphics")
 
     # --- Language hints without a model ------------------------------------ #
-    if re.search(r"\bdedicirana\b|\bdedicated\s+gpu\b|\beksterna\s+grafika\b|\bdiscrete\s+graphic", low):
-        return GpuNorm(None, True, True)
-    if re.search(r"\bintegr(i|is)ran(a|o)\b|integrated\s+graphics|\bintegrisana\b", low):
+    if stated_dedicated or re.search(r"\bdedicira?n\w*|\bdedicated\b|\beksterna\s+grafik|\bdiscrete\s+graphic|\bnvidia\b|\bgeforce\b", low):
+        return GpuNorm(None, True, True, None, vram)
+    if re.search(r"\bintegri[rs]an\w*|\bintegrated\b", low):
         return GpuNorm(None, True, False)
 
     return GpuNorm(None, False, None)
@@ -516,251 +557,261 @@ def _normalize_gpu_inner(text: str | None) -> GpuNorm:
 
 # --------------------------------------------------------------------------- #
 # RAM / storage (PRD §8.2 examples: "16GB DDR4" → ram_gb=16)
+#
+# Both values are read from the same list of capacity tokens, because a title
+# such as "i5 16GB 512GB SSD" only makes sense when the two are told apart
+# together: sizes of 120 GB and up are disks, smaller ones are memory, and the
+# neighbouring words settle the overlap.
 # --------------------------------------------------------------------------- #
 
-#: Unit is mandatory: a bare number ("… 512 SSD") is storage, never RAM.
-_RAM_RE = re.compile(
-    r"\b(\d{1,3})\s*(?:gb|g)(?![b/s])[^,.;)]{0,14}?\b(ddr[345]lp?|ddr[345]|lpddr[345]x?)?\b",
+_RAM_SIZES = frozenset({1, 2, 3, 4, 6, 8, 10, 12, 16, 18, 20, 24, 32, 36, 40, 48, 64, 96, 128, 192})
+#: Disk sizes trusted without a unit ("256 SSD", "16/512").
+_DISK_SIZES = frozenset({120, 128, 180, 240, 250, 256, 480, 500, 512, 960, 1000, 1024, 2000, 2048})
+#: Sizes sold (almost) only as SSDs in laptops; spinning disks came in 250/320/500/750/1000.
+_SSD_ONLY_SIZES = frozenset({120, 128, 180, 240, 256, 480, 512, 960, 1024, 2048, 4096})
+_GB_PER_TB = 1024
+
+#: Numbers that look like capacities but are not: CPU/GPU/screen/speed/year.
+_MASKS: tuple[re.Pattern[str], ...] = (
+    _VRAM_RE,
+    _GPU_VRAM_RE,
+    _CORE_I_RE,
+    _ULTRA_RE,
+    _CORE_SERIES_RE,
+    _RYZEN_AI_RE,
+    _RYZEN_RE,
+    _RYZEN_3DIGIT_RE,
+    _RTX_A_RE,
+    _RTX_ADA_RE,
+    _RTX_PRO_RE,
+    _RTX_RE,
+    _GTX_RE,
+    _MX_RE,
+    _QUADRO_RE,
+    _RX_RE,
+    re.compile(r"\b(?:up\s+to|do|max\.?|pro[sš]irivo\s+(?:na|do))\s+\d{1,3}\s*(?:gb|tb)\b", re.IGNORECASE),
+    re.compile(r"\b\d{1,2}(?:[.,]\d)?\s*(?:\"|''|-?\s?in(?:ch|[cč]\w?)(?:\w*))", re.IGNORECASE),
+    re.compile(r"\b1[0-8][.,]\d\b"),
+    re.compile(r"\b\d{1,3}\s*%"),
+    re.compile(r"\b\d+(?:[.,]\d+)?\s*(?:mhz|ghz|hz|mah|wh|w|nits?|mp|km|bam|eur|mb)\b|\b\d+\s*€", re.IGNORECASE),
+    re.compile(r"\b(?:19|20)\d{2}\b(?!\s*(?:gb|g\b))"),
+)
+
+_DRIVE_WORD = r"(?:ssd|nvme|hdd|sshd|emmc|m\.2|hard\s*(?:drive|dis[ck]))"
+_RAM_WORD = r"(?:ram|lp?ddr\d?x?|ddr\d?|memorij)"
+
+_PAIR_RE = re.compile(
+    r"(?<![\w/.\-])(\d{1,2})\s*(?:gb|g)?\s*(?:ram\s*)?[/+]\s*(\d{3,4})\s*(?:gb|g)?(?![\w/\-.])", re.IGNORECASE
+)
+#: "16 256SSD" / "8, 256 ssd"
+_LOOSE_PAIR_RE = re.compile(
+    r"(?<![\w/.,\-])(\d{1,2})\s*[ ,]\s*(\d{3,4})\s*(?:gb)?\s*(?=" + _DRIVE_WORD + r")", re.IGNORECASE
+)
+_PAIR_TB_RE = re.compile(r"(?<![\w/.\-])(\d{1,2})\s*/\s*(\d)\s*tb\b", re.IGNORECASE)
+
+_UNIT_CAP_RE = re.compile(
+    r"(?:(?<![a-z0-9])(?<![^a-z]\d[.,])|(?<=gb)|(?<=tb))(?:(\d)\s*x\s*)?(\d{1,4}(?:[.,]5)?)\s*-?\s*"
+    r"(tb|tera(?:bajta?)?|gb|giga(?:bajta?)?|g)(?=$|[^a-z0-9]|ssd|hdd|nvme|emmc|m\.2|ram|lpddr|ddr|\d)",
     re.IGNORECASE,
 )
-_RAM_WORD_RE = re.compile(r"\b(?:ram|memori[jy]e?)\s*[:\-]?\s*(\d{1,3})\s*(?:gb|g)?\b", re.IGNORECASE)
-#: NOTE: the capacity group requires a word boundary *after* the digits so a
-#  glued drive form ("512SSD") captures the FULL number (without it the regex
-#  matched num='5' and the value died in the plausible-range check).
-_STORAGE_CAPACITY_RE = re.compile(
-    # NOTE: the capacity group requires a boundary *after* the digits —
-    # without it "512SSD" matches as num='5' and dies in the range check.
-    # The unit is captured through an optional single-space/separator
-    # ("256 GB", "256GB", "512-GB") but never across multiple spaces; the
-    # lookahead rejects RAM jargon ("16 GB RAM 512"). A "<N>GB" mention is
-    # still seen here so the caller's attach rule can decide whether it is
-    # memory or capacity. TB is listed first so "1TBHDD" captures the unit
-    # instead of leaving a dangling "HDD".
-    # IMPORTANT: the boundary after the digits is the custom negative
-    # lookahead (?![0-9]) rather than \b.  \b between '2' and 'G' (both word
-    # chars) NEVER holds, so with \b this regex matched NO explicit-unit
-    # token at all ("512GB"/"512 GB" were invisible to normalize_storage).
-    # Glued drive forms ("512SSD") are handled by requiring the unit group
-    # itself to end at \b: digits + 'ssd' is allowed through here only as a
-    # unit-less number whose tail carries the drive word (the caller's
-    # attach rule), while digit-truncation ("5" of "512") stays blocked by
-    # (?![0-9]).
-    r"\b(\d{2,4})(?![0-9])(?:([ \t\u00a0-]?)((?:tb|terabajta?|gb|gigabajta?)\b))?"
-    r"(?!\s*(?:ram(?!\s*\d)|ddr))",
+#: The same without a unit: "256 SSD" and "SSD: 256".
+_BARE_BEFORE_WORD_RE = re.compile(
+    r"(?<![a-z0-9])(?<![^a-z]\d[.,])(\d{1,4})(?=[\s\-]*(" + _DRIVE_WORD + r"|" + _RAM_WORD + r"))",
     re.IGNORECASE,
 )
-_SSD_RE = re.compile(r"\b(ssd|nvme|m[.\-]?2|sata\s*ssd|pcie)\b", re.IGNORECASE)
-_HDD_RE = re.compile(r"\b(hdd|seagate|toshiba\s*(?:laptop)?\s*h[dk]?d|hard\s*(?:drive|disk)|mecani[sš]ki)\b", re.IGNORECASE)
-
-# --------------------------------------------------------------------------- #
-# Hardware-token masking (PRD §9 "don't confuse CPU/GPU numbers with RAM or
-# storage"). OLX titles are dense: "i5-8350U 16GB 512SSD" — the model number
-# digits (8350), GPU model digits (2060), and laptop model numbers (T480,
-# Latitude 5520, ProBook 450) all look like plausible capacities to a plain
-# numeric scan. Before RAM/storage extraction we replace every such token
-# with an equal-length block of 'X' characters so regex positions stay stable
-# but no hardware digit can be mistaken for a memory/storage size.
-# --------------------------------------------------------------------------- #
-
-_HARDWARE_TOKEN_RES: tuple[re.Pattern[str], ...] = (
-    # Intel Core i3/i5/i7/i9 + optional suffix ("i5 8250U", "i7-10510u", "i5-1135G7")
-    re.compile(r"\bi[3579][\- ]?\d{3,5}[a-z]{0,3}\b", re.IGNORECASE),
-    # AMD Ryzen / Athlon / FX ("ryzen 5 5500u", "Ryzen R5 3500U", "athlon silver 3050u")
-    re.compile(
-        r"\b(?:amd\s+)?(?:ryzen|r\d|athl?on|fx)[\s\-]*(?:[a-z]+\s+\d{3,4}[a-z]{0,3}|\d{3,4}[a-z]{0,3})?",
-        re.IGNORECASE,
-    ),
-    # Apple silicon ("m1", "M2 Pro", "apple m1")
-    re.compile(r"\b(?:apple\s+)?m\d(?:[\s\-](?:pro|max|ultra))?\b", re.IGNORECASE),
-    # NVIDIA GeForce GTX/RTX/MX/T series ("gtx 1650", "rtx3050ti", "mx350", "t500")
-    re.compile(r"\b(?:nvidia\s+)?(?:geforce\s+)?(?:r|g)?tx\s*[- ]?\d{3,4}(?:ti|super|max|lap[t]?op)?\b", re.IGNORECASE),
-    re.compile(r"\bmx\s*\d{3,4}\b", re.IGNORECASE),
-    # AMD Radeon graphics ("rx 5600m", "radeon rx 6600s")
-    re.compile(r"\b(?:amd\s+)?radeon(?:\s+rx)?\s*\d{3,4}[a-z]{0,2}\b", re.IGNORECASE),
-    # Intel integrated graphics ("uhd 620", "hd graphics 620", "iris xe", "iris plus")
-    re.compile(r"\b(?:intel\s+)?(?:uhd|hd)\s*(?:graphics\s*)?\d{3}\b", re.IGNORECASE),
-    re.compile(r"\b(?:intel\s+)?iris(?:\s+(?:xe|plus))(?:\s*\d+)?\b", re.IGNORECASE),
-    # Laptop/model family tokens ending in a 2–4 digit generation code
-    # ("ThinkPad T480", "Latitude 5520", "EliteBook 840 G5", "ProBook 450 G7",
-    #  "IdeaPad 3", "Aspire 5", "VivoBook 14", "Pavilion 15", "Acer TravelMate P2")
-    re.compile(
-        r"\b(?:thinkpad|latitude|elitebook|probook|vostro|ideapad|aspire|vivobook|"
-        r"pavilion|inspiron|travelmate|chromebook|galaxy book|series|magicbook|"
-        r"matebook|xps|yoga|legion|rog|predator|nitro|oxygen|envy|spectre|fabia)\b"
-        r"[\s\-]*(?:[a-z]\s+)?\d{1,4}[a-z]{0,2}(?:\s*g\d+)?",
-        re.IGNORECASE,
-    ),
-    # Screen sizes ("15.6\"", "14 inch", "13,3") — never a capacity
-    re.compile(r"\b1[0-7][.,]\d\s*(?:inche?s?|\"|''|cm)?\b", re.IGNORECASE),
-    # Battery health percentages ("90%", "bat 85 %")
-    re.compile(r"\b(?:bat(?:tery)?\s*)?\d{1,3}\s*%\b", re.IGNORECASE),
-    # Year mentions ("2019 model", "godina 2021")
-    re.compile(r"\b(?:model\s+)?(19|20)\d{2}\b"),
+_BARE_AFTER_WORD_RE = re.compile(
+    r"(" + _DRIVE_WORD + r"|" + _RAM_WORD + r")\s*[:=\-]?\s+(?=(\d{1,4})(?![\w\"'])(?![.,]\d))", re.IGNORECASE
 )
+#: A word that already belongs to the figure before it ("16GB RAM 512…").
+_CLAIMED_RE = re.compile(r"\d\s*(?:gb|tb|g)?[\s\-]*$", re.IGNORECASE)
+
+_FILLER = r"(?:(?:m\.?2|pcie|sata\s?\d?|gen\s?\d|brzi|brz|novi|nov|dual|sodimm|samsung|kingston|disk|type|tip)\s*)*"
+_AFTER_DRIVE_RE = re.compile(r"[\s\-,]*" + _FILLER + r"(" + _DRIVE_WORD + r")", re.IGNORECASE)
+_AFTER_RAM_RE = re.compile(r"[\s\-]*" + _FILLER + r"(" + _RAM_WORD + r")", re.IGNORECASE)
+_BEFORE_RAM_RE = re.compile(_RAM_WORD + r"\w*(?:\s*memorij\w*)?\s*[:=\-]?\s*$", re.IGNORECASE)
+_BEFORE_DRIVE_RE = re.compile(r"(" + _DRIVE_WORD + r")\w*\s*(?:disk)?\s*[:=\-]?\s*$", re.IGNORECASE)
+
+_SSD_RE = re.compile(r"ssd|nvme|m\.2|\bpcie\b", re.IGNORECASE)
+_HDD_RE = re.compile(r"\bs?hdd\b|\dhdd\b|\b(?:gb|tb)hdd\b|hard\s*(?:drive|dis[ck])|mehani[cč]ki", re.IGNORECASE)
+_SSHD_RE = re.compile(r"sshd|hybrid", re.IGNORECASE)
+_NO_DRIVE_RE = re.compile(r"\bbez\s+(?:ssd|hdd|diska?|hard\s*diska?)\w*", re.IGNORECASE)
 
 
-def _strip_hardware_tokens(t: str) -> str:
-    """Mask CPU/GPU/model-number tokens with ``X`` runs of identical length."""
-
-    def _mask(m: re.Match[str]) -> str:
-        return "X" * (m.end() - m.start())
-
-    out = t
-    for rx in _HARDWARE_TOKEN_RES:
-        out = rx.sub(_mask, out)
-    return out
+@dataclass(frozen=True)
+class _Cap:
+    gb: int
+    pos: int
+    explicit_unit: bool
+    role: str | None  # "ram" | "ssd" | "hdd" | "emmc" | None
 
 
-#: OLX shorthand for the RAM/storage combo — "16/512" means 16 GB RAM + 512 GB
-#  disk (PRD §9 messy-title handling). Rewritten into explicit-unit form so the
-#  unit-based regexes below see unambiguous values.
-_RAM_STORAGE_PAIR_RE = re.compile(r"(?<![\w/.-])(\d{1,3})\s*/\s*(\d{2,4})(?![\w/-])")
+def _drive_role(word: str) -> str:
+    w = word.lower()
+    if w == "emmc":
+        return "emmc"
+    if w.startswith("h"):
+        return "hdd"
+    return "ssd"
 
 
-def _expand_spec_pairs(t: str) -> str:
-    return _RAM_STORAGE_PAIR_RE.sub(lambda m: f"{m.group(1)}GB RAM {m.group(2)}GB SSD", t)
+def _prepare_capacity_text(text: str | None) -> str:
+    t = _RAM_THEN_VRAM_RE.sub(r"\1", clean_text(text).lower())
+    for rx in _MASKS:
+        t = rx.sub(lambda m: " " + "x" * max(0, m.end() - m.start() - 2) + " ", t)
+
+    def pair(m: re.Match[str]) -> str:
+        ram, disk = int(m.group(1)), int(m.group(2))
+        if ram in _RAM_SIZES and disk in _DISK_SIZES:
+            return f" {ram}gb ram {disk}gb "
+        return m.group(0)
+
+    t = _PAIR_RE.sub(pair, t)
+    t = _LOOSE_PAIR_RE.sub(pair, t)
+    t = _PAIR_TB_RE.sub(
+        lambda m: f" {m.group(1)}gb ram {m.group(2)}tb " if int(m.group(1)) in _RAM_SIZES else m.group(0), t
+    )
+    return _WS_RE.sub(" ", t)
+
+
+def _capacities(t: str) -> list[_Cap]:
+    caps: list[_Cap] = []
+    spans: list[tuple[int, int]] = []
+    for m in _UNIT_CAP_RE.finditer(t):
+        unit = m.group(3).lower()
+        amount = float(m.group(2).replace(",", ".")) * int(m.group(1) or 1)
+        gb = int(amount * _GB_PER_TB) if unit.startswith("t") else int(amount)
+        before, after = t[max(0, m.start() - 30):m.start()], t[m.end():m.end() + 40]
+        after_ram = _AFTER_RAM_RE.match(after)
+        if unit == "g" and not (after_ram or gb in (8, 12, 16, 24, 32) or gb in _DISK_SIZES):
+            continue  # "4G" / "5G" is a modem
+        if not 1 <= gb <= 8192:
+            continue
+        spans.append(m.span())
+        caps.append(_Cap(gb, m.start(), True, _role(gb, before, after)))
+
+    bare = [(m.start(1), m.group(1), m.group(2)) for m in _BARE_BEFORE_WORD_RE.finditer(t)]
+    bare += [
+        (m.start(2), m.group(2), m.group(1)) for m in _BARE_AFTER_WORD_RE.finditer(t)
+        if not _CLAIMED_RE.search(t[:m.start()])
+    ]
+    for start, digits, word in bare:
+        if any(s <= start < e for s, e in spans) or any(c.pos == start for c in caps):
+            continue
+        num = int(digits)
+        is_ram = re.match(_RAM_WORD, word, re.IGNORECASE) is not None
+        if num in (_RAM_SIZES if is_ram else _DISK_SIZES):
+            caps.append(_Cap(num, start, False, "ram" if is_ram else _drive_role(word)))
+    caps.sort(key=lambda c: c.pos)
+    return caps
+
+
+def _role(gb: int, before: str, after: str) -> str | None:
+    """Decide what one capacity describes from its size and neighbours."""
+    ram_after = _AFTER_RAM_RE.match(after)
+    drive_after = _AFTER_DRIVE_RE.match(after)
+    if gb >= 160:
+        if drive_after:
+            return _drive_role(drive_after.group(1))
+        drive_before = _BEFORE_DRIVE_RE.search(before)
+        return _drive_role(drive_before.group(1)) if drive_before else None
+    if ram_after:
+        return "ram"
+    ram_before = _BEFORE_RAM_RE.search(before)
+    if gb < 120 and ram_before and not _CLAIMED_RE.search(before[:ram_before.start()]):
+        return "ram"
+    if drive_after:
+        return _drive_role(drive_after.group(1))
+    drive_before = _BEFORE_DRIVE_RE.search(before)
+    if drive_before and gb >= 60:
+        return _drive_role(drive_before.group(1))
+    return None
+
+
+def _is_disk(cap: _Cap) -> bool:
+    return cap.role in ("ssd", "hdd", "emmc") or (cap.role is None and cap.gb >= 120)
+
+
+def _split_caps(caps: list[_Cap]) -> tuple[list[_Cap], list[_Cap]]:
+    """Return (memory, disks)."""
+    big_disks = [c for c in caps if _is_disk(c) and c.gb >= 120]
+    disks: list[_Cap] = []
+    memory: list[_Cap] = []
+    for c in caps:
+        if _is_disk(c):
+            # "8GB SSD 256GB": the small figure is the memory, not the drive.
+            small = c.gb <= 48 and c.role == "ssd" and c.gb in _RAM_SIZES
+            (memory if small and big_disks else disks).append(c)
+        elif c.gb in _RAM_SIZES:
+            memory.append(c)
+    return memory, disks
 
 
 def normalize_ram(text: str | None) -> int | None:
-    """Return RAM size in GB, or None. Ignores storage numbers via heuristics."""
-    t = _expand_spec_pairs(_strip_hardware_tokens(clean_text(text)))
-    if not t:
+    """Return RAM size in GB, or None."""
+    try:
+        memory, disks = _split_caps(_capacities(_prepare_capacity_text(text)))
+    except Exception:  # parsing must not take down a run (PRD §18)
         return None
-    # Prefer explicit "RAM: 16" / "16GB DDR4" forms.
-    m = _RAM_WORD_RE.search(t)
-    if m:
-        val = int(m.group(1))
-        if 1 <= val <= 192:
-            return val
-    best: int | None = None
-    for m in _RAM_RE.finditer(t):
-        val = int(m.group(1))
-        tail = t[m.end():]
-        # Skip a "<N>GB" mention only when a drive word attaches DIRECTLY to
-        # this very number — glued with no separator ("512GBSSD") or one
-        # space/hyphen away ("512GB SSD"). The old heuristic scanned a fixed
-        # 12-char tail window for any drive word, which silently discarded
-        # valid RAM values in titles like "i5 8250U 8GB 256 SSD" where "SSD"
-        # merely happens to appear near "8GB" but belongs to the separate
-        # "256" storage token.
-        if re.match(r"(?:[ \t\u00a0-]?)(?:ssd|hdd|nvme|m[.\-]?2|pcie)\b", tail, re.IGNORECASE):
-            continue
-        # Glued digit form of a storage token ("8GB256 SSD": the "256" run is
-        # what actually carries the drive word… unless a unit follows it, as
-        # in "8GB256GB SSD" where 256 *is* the storage and 8 must not win).
-        gm = re.match(
-            r"\d{1,4}((?:[ \t\u00a0-])?(?:tb|terabajta?|gb|gigabajta?))?"
-            r"(?:[ \t\u00a0-]?)(?:ssd|hdd|nvme|m[.\-]?2|pcie)\b",
-            tail, re.IGNORECASE)
-        if gm:
-            # Glued run WITHOUT a unit ("8GB256 SSD") is the drive's own
-            # capacity → this "<N>GB" is not RAM. WITH a unit ("8GB256GB
-            # SSD") the run is a separate storage token → keep evaluating.
-            if not gm.group(1):
-                continue
-        # Plausible RAM sizes are powers of two between 1 and 192.
-        if val in (1, 2, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192):
-            best = max(best or 0, val)
-    return best
+    stated = [c for c in memory if c.role == "ram"]
+    if stated:
+        explicit = [c for c in stated if c.explicit_unit]
+        return (explicit or stated)[0].gb
+    # An unlabelled 64/96 GB figure on its own is more likely a small disk.
+    loose = [c for c in memory if c.explicit_unit and (c.gb < 64 or disks)]
+    if not loose:
+        return None
+    if disks:
+        before_disk = [c for c in loose if c.pos < disks[0].pos]
+        if before_disk:
+            return before_disk[-1].gb
+    return loose[0].gb
 
 
 def normalize_storage(text: str | None) -> StorageNorm:
-    """Extract capacity (GB) + type from messy text.
+    """Extract capacity (GB) + drive type from messy text.
 
-    Handles "512SSD", "1TB NVMe", "256 gb m.2 ssd + 1TB HDD" (hybrid → takes
-    the SSD side for scoring, notes the combo), "1000gigabajta". CPU/GPU/model
-    tokens are masked first so "i5-8350U … 512SSD" never yields 8350 GB.
+    With an SSD and an HDD present the SSD is reported, flagged ``hybrid``.
     """
-    t = _expand_spec_pairs(_strip_hardware_tokens(clean_text(text)))
-    if not t:
+    try:
+        return _normalize_storage_inner(text)
+    except Exception:
         return StorageNorm(None, None)
 
-    has_ssd = bool(_SSD_RE.search(t))
-    has_hdd = bool(_HDD_RE.search(t))
-    stype = "hybrid" if (has_ssd and has_hdd) else ("SSD" if has_ssd else ("HDD" if has_hdd else None))
 
-    candidates: list[tuple[int, bool]] = []  # (gb, is_ssd_side)
-    for m in _STORAGE_CAPACITY_RE.finditer(t):
-        num = int(m.group(1))
-        unit = (m.group(3) or "").lower()
-        # a captured unit must not sit behind real whitespace ("16 GB RAM")
-        if m.group(2) and m.group(2).strip():
-            unit = ""
-        tail = t[m.end():].lower()
-        if not unit:
-            # Unit-less number: accept it only when a drive-type word sits
-            # immediately after ("512 ssd", "256 nvme m.2") — otherwise the
-            # bare number is RAM ("16GB RAM 512"), a screen size, or noise.
-            if not re.match(
-                r"(?:\s|-)?(?:(?:ssd|hdd|nvme|m[.\-]?2|pcie)\b"
-                r"|(?:tb|terabajta?)\s*(?:h[dk]d)?(?:\b|$))",
-                tail,
-            ):
-                continue
-        elif re.fullmatch(r"gb|gigabajta?", unit):
-            # Same attach rule as normalize_ram: a drive word glued to the
-            # number ("512GBSSD") or one space/hyphen away ("512GB SSD")
-            # unambiguously marks this token as capacity.
-            attached = bool(re.match(
-                r"(?:[ \t\u00a0-]?)(?:ssd|hdd|nvme|m[.\-]?2|pcie)\b",
-                tail,
-                re.IGNORECASE,
-            ))
-            if not attached:
-                # Not attached (e.g. "RTX 3060 16GB 512GB").  The old code
-                # discarded every such token as "a memory mention", which
-                # silently lost the storage half of explicit-unit pairs.
-                # Accept it instead when BOTH:
-                #   * the value is a plausible disk size — a power of two in
-                #     [128, 2048] (128/256/512/1024/2048), so RAM-sized tokens
-                #     like 16GB stay RAM and GPU/model numbers like 2060 can
-                #     never qualify here anyway (they are masked upstream); and
-                #   * another GB token in the same text is clearly RAM: either
-                #     an explicit "RAM"/memory-word mention, or a smaller RAM-
-                #     sized power-of-two GB token ("16GB … 512GB").
-                # Without such corroboration a bare "512GB" stays ambiguous
-                # and is skipped, preserving the false-positive guards.
-                is_disk_size = num in (128, 256, 512, 1024, 2048)
-                has_ram_word = bool(
-                    re.search(
-                        r"\b\d{1,3}\s*(?:gb|g)\b[^,.;)]{0,14}?\b(?:ram|memori[jy]e?)\b",
-                        t, re.IGNORECASE,
-                    )
-                )
-                has_smaller_ram_gb = any(
-                    other.group(1) != m.group(1)
-                    and int(other.group(1)) < num
-                    and int(other.group(1)) in (1, 2, 4, 8, 16, 32, 64)
-                    for other in _STORAGE_CAPACITY_RE.finditer(t)
-                    if (other.group(3) or "").lower() in ("gb", "gigabajta", "gigabajt")
-                )
-                if not (is_disk_size and (has_ram_word or has_smaller_ram_gb)):
-                    continue
-        surrounding = t[m.start(): m.end() + 14].lower()
-        is_tb = unit.startswith("tb") or unit.startswith("tera") or num in (1, 2, 4) and not unit and "tb" in surrounding
-        gb = num * 1000 if is_tb else num
-        if not (16 <= gb <= 8192):
-            continue
-        # classify which drive this number belongs to
-        near = t[m.end(): m.end() + 18].lower() + t[max(0, m.start() - 10): m.start()].lower()
-        side_ssd = bool(_SSD_RE.search(near))
-        candidates.append((gb, side_ssd if (has_ssd or has_hdd) else False))
+def _normalize_storage_inner(text: str | None) -> StorageNorm:
+    raw = clean_text(text)
+    if not raw:
+        return StorageNorm(None, None)
+    if _NO_DRIVE_RE.search(raw):
+        return StorageNorm(None, None, ["no drive included"])
 
-    if not candidates:
-        # Safety net for exotic glued spellings the main regex missed.
-        for m in re.finditer(r"(?<![\w.])(\d{2,4})\s*(ssd|hdd|nvme)\b", t, re.IGNORECASE):
-            candidates.append((int(m.group(1)), m.group(2).lower() != "hdd"))
+    has_ssd = bool(_SSD_RE.search(raw))
+    has_hdd = bool(_HDD_RE.search(raw))
+    if _SSHD_RE.search(raw) or (has_ssd and has_hdd):
+        stype: str | None = "hybrid"
+    elif has_ssd:
+        stype = "SSD"
+    elif has_hdd:
+        stype = "HDD"
+    elif re.search(r"emmc", raw, re.IGNORECASE):
+        stype = "eMMC"
+    else:
+        stype = None
 
-    if not candidates:
+    _, disks = _split_caps(_capacities(_prepare_capacity_text(text)))
+    if not disks:
         return StorageNorm(None, stype, ["capacity not stated"])
 
     notes: list[str] = []
+    pool = disks
     if stype == "hybrid":
-        ssd_side = [c for c in candidates if c[1]]
-        chosen = max(ssd_side or candidates)[0]
-        notes.append("dual-drive system; using largest same-side capacity for scoring")
-    else:
-        chosen = max(c[0] for c in candidates)
+        pool = [d for d in disks if d.role == "ssd"] or disks
+        if len(disks) > 1:
+            notes.append("dual-drive system; using the SSD for scoring")
+    chosen = max(pool, key=lambda d: d.gb).gb
+    if stype is None and chosen in _SSD_ONLY_SIZES:
+        stype = "SSD"
+        notes.append("type inferred from capacity")
     return StorageNorm(chosen, stype, notes)
 
 
@@ -769,67 +820,75 @@ def normalize_storage(text: str | None) -> StorageNorm:
 # --------------------------------------------------------------------------- #
 
 _NEGOTIABLE_RE = re.compile(
-    r"po\s+dogovoru|negotiable|code\s+dogovora|min\.?\s*cijena|od\s+\d", re.IGNORECASE
+    r"po\s+dogovoru|na\s+upit|negotiable|min\.?\s*cijena|od\s+\d", re.IGNORECASE
 )
 _FREE_RE = re.compile(r"\b(gratis|besplatno|poklanjam|free)\b", re.IGNORECASE)
-_PRICE_NUM_RE = re.compile(r"(\d{1,2}(?:[.\s]\d{3})+|\d{1,6})(?:[.,]\d{1,2})?\s*(km|bam|dem|€|eur|\$)?", re.IGNORECASE)
+_PRICE_NUM_RE = re.compile(
+    r"(\d{1,3}(?:[.\s]\d{3})+(?!\d)|\d{1,6})(?:[.,]\d{1,2}(?!\d))?\s*(km|bam|dem|€|eur|\$)?", re.IGNORECASE
+)
+
+#: Plausible asking prices for a laptop, in the listing's own currency.
+MIN_PLAUSIBLE_PRICE = 20
+MAX_PLAUSIBLE_PRICE = 20000
+
+
+def check_price(value: float) -> PriceNorm:
+    """Range-check an already-numeric price (PRD §6.2 unrealistic prices)."""
+    if value < MIN_PLAUSIBLE_PRICE:
+        return PriceNorm(None, invalid_reason=f"implausibly low ({value})")
+    if value > MAX_PLAUSIBLE_PRICE:
+        return PriceNorm(None, invalid_reason=f"implausibly high ({value})")
+    return PriceNorm(value)
 
 
 def normalize_price(text: str | None) -> PriceNorm:
-    """Parse a price string into BAM.
+    """Parse a price string.
 
-    Rules:
-      * "1.200 KM" / "1 200KM" / "950 BAM" / "900" → numeric value.
-      * "Cijena po dogovoru" → (None, negotiable=True).
-      * "Gratis/poklanjam" → (0.0).
-      * Values < 20 or > 20000 treated as implausible → invalid_reason set
-        (PRD §6.2 unrealistic prices).
+    * "1.200 KM" / "1 200KM" / "950 BAM" / "900" → numeric value.
+    * "Cijena po dogovoru" / "Na upit" → (None, negotiable=True).
+    * "Gratis/poklanjam" → 0.0.
+    * Implausible values → None with ``invalid_reason`` set.
     """
     t = clean_text(text)
     if not t:
         return PriceNorm(None, invalid_reason="empty")
-
     if _FREE_RE.search(t):
         return PriceNorm(0.0)
-
-    if _NEGOTIABLE_RE.search(t) and not re.search(r"\d", _NEGOTIABLE_RE.sub("", t)):
-        return PriceNorm(None, negotiable=True)
-
+    negotiable = bool(_NEGOTIABLE_RE.search(t))
     m = _PRICE_NUM_RE.search(t)
     if not m:
-        return PriceNorm(None, negotiable=bool(_NEGOTIABLE_RE.search(t)),
-                         invalid_reason="no number found")
-
-    raw = m.group(1)
-    digits = re.sub(r"[^\d]", "", raw)
-    # Thousands separators: "1.200" or "1 200" mean 1200, not 1.2 or 1200→ambiguous
-    if re.fullmatch(r"\d{1,2}[.\s]\d{3}", raw):
-        value = float(digits)
-    else:
-        value = float(digits)
-        # "90,000 KM" style decimal comma already stripped; guard tiny values
-        if "." in raw and len(raw.split(".")[-1]) <= 2 and int(digits) > 20000:
-            value = float(raw.replace(" ", ""))
-
-    if value < 20:
-        return PriceNorm(None, invalid_reason=f"implausibly low ({value})")
-    if value > 20000:
-        return PriceNorm(None, invalid_reason=f"implausibly high ({value})")
-    return PriceNorm(value, negotiable=bool(_NEGOTIABLE_RE.search(t)))
+        return PriceNorm(None, negotiable=negotiable,
+                         invalid_reason=None if negotiable else "no number found")
+    checked = check_price(float(re.sub(r"\D", "", m.group(1))))
+    return PriceNorm(checked.amount_bam, negotiable, checked.invalid_reason)
 
 
 # --------------------------------------------------------------------------- #
 # Condition (PRD §6.2 damage keywords, §7 condition field)
 # --------------------------------------------------------------------------- #
 
-_DAMAGE_RE = re.compile(
-    r"o[šs]te[ćt]|napukl|slomljen|ne\s+radi|neupotrebljiv|polomlj|fali\s+"
-    r"|rezervni\s+dijelovi?|za\s+di(el|j)elove|broken|damaged|cracked|not\s+working",
+_NOT_DAMAGED_RE = re.compile(
+    r"\bneo[šs]te[ćc]en\w*|\b(?:bez|nema|nije|nikakv\w+)\s+(?:(?:ikakv\w+|nikakv\w+|vidljiv\w+|ve[ćc]ih)\s+)*"
+    r"(?:o[šs]te[ćc]en\w*|kvar\w*|slomljen\w*|napuk\w*|puknut\w*|polomljen\w*)"
+    r"|\bne\s+fali\b|\bni[šs]ta\s+ne\s+fali\b|\bundamaged\b|\b(?:no|not)\s+damaged?\b|\bnot\s+broken\b",
     re.IGNORECASE,
 )
-_NEW_RE = re.compile(r"\b(novo|nov\s+|new|neo[šs]eno|neraspakirano|sealed)\b", re.IGNORECASE)
-_REFURB_RE = re.compile(r"\b(refurbished|renovirano|servisirano|osve[žz]eno|second\s+life)\b", re.IGNORECASE)
-_USED_RE = re.compile(r"\b(polo[vw]no|rabljeno|korenjeno|used|preowned|2\s+god|polovan)\b", re.IGNORECASE)
+_DAMAGE_RE = re.compile(
+    r"o[šs]te[ćc]en|napuk(?:l|nut)|\bpuknut|\bpukao\b|\brazbijen|slomljen|polomljen|\bneispravn|\bneispravan"
+    r"|\bpokvaren|\bu\s+kvaru\b|\bne\s+radi\b|\bne\s+pali\b|\bne\s+puni\b|neupotrebljiv|\bfali\s+"
+    r"|rezervni\s+dijelovi?|\bza\s+(?:dij?elove|djelove)\b|\bfor\s+parts\b|\bbroken\b|\bdamaged\b|\bcracked\b"
+    r"|\bnot\s+working\b|\bdefekt",
+    re.IGNORECASE,
+)
+_LIKE_NEW_RE = re.compile(r"\b(?:k[ao]o\s+(?:da\s+je\s+)?nov\w*|like\s+new|skoro\s+nov\w*|as\s+new)\b", re.IGNORECASE)
+_REFURB_RE = re.compile(r"refurb|\brenovira|\bobnovljen|\breparira|\bservisirano\b|\bosve[žz]eno\b|\bsecond\s+life\b", re.IGNORECASE)
+_USED_RE = re.compile(r"\bpolovn\w*|\bpolovan\b|\brabljen\w*|\bkori[šs]ten\w*|\bused\b|\bpre-?owned\b|\bsecond\s*hand\b", re.IGNORECASE)
+#: "nova baterija" or "Novi Grad" says nothing about the laptop.
+_NEW_RE = re.compile(
+    r"\b(?:nov(?:o|a|i)?|new)\b(?!\s+(?:bater|ekran|displ|punja|tastatur|ssd|hdd|disk|ram\b|matic|hlad|windows|grad|sarajev|travnik|pazar|sad\b|york))"
+    r"|\bne(?:otpakov|otpak|raspak|kori[šs]ten|no[šs]en)\w*|\bzapakovan\w*|\bsealed\b",
+    re.IGNORECASE,
+)
 
 
 def normalize_condition(*texts: str | None) -> tuple[Condition, bool]:
@@ -841,14 +900,15 @@ def normalize_condition(*texts: str | None) -> tuple[Condition, bool]:
     joined = " ".join(filter(None, (clean_text(x) for x in texts)))
     if not joined:
         return "unknown", False
+    joined = _NOT_DAMAGED_RE.sub(" ", joined)
     if _DAMAGE_RE.search(joined):
         return "damaged", True
     if _REFURB_RE.search(joined):
         return "refurbished", False
+    if _LIKE_NEW_RE.search(joined) or _USED_RE.search(joined):
+        return "used", False
     if _NEW_RE.search(joined):
         return "new", False
-    if _USED_RE.search(joined):
-        return "used", False
     return "unknown", False
 
 
@@ -857,156 +917,149 @@ def normalize_condition(*texts: str | None) -> tuple[Condition, bool]:
 # --------------------------------------------------------------------------- #
 
 _OS_RES: list[tuple[re.Pattern[str], str]] = [
-    (re.compile(r"windows?\s*(11|10|8|7|vista)?", re.IGNORECASE), "Windows"),
-    (re.compile(r"\bwin\s*(11|10|7)?\b", re.IGNORECASE), "Windows"),
-    (re.compile(r"\b(linux|ubuntu|fedora|debian|mint)\b", re.IGNORECASE), "Linux"),
-    (re.compile(r"\bmacos\b|\bmac\s+os\b|\bsequoia|sonoma|ventura\b", re.IGNORECASE), "macOS"),
-    (re.compile(r"\bdos\b|freedos", re.IGNORECASE), "DOS"),
-    (re.compile(r"bez\s+os|no\s+os\b", re.IGNORECASE), "none"),
-    (re.compile(r"\bchrome\s*os\b", re.IGNORECASE), "ChromeOS"),
+    (re.compile(r"\bbez\s+(?:os|windows|operativnog)|\bno\s+os\b", re.IGNORECASE), "none"),
+    (re.compile(r"\bwin(?:dows)?\s*-?(11|10|8\.1|8|7|xp|vista)?(?![a-z0-9])", re.IGNORECASE), "Windows"),
+    (re.compile(r"\b(linux\s+mint|linux|ubuntu|fedora|debian)\b", re.IGNORECASE), "Linux"),
+    (re.compile(r"\bmac\s*os\b|\bsequoia\b|\bsonoma\b|\bventura\b|\bmacbook\b", re.IGNORECASE), "macOS"),
+    (re.compile(r"\bchrome\s*os\b|\bchromebook\b", re.IGNORECASE), "ChromeOS"),
+    (re.compile(r"\b(?:free\s*)?dos\b", re.IGNORECASE), "DOS"),
 ]
 
 
 def normalize_os(text: str | None) -> str | None:
     t = clean_text(text)
-    if not t:
-        return None
     for rx, canon in _OS_RES:
         m = rx.search(t)
-        if m:
-            if canon == "Windows":
-                ver = next((g for g in m.groups() if g), None)
-                return f"Windows {ver}" if ver else "Windows"
-            if canon == "Linux":
-                dist = m.group(1)
-                return "Linux" if dist.lower() == "linux" else dist.title()
-            return canon
+        if m is None:
+            continue
+        if canon == "Windows":
+            return f"Windows {m.group(1)}" if m.group(1) else "Windows"
+        if canon == "Linux":
+            return "Linux" if "linux" in m.group(1).lower() else m.group(1).title()
+        return canon
     return None
+
+
+_SCREEN_RES = (
+    re.compile(r"(?<![\d.,])(\d{2}(?:[.,]\d{1,2})?)\s*(?:\"|''|-?\s?in(?:ch\w*|[cč]\w{0,2})\b)", re.IGNORECASE),
+    re.compile(r"(?<![\w.,])(10[.,]1|11[.,]6|12[.,][345]|13[.,][0-6]|14[.,][0-5]|15[.,][0-6]|16[.,][0-2]|17[.,]3|18[.,]4)(?![\d.,])(?!\s*(?:gb|tb|ghz|kg|km|cm))", re.IGNORECASE),
+    re.compile(r"(?<![\w.,])(1[1-8])\s+(?:full\s*hd|fhd|qhd|uhd|wuxga|wqxga|2[.,]?[58]?k|4k|oled|ips|touch)\b", re.IGNORECASE),
+)
 
 
 def normalize_screen_inches(text: str | None) -> float | None:
     t = clean_text(text)
-    m = re.search(r'\b(\d{2}(?:[.,]\d)?)\s*(?:["”′]|incha?|in\b)', t, re.IGNORECASE)
-    if not m:
-        m = re.search(r"\b(1[1-8])(?:[.,](\d))?\s*(?:cm)?\s*(?:inca?|inch)\b", t, re.IGNORECASE)
-        if not m:
-            return None
-        val = float(f"{m.group(1)}.{m.group(2)}" if m.group(2) else m.group(1))
-    else:
-        val = float(m.group(1).replace(",", "."))
-    return val if 10.0 <= val <= 20.0 else None
+    for rx in _SCREEN_RES:
+        for m in rx.finditer(t):
+            val = float(m.group(1).replace(",", "."))
+            if 10.0 <= val <= 20.0:
+                return val
+    return None
 
 
-_BATTERY_RE = re.compile(
-    r"\bbater[ij]a\b[^.]{0,40}?(\d{1,3})\s*%|"
-    r"(\d{1,3})\s*%\s*bateri|baterija\s+(nova|dobro|slabo|loš|los|iživen|izdržava|slab)",
+_BATTERY_PCT_RE = re.compile(
+    r"\bbat(?:erij\w*|eria|tery)\b[^.%]{0,40}?(\d{1,3})\s*%|(\d{1,3})\s*%\s*(?:zdravlj\w+\s+)?bat(?:erij|tery)",
+    re.IGNORECASE,
+)
+_BATTERY_WORD_RE = re.compile(
+    r"\bbaterij\w*\s+(?:je\s+)?(nova|dobra|dobro|slaba|slabo|lo[šs]a|lo[šs]e|odli[čc]na|odli[čc]no)\b"
+    r"|\b(nova|dobra|slaba|lo[šs]a|odli[čc]na)\s+baterij",
     re.IGNORECASE,
 )
 
 
 def normalize_battery(text: str | None) -> str | None:
     t = clean_text(text)
-    if not t:
-        return None
-    m = _BATTERY_RE.search(t)
-    if not m:
-        return None
-    pct = next((g for g in m.groups() if g and g.isdigit()), None)
-    word = next((g for g in m.groups() if g and not g.isdigit()), None)
-    if pct:
-        p = int(pct)
-        if 0 <= p <= 100:
-            return f"{p}%"
-    if word:
-        return word.lower()
+    m = _BATTERY_PCT_RE.search(t)
+    if m:
+        pct = int(m.group(1) or m.group(2))
+        if 0 <= pct <= 100:
+            return f"{pct}%"
+    m = _BATTERY_WORD_RE.search(t)
+    if m:
+        return (m.group(1) or m.group(2)).lower()
     return None
 
 
 # --------------------------------------------------------------------------- #
-# Relative date/time text (PRD §6.1 "posted date"; Bosnian phrasing)
+# Posted date/time text (PRD §6.1; Bosnian phrasing)
 # --------------------------------------------------------------------------- #
 
-_RELATIVE_RES: list[tuple[re.Pattern[str], timedelta]] = [
-    (re.compile(r"\bsada\b|\bnow\b", re.IGNORECASE), timedelta(minutes=0)),
-    (re.compile(r"\bmaloprije\b|\balittle\s+while\s+ago\b", re.IGNORECASE), timedelta(minutes=15)),
-    (re.compile(r"\bdanas\b|\btoday\b", re.IGNORECASE), timedelta(hours=1)),
-    (re.compile(r"\bjuc(er|e)\b|\byesterday\b", re.IGNORECASE), timedelta(days=1)),
-]
+_UTC = timezone.utc
+try:
+    _LOCAL_TZ: timezone | ZoneInfo = ZoneInfo("Europe/Sarajevo")
+except ZoneInfoNotFoundError:  # no tz database on this machine
+    _LOCAL_TZ = timezone(timedelta(hours=1))
 
-_UNIT_DAYS = {
-    "min": 1 / 1440, "minuta": 1 / 1440, "minute": 1 / 1440,
-    "sat": 1 / 24, "sati": 1 / 24, "h": 1 / 24, "hour": 1 / 24, "hours": 1 / 24,
-    "dan": 1.0, "dana": 1.0, "days": 1.0,
-    "sedmica": 7.0, "sedmice": 7.0, "nedjelja": 7.0, "weeks": 7.0,
-    "mjesec": 30.0, "mjeseca": 30.0, "month": 30.0,
+_AGO_RE = re.compile(
+    r"\bprije\s+(?:(\d+)\s*)?(sekund|min|sat|h\b|dan|sedmic|nedjelj|tjed|mjesec|godin)"
+    r"|\b(\d+)\s*(second|minute|hour|day|week|month|year)s?\s+ago\b",
+    re.IGNORECASE,
+)
+_UNIT_SECONDS = {
+    "sekund": 1, "second": 1, "min": 60, "minute": 60, "sat": 3600, "h": 3600, "hour": 3600,
+    "dan": 86400, "day": 86400, "sedmic": 7 * 86400, "nedjelj": 7 * 86400, "tjed": 7 * 86400,
+    "week": 7 * 86400, "mjesec": 30 * 86400, "month": 30 * 86400, "godin": 365 * 86400, "year": 365 * 86400,
 }
-
-_ABS_DATE_RES = [
-    (re.compile(r"\b(\d{1,2})[./](\d{1,2})[./](\d{2,4})\b"), "dmy"),
-    (re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b"), "ymd"),
-]
+_DMY_RE = re.compile(r"\b(\d{1,2})[./](\d{1,2})[./](\d{4}|\d{2})\b")
+_YMD_RE = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
+_HHMM_RE = re.compile(r"\b([01]?\d|2[0-3]):([0-5]\d)\b")
 
 
 def parse_posted_datetime(text: str | None, *, now: datetime | None = None) -> datetime | None:
     """Best-effort conversion of listing date text to a tz-aware UTC datetime.
 
-    Returns None when unparseable — callers then fall back to first_seen_at
-    (never crash; PRD §18).
+    Returns None when unparseable — callers then fall back to first_seen_at.
+    Never returns a time in the future (clock skew guard).
     """
     t = clean_text(text)
     if not t:
         return None
-    now = now or _utcnow()
+    now = now or datetime.now(_UTC)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=_UTC)
 
-    # Absolute dates
-    for rx, order in _ABS_DATE_RES:
+    try:
+        iso = datetime.fromisoformat(t.replace("Z", "+00:00"))
+    except ValueError:
+        pass
+    else:
+        return min(iso if iso.tzinfo else iso.replace(tzinfo=_UTC), now)
+
+    hhmm = _HHMM_RE.search(t)
+    clock = (int(hhmm.group(1)), int(hhmm.group(2))) if hhmm else None
+
+    for rx, order in ((_YMD_RE, "ymd"), (_DMY_RE, "dmy")):
         m = rx.search(t)
         if m:
+            a, b, c = (int(g) for g in m.groups())
+            y, mo, d = (a, b, c) if order == "ymd" else (c if c > 99 else 2000 + c, b, a)
             try:
-                a, b, c = (int(g) for g in m.groups())
-                if order == "ymd":
-                    y, mo, d = a, b, c
-                else:
-                    y, mo, d = (c if c > 31 else 2000 + c), b, a
-                dt = datetime(y, mo, d, tzinfo=_UTC)
-                hhmm = re.search(r"\b(\d{1,2}):(\d{2})\b", t)
-                if hhmm and int(hhmm.group(1)) < 24:
-                    dt = dt.replace(hour=int(hhmm.group(1)), minute=int(hhmm.group(2)))
-                return min(dt, _utcnow())  # clock skew guard
+                local = datetime(y, mo, d, *(clock or (0, 0)), tzinfo=_LOCAL_TZ)
             except ValueError:
                 continue
+            return min(local.astimezone(_UTC), now)
 
-    # "prije N <unit>"
-    m = re.search(
-        r"prije\s+(\d+)\s*(minuta?|min|sati?|sat|dana?|dan|sedmice?|sedmica|nedjelja?|mjeseca?|mjesec)",
-        t, re.IGNORECASE,
-    )
+    m = _AGO_RE.search(t)
     if m:
-        n = int(m.group(1))
-        unit = _UNIT_DAYS.get(m.group(2).lower().rstrip("a"), None)
-        if unit:
-            return _utcnow() - timedelta(days=n * unit)
+        count = int(m.group(1) or m.group(3) or 1)
+        unit = (m.group(2) or m.group(4)).lower()
+        return now - timedelta(seconds=count * _UNIT_SECONDS[unit])
 
-    for rx, delta in _RELATIVE_RES:
-        if isinstance(delta, timedelta) and rx.search(t):
-            return _utcnow() - delta
+    for rx, days in ((r"\b(?:danas|today)\b", 0), (r"\b(?:ju[čc]er|ju[čc]e|yesterday)\b", 1)):
+        if re.search(rx, t, re.IGNORECASE):
+            if clock is None:
+                return now - timedelta(days=days)
+            local = (now.astimezone(_LOCAL_TZ) - timedelta(days=days)).replace(
+                hour=clock[0], minute=clock[1], second=0, microsecond=0
+            )
+            return min(local.astimezone(_UTC), now)
 
-    # Bare time "Danas 14:32" already handled; ISO fallback
-    try:
-        dt = datetime.fromisoformat(t.replace("Z", "+00:00"))
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=_UTC)
-        return dt
-    except ValueError:
-        return None
-
-
-_UTC = timezone.utc  # module-level constant (was defined *after* its uses via a
-                     # runtime __import__ hack — NameError-class bug, PRD §18)
-
-
-def _utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+    if re.search(r"\b(?:sada|upravo|now)\b", t, re.IGNORECASE):
+        return now
+    if re.search(r"\b(?:maloprije|a\s*little\s+while\s+ago)\b", t, re.IGNORECASE):
+        return now - timedelta(minutes=15)
+    return None
 
 
 __all__ = [
@@ -1014,6 +1067,7 @@ __all__ = [
     "GpuNorm",
     "PriceNorm",
     "StorageNorm",
+    "check_price",
     "clean_text",
     "cpu_is_apple_silicon",
     "normalize_battery",

@@ -98,10 +98,10 @@ def make_service(
     )
 
 
-def cpu_html(rating: str = "8.4", name: str = "Intel Core i5-8250U") -> str:
+def cpu_html(rating: str = "84", name: str = "Intel Core i5-8250U") -> str:
     return (
         f"<html><head></head><body><h1>{name}</h1>"
-        f"<div class='rating-block'>Rating: {rating}</div></body></html>"
+        f"<div class='rating-block'>NanoReview Final Score <b>{rating}</b></div></body></html>"
     )
 
 
@@ -134,20 +134,78 @@ def anyio_run_close(c: httpx.AsyncClient) -> None:
 
 class TestNormalizeScore:
     @pytest.mark.parametrize("raw,expected", [
-        (8.4, 84.0),
-        (0.5, 5.0),
-        (10, 100.0),
+        (45, 45.0),
+        (8.4, 8.4),
+        (100, 100.0),
         (0, 0.0),
     ])
-    def test_linear_scale(self, raw, expected):
+    def test_nanoreview_already_uses_0_to_100(self, raw, expected):
         assert normalize_nanoreview_score(raw) == expected
 
     def test_clamps_out_of_range(self):
-        assert normalize_nanoreview_score(42.0) == 100.0
+        assert normalize_nanoreview_score(142.0) == 100.0
         assert normalize_nanoreview_score(-3.0) == 0.0
 
     def test_rounding_one_decimal(self):
-        assert normalize_nanoreview_score(7.333) == 73.3
+        assert normalize_nanoreview_score(73.333) == 73.3
+
+    def test_other_scale_is_converted(self):
+        assert normalize_nanoreview_score(8.4, 0.0, 10.0) == 84.0
+
+
+class TestPageExtraction:
+    def test_final_score_is_preferred_over_other_scores(self):
+        from src.services.nanoreview_service import _extract_html_fields
+
+        html = (
+            "<h1>Intel Core i5-1240P</h1><script>var score = 99;</script>"
+            "<div>Single-Core Performance Score <b>58</b></div>"
+            "<div class='bar-12'><span>NanoReview Final Score</span><span data-x='7'>45</span></div>"
+        )
+        fields = _extract_html_fields(html, "u")
+        assert fields["raw_rating"] == 45.0
+        assert fields["resolved_name"] == "Intel Core i5-1240P"
+
+    def test_page_without_a_score(self):
+        from src.services.nanoreview_service import _extract_html_fields
+
+        assert "raw_rating" not in _extract_html_fields("<p>scores of people in 2024</p>", "u")
+
+
+class TestOfflineEstimates:
+    """PRD §3.2/§10: "i7" is not automatically better than "i5"."""
+
+    @pytest.mark.parametrize(
+        ("better", "worse"),
+        [
+            ("Intel Core i5-8250U", "Intel Core i7-4600U"),
+            ("Intel Core i5-1240P", "Intel Core i7-1165G7"),
+            ("Intel Core i5-10310U", "Intel Core i5-7200U"),
+            ("Intel Core i7-12800H", "Intel Core i5-1145G7"),
+            ("Intel Core i5 11th Gen", "Intel Core i5 8th Gen"),
+            ("Apple M3", "Apple M1"),
+            ("Intel Core i3-10110U", "Intel Celeron N4020"),
+        ],
+    )
+    def test_cpu_order(self, better, worse):
+        assert lookup_internal_score("cpu", better).score > lookup_internal_score("cpu", worse).score
+
+    @pytest.mark.parametrize(
+        ("better", "worse"),
+        [
+            ("NVIDIA GeForce RTX 3050 Ti Laptop", "NVIDIA GeForce RTX 3050 Laptop"),
+            ("NVIDIA GeForce GTX 1650 Laptop", "Intel Iris Xe Graphics"),
+            ("NVIDIA GeForce RTX 5060 Laptop", "NVIDIA GeForce RTX 4050 Laptop"),
+            ("Intel Iris Xe Graphics", "Intel HD Graphics 520"),
+            ("NVIDIA RTX A3000", "Intel UHD Graphics 605"),
+        ],
+    )
+    def test_gpu_order(self, better, worse):
+        assert lookup_internal_score("gpu", better).score > lookup_internal_score("gpu", worse).score
+
+    @pytest.mark.parametrize("name", ["Intel UHD Graphics 620", "Intel HD Graphics 520"])
+    def test_basic_integrated_graphics_stay_low(self, name):
+        assert lookup_internal_score("gpu", name).score < 10
 
 
 # --------------------------------------------------------------------------- #
@@ -163,7 +221,7 @@ class TestUrlBuilding:
     def test_gpu_slug_url_strips_odd_chars(self, store, client):
         svc = make_service(store, client)
         url = svc._build_url("gpu", "NVIDIA GeForce RTX 3050 (Laptop)")
-        assert url == f"{BASE}/en/gpu/nvidia-geforce-rtx-3050-laptop"
+        assert url == f"{BASE}/en/gpu/geforce-rtx-3050-mobile"
 
     def test_cache_key_case_insensitive(self):
         assert NanoReviewService.cache_key("cpu", "Intel Core i5-8250U ") == \
@@ -179,7 +237,7 @@ class TestCacheHit:
     async def test_fresh_cache_hit_skips_network(self, store, client):
         seeded = HardwareScore(
             kind="cpu", query_name="Intel Core i5-8250U", score=84.0,
-            raw_rating=8.4, source="nanoreview_live", confidence="high",
+            raw_rating=84.0, source="nanoreview_live", confidence="high",
             source_url=f"{BASE}/en/cpu/intel-core-i5-8250u",
             fetched_at=datetime.now(timezone.utc),
         )
@@ -208,7 +266,7 @@ class TestCacheHit:
         svc = make_service(store, client)
         with respx.mock() as router:
             route = router.get(url__startswith=BASE).respond(
-                200, html=cpu_html(rating="9.1"))
+                200, html=cpu_html(rating="91"))
             result = await svc.resolve_cpu(CPU_I5_8250U)
 
         assert route.call_count == 1
@@ -255,13 +313,13 @@ class TestCacheMissLiveFetch:
         svc = make_service(store, client)
         with respx.mock() as router:
             route = router.get(f"{BASE}/en/cpu/intel-core-i5-8250u").respond(
-                200, html=cpu_html(rating="8.4"))
+                200, html=cpu_html(rating="84"))
             result = await svc.resolve_cpu(CPU_I5_8250U)
 
         assert route.called
         assert result.source == "nanoreview_live"
         assert result.score == 84.0
-        assert result.raw_rating == 8.4
+        assert result.raw_rating == 84.0
         assert result.resolved_name == "Intel Core i5-8250U"
         assert result.confidence == "high"
         assert result.source_url == f"{BASE}/en/cpu/intel-core-i5-8250u"
@@ -276,7 +334,7 @@ class TestCacheMissLiveFetch:
     async def test_eu_comma_decimal_parsed(self, store, client):
         svc = make_service(store, client)
         with respx.mock() as router:
-            router.get(url__startswith=BASE).respond(200, html=cpu_html(rating="7,3"))
+            router.get(url__startswith=BASE).respond(200, html=cpu_html(rating="73,0"))
             result = await svc.resolve_gpu(GPU_RTX_3050)
         assert result.score == 73.0
 
@@ -284,7 +342,7 @@ class TestCacheMissLiveFetch:
     async def test_json_payload_supported(self, store, client):
         svc = make_service(store, client)
         body = {"name": "NVIDIA GeForce RTX 3050 Laptop",
-                "aggregateRating": {"ratingValue": "6.2"}}
+                "aggregateRating": {"ratingValue": "62"}}
         with respx.mock() as router:
             router.get(url__startswith=BASE).respond(
                 200, json=body)
@@ -309,7 +367,7 @@ class TestCacheMissLiveFetch:
         svc = make_service(store, client)
         with respx.mock() as router:
             router.get(url__startswith=BASE).respond(
-                200, html=cpu_html(name="NVIDIA GeForce RTX 3050 Laptop", rating="5.5"))
+                200, html=cpu_html(name="NVIDIA GeForce RTX 3050 Laptop", rating="55"))
             enriched = await svc.enrich_gpu(GPU_RTX_3050)
         assert enriched.nanoreview_score == 55.0
 
@@ -446,6 +504,69 @@ class TestFallbackChain:
         assert result.confidence == "unavailable"
 
 
+class TestRememberedFailures:
+    @pytest.mark.asyncio
+    async def test_missing_page_is_not_asked_for_again(self, store, client):
+        svc = make_service(store, client)
+        with respx.mock() as router:
+            route = router.get(url__startswith=BASE).respond(404, html="not found")
+            first = await svc.resolve_cpu(CPU_I5_8250U)
+            svc.reset_run_budget()
+            second = await svc.resolve_cpu(CPU_I5_8250U)
+        assert route.call_count == 1
+        assert first.score == second.score is not None  # offline figure both times
+        assert second.source == "internal_benchmark"
+
+    @pytest.mark.asyncio
+    async def test_unreachable_host_is_left_alone_for_the_run(self, store, client):
+        svc = make_service(store, client)   # max_retries=2 → 3 attempts
+        with respx.mock() as router:
+            route = router.get(url__startswith=BASE).mock(
+                side_effect=httpx.ConnectError("down"))
+            for name in ("Intel Core i5-8250U", "Intel Core i7-8550U", "Apple M1"):
+                await svc.resolve_cpu(CpuSpecs(normalized_name=name))
+            assert route.call_count == 3
+            svc.reset_run_budget()
+            assert not svc.is_stopped
+
+    @pytest.mark.asyncio
+    async def test_expired_cache_beats_an_estimate(self, store, client):
+        seeded = HardwareScore(kind="cpu", query_name="Intel Core i5-8250U", score=21.0,
+                               source="nanoreview_live", confidence="high")
+        store.seed(NanoReviewService.cache_key("cpu", "Intel Core i5-8250U"), seeded, age_days=400)
+        svc = make_service(store, client)
+        with respx.mock() as router:
+            router.get(url__startswith=BASE).mock(side_effect=httpx.ConnectError("down"))
+            result = await svc.resolve_cpu(CPU_I5_8250U)
+        assert result.score == 21.0
+        assert result.source == "cache"
+        assert result.confidence == "medium"
+
+    @pytest.mark.asyncio
+    async def test_bare_family_is_never_looked_up_online(self, store, client):
+        svc = make_service(store, client)
+        with respx.mock(assert_all_called=False) as router:
+            route = router.get(url__startswith=BASE).respond(200, html=cpu_html())
+            result = await svc.resolve_cpu(CpuSpecs(normalized_name="Intel Core i5 11th Gen"))
+        assert route.call_count == 0
+        assert result.confidence == "low"
+
+    @pytest.mark.asyncio
+    async def test_redirect_is_followed_on_the_same_site_only(self, store, client):
+        svc = make_service(store, client)
+        with respx.mock(assert_all_called=False) as router:
+            router.get(f"{BASE}/en/cpu/intel-core-i5-8250u").respond(
+                301, headers={"Location": "/en/cpu/core-i5-8250u"})
+            router.get(f"{BASE}/en/cpu/core-i5-8250u").respond(200, html=cpu_html(rating="22"))
+            ok = await svc.resolve_cpu(CPU_I5_8250U)
+            elsewhere = router.get("https://elsewhere.example/x").respond(200, html=cpu_html())
+            router.get(f"{BASE}/en/cpu/intel-core-i7-8550u").respond(
+                301, headers={"Location": "https://elsewhere.example/x"})
+            await svc.resolve_cpu(CpuSpecs(normalized_name="Intel Core i7-8550U"))
+        assert ok.score == 22.0
+        assert elsewhere.call_count == 0
+
+
 # --------------------------------------------------------------------------- #
 # (d) RateLimiter budget exhaustion (max_new_lookups_per_run)
 # --------------------------------------------------------------------------- #
@@ -457,7 +578,7 @@ class TestRunBudget:
         svc = make_service(store, client, cfg=cfg, limiter=make_limiter(2))
         with respx.mock() as router:
             route = router.get(url__startswith=BASE).respond(
-                200, html=cpu_html(rating="5.0"))
+                200, html=cpu_html(rating="50"))
             r1 = await svc.resolve_cpu(CpuSpecs(normalized_name="Mystery One"))
             r2 = await svc.resolve_cpu(CpuSpecs(normalized_name="Mystery Two"))
             r3 = await svc.resolve_cpu(CpuSpecs(normalized_name="Mystery Three"))
@@ -569,7 +690,7 @@ class TestBlockDetection:
             calls["n"] += 1
             if calls["n"] == 1:
                 raise httpx.ConnectError("transient reset")
-            return httpx.Response(200, html=cpu_html(rating="8.8"))
+            return httpx.Response(200, html=cpu_html(rating="88"))
 
         with respx.mock() as router:
             route = router.get(url__startswith=BASE).mock(side_effect=flaky)
@@ -604,7 +725,7 @@ class TestRetries:
         svc = make_service(store, client)
         seq = [
             httpx.Response(500, headers={}),
-            httpx.Response(200, html=cpu_html(rating="8.0")),
+            httpx.Response(200, html=cpu_html(rating="80")),
         ]
         # Use a non-blocking detector so 500s are retried rather than fatal:
         # our detector treats >=500 as blocking only if configured so; verify
@@ -615,7 +736,7 @@ class TestRetries:
             calls["n"] += 1
             if calls["n"] == 1:
                 raise httpx.ConnectError("transient")
-            return httpx.Response(200, html=cpu_html(rating="8.0"))
+            return httpx.Response(200, html=cpu_html(rating="80"))
 
         with respx.mock() as router:
             router.get(url__startswith=BASE).mock(side_effect=flaky)

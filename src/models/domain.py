@@ -285,6 +285,7 @@ class ScoreResult(BaseModel):
     filter_outcome: FilterOutcome
     nanoreview_cpu_score: float | None = None
     nanoreview_gpu_score: float | None = None
+    performance_score: float | None = None      # CPU and GPU combined (PRD §10.3)
     hardware_data_source: Literal["nanoreview", "cache", "offline_table", "heuristic", "none"] = "none"
     confidence: float = Field(default=1.0, ge=0.0, le=1.0)
     explanation: str = ""

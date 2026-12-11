@@ -10,10 +10,10 @@ so the Scoring Engine can lower deal confidence accordingly (PRD §6.6, §12).
 
 Two lookup layers per kind (cpu/gpu):
 
-  * ``EXACT_SCORES``   — known model numbers; high-quality approximation.
-  * ``FAMILY_BASELINES`` — family/series-level fallback (e.g. "core i5",
-    "ryzen 5", "rtx 30") with a generation modifier, so unseen-but-recognizable
-    chips still get a sane estimate instead of nothing.
+  * ``*_EXACT_SCORES`` — known model numbers; high-quality approximation.
+  * an estimate from the family, generation and power class ("core i5", 11th
+    gen, H-series …), so unseen-but-recognizable chips still get a sane figure.
+    An old i7 must come out below a newer i5 (PRD §3.2, §10).
 
 The table intentionally contains NO network code and NO scoring logic — it is
 pure data plus two pure lookup functions, keeping it trivially testable.
@@ -30,8 +30,6 @@ __all__ = [
     "FallbackMatch",
     "CPU_EXACT_SCORES",
     "GPU_EXACT_SCORES",
-    "CPU_FAMILY_BASELINES",
-    "GPU_FAMILY_BASELINES",
     "lookup_internal_score",
 ]
 
@@ -45,31 +43,6 @@ class FallbackMatch:
     score: float                 # internal 0-100 performance scale
     matched_key: str             # key that produced the score (audit trail)
     tier: Literal["exact", "family"]
-
-
-def _key(name: str) -> str:
-    """Aggressive lookup key: lowercase, alphanumerics only.
-
-    "NVIDIA GeForce RTX 3050 Laptop" -> "nvidiageforcertx3050laptop"
-    "i5-8250U"                       -> "i58250u"
-    """
-    return re.sub(r"[^a-z0-9]", "", name.lower())
-
-
-def _model_key(name: str) -> str:
-    """Vendor-stripped alphanumeric key — the canonical form for exact lookups.
-
-    "Intel Core i5-8250U"            -> "corei58250u" (family preserved!)
-    "NVIDIA GeForce RTX 3050 Laptop" -> "rtx3050laptop"
-    """
-    stripped = re.sub(
-        r"\b(intel|nvidia|geforce|amd)\b", " ", name.lower()
-    )
-    # For discrete-GPU style names ("Radeon RX 6600M", "RTX 3050"), drop the
-    # family word so the compact key is model-only ("rx6600m", "rtx3050").
-    if re.search(r"\b(rtx|gtx|mx\d|rx\s*\d)", stripped):
-        stripped = re.sub(r"\b(radeon|ryzen)\b", " ", stripped)
-    return re.sub(r"[^a-z0-9]", "", stripped)
 
 
 # --------------------------------------------------------------------------- #
@@ -137,6 +110,9 @@ CPU_EXACT_SCORES: dict[str, float] = {
     "ryzen-7-5825u": 54.0,
     "ryzen-9-5900hx": 72.0,
     # --- AMD Ryzen 6000/7000 ---
+    "ryzen-3-7320u": 28.0,
+    "ryzen-5-7520u": 34.0,
+    "ryzen-5-7535hs": 58.0,
     "ryzen-5-6600h": 58.0,
     "ryzen-7-6800h": 66.0,
     "ryzen-7-6800u": 62.0,
@@ -147,9 +123,24 @@ CPU_EXACT_SCORES: dict[str, float] = {
     "ryzen-9-7940hs": 84.0,
     # --- Apple silicon (M-series) ---
     "m1": 66.0,
+    "m1-pro": 76.0,
+    "m1-max": 80.0,
     "m2": 78.0,
-    "apple-m1": 66.0,
-    "apple-m2": 78.0,
+    "m2-pro": 84.0,
+    "m2-max": 88.0,
+    "m3": 84.0,
+    "m3-pro": 88.0,
+    "m3-max": 94.0,
+    "m4": 92.0,
+    "m4-pro": 97.0,
+    "m4-max": 100.0,
+    # --- Low-power Intel ---
+    "n95": 18.0,
+    "n97": 19.0,
+    "n100": 20.0,
+    "n150": 22.0,
+    "n200": 22.0,
+    "n305": 34.0,
 }
 
 # --------------------------------------------------------------------------- #
@@ -158,34 +149,71 @@ CPU_EXACT_SCORES: dict[str, float] = {
 # --------------------------------------------------------------------------- #
 GPU_EXACT_SCORES: dict[str, float] = {
     # --- Intel integrated ---
-    "hd-graphics-620": 5.0,
-    "uhd-graphics": 4.0,
-    "uhd-graphics-600": 4.0,
-    "uhd-graphics-620": 5.0,
-    "intel-uhd": 4.0,
-    "intel-uhd-620": 5.0,
-    "intel-uhd-630": 6.0,
+    "hd": 4.0,
+    "hd-520": 5.0,
+    "hd-530": 5.0,
+    "hd-620": 5.0,
+    "hd-630": 6.0,
+    "uhd": 5.0,
+    "uhd-600": 3.0,
+    "uhd-605": 4.0,
+    "uhd-620": 5.0,
+    "uhd-630": 6.0,
+    "iris": 8.0,
     "iris-plus": 9.0,
+    "iris-pro": 9.0,
     "iris-xe": 14.0,
-    "intel-iris-xe": 14.0,
-    "arc": 30.0,
-    "intel-arc": 30.0,
+    "arc": 28.0,
+    "arc-130v": 30.0,
+    "arc-140v": 33.0,
+    "arc-140t": 33.0,
     # --- AMD integrated ---
-    "radeon-vega-8": 12.0,
-    "radeon-vega-10": 14.0,
-    "amd-radeon-graphics": 12.0,
     "radeon-graphics": 12.0,
-    "radeon-610m": 16.0,
+    "vega": 11.0,
+    "vega-3": 7.0,
+    "vega-6": 10.0,
+    "vega-7": 11.0,
+    "vega-8": 12.0,
+    "vega-10": 14.0,
+    "vega-11": 14.0,
+    "radeon-610m": 9.0,
     "radeon-660m": 20.0,
     "radeon-680m": 26.0,
+    "radeon-740m": 19.0,
     "radeon-760m": 28.0,
     "radeon-780m": 32.0,
+    "radeon-840m": 25.0,
+    "radeon-860m": 31.0,
+    "radeon-880m": 36.0,
+    "radeon-890m": 40.0,
+    # --- Intel Arc (dedicated) ---
+    "arc-a350m": 34.0,
+    "arc-a370m": 38.0,
+    "arc-a550m": 48.0,
+    "arc-a730m": 58.0,
+    "arc-a770m": 66.0,
+    # --- NVIDIA MX / GeForce M (dedicated) ---
+    "mx110": 10.0,
+    "mx130": 11.0,
+    "mx150": 17.0,
+    "mx230": 14.0,
+    "mx250": 18.0,
+    "mx330": 19.0,
+    "mx350": 20.0,
+    "mx450": 26.0,
+    "mx550": 30.0,
+    "mx570": 34.0,
+    "gtx-950m": 14.0,
+    "gtx-960m": 18.0,
+    "gtx-965m": 24.0,
+    "gtx-970m": 32.0,
+    "gtx-980m": 40.0,
     # --- NVIDIA GTX (dedicated) ---
     "gtx-1050": 22.0,
     "gtx-1050-ti": 27.0,
-    "mx250": 18.0,
-    "mx350": 20.0,
-    "mx450": 26.0,
+    "gtx-1060": 42.0,
+    "gtx-1070": 52.0,
+    "gtx-1080": 60.0,
     "gtx-1650": 38.0,
     "gtx-1650-ti": 41.0,
     "gtx-1660-ti": 55.0,
@@ -199,14 +227,57 @@ GPU_EXACT_SCORES: dict[str, float] = {
     "rtx-3050-ti": 52.0,
     "rtx-3060": 64.0,
     "rtx-3070": 74.0,
+    "rtx-3070-ti": 79.0,
     "rtx-3080": 84.0,
+    "rtx-3080-ti": 89.0,
     # --- NVIDIA RTX 40 (dedicated) ---
     "rtx-4050": 55.0,
     "rtx-4060": 68.0,
     "rtx-4070": 78.0,
     "rtx-4080": 88.0,
     "rtx-4090": 96.0,
+    # --- NVIDIA RTX 50 (dedicated) ---
+    "rtx-5050": 62.0,
+    "rtx-5060": 74.0,
+    "rtx-5070": 82.0,
+    "rtx-5070-ti": 90.0,
+    "rtx-5080": 95.0,
+    "rtx-5090": 100.0,
+    # --- NVIDIA workstation (dedicated) ---
+    "rtx-a500": 38.0,
+    "rtx-a1000": 45.0,
+    "rtx-a2000": 52.0,
+    "rtx-a3000": 62.0,
+    "rtx-a4000": 72.0,
+    "rtx-a5000": 80.0,
+    "rtx-a5500": 84.0,
+    "rtx-500-ada": 45.0,
+    "rtx-1000-ada": 52.0,
+    "rtx-2000-ada": 62.0,
+    "rtx-3000-ada": 68.0,
+    "rtx-3500-ada": 76.0,
+    "rtx-4000-ada": 84.0,
+    "rtx-5000-ada": 92.0,
+    "quadro-rtx-3000": 56.0,
+    "quadro-rtx-4000": 64.0,
+    "quadro-rtx-5000": 72.0,
+    "t500": 22.0,
+    "t550": 26.0,
+    "t600": 30.0,
+    "t1000": 36.0,
+    "t1200": 40.0,
+    "t2000": 40.0,
+    "quadro-p500": 15.0,
+    "quadro-p520": 17.0,
+    "quadro-p600": 21.0,
+    "quadro-p620": 23.0,
+    "quadro-p1000": 28.0,
+    "quadro-p2000": 34.0,
+    "quadro-p3200": 45.0,
     # --- AMD Radeon RX (dedicated) ---
+    "rx-550": 14.0,
+    "rx-560": 20.0,
+    "rx-5300m": 28.0,
     "rx-5500m": 36.0,
     "rx-5600m": 48.0,
     "rx-6500m": 44.0,
@@ -219,124 +290,201 @@ GPU_EXACT_SCORES: dict[str, float] = {
 
 
 # --------------------------------------------------------------------------- #
-# Family baselines — tier-2 heuristic (PRD §6.6 "family/generation heuristics")
-# Each entry: (regex pattern, base score, per-generation slope).
-# Score = base + slope * max(0, generation - first_gen), clamped to [0, 100].
+# Estimates for models missing from the tables
 # --------------------------------------------------------------------------- #
-@dataclass(frozen=True)
-class _FamilyRule:
-    pattern: re.Pattern[str]
-    base: float
-    slope_per_gen: float
-    first_gen: int
 
+#: A mid-range low-power part of each generation; other tiers are scaled from it.
+_INTEL_I5_U_BY_GEN = {1: 6.0, 2: 9.0, 3: 11.0, 4: 14.0, 5: 16.0, 6: 19.0, 7: 21.0, 8: 34.0,
+                      9: 36.0, 10: 38.0, 11: 44.0, 12: 52.0, 13: 56.0, 14: 58.0}
+_INTEL_TIER = {"3": 0.72, "5": 1.0, "7": 1.15, "9": 1.3}
+_RYZEN_5_U_BY_SERIES = {1: 20.0, 2: 22.0, 3: 28.0, 4: 42.0, 5: 45.0, 6: 49.0, 7: 52.0, 8: 60.0, 9: 66.0}
+_RYZEN_TIER = {"3": 0.72, "5": 1.0, "7": 1.18, "9": 1.4}
+#: Generation assumed when the ad names only the family ("Intel Core i5").
+_ASSUMED_INTEL_GEN = 8
+_ASSUMED_RYZEN_SERIES = 4
+_ULTRA = {"5": 62.0, "7": 70.0, "9": 84.0}
+_CORE_SERIES = {"3": 45.0, "5": 56.0, "7": 60.0, "9": 66.0}
 
-CPU_FAMILY_BASELINES: tuple[_FamilyRule, ...] = (
-    # Core Ultra first — more specific than plain "core i*" rules.
-    _FamilyRule(re.compile(r"\bcore[\s-]?ultra[\s-]?i?(3|5|7|9)\b"), 46.0, 6.0, 1),
-    _FamilyRule(re.compile(r"\bcore[\s-]?i?3\b"), 20.0, 4.0, 8),
-    _FamilyRule(re.compile(r"\bcore[\s-]?i?5\b"), 32.0, 5.0, 8),
-    _FamilyRule(re.compile(r"\bcore[\s-]?i?7\b"), 38.0, 6.0, 8),
-    _FamilyRule(re.compile(r"\bcore[\s-]?i?9\b"), 50.0, 7.0, 8),
-    _FamilyRule(re.compile(r"\bceleron\b|\bpentium\b"), 10.0, 1.0, 0),
-    _FamilyRule(re.compile(r"\bryzen[\s-]?3\b"), 22.0, 6.0, 3),
-    _FamilyRule(re.compile(r"\bryzen[\s-]?5\b"), 30.0, 7.0, 3),
-    _FamilyRule(re.compile(r"\bryzen[\s-]?7\b"), 40.0, 7.0, 3),
-    _FamilyRule(re.compile(r"\bryzen[\s-]?9\b"), 55.0, 8.0, 3),
-    _FamilyRule(re.compile(r"\bapple[\s-]?m[1-4]\b|\bm[1-4]\b"), 60.0, 10.0, 1),
-)
-
-GPU_FAMILY_BASELINES: tuple[_FamilyRule, ...] = (
-    # Integrated families stay low — explicit anti-misclassification guard.
-    _FamilyRule(re.compile(r"iris\s*xe"), 14.0, 0.0, 0),
-    _FamilyRule(re.compile(r"\buhd\b|\bhd\s*graphics\b"), 4.0, 0.5, 0),
-    _FamilyRule(re.compile(r"\biris\b"), 9.0, 1.0, 0),
-    _FamilyRule(re.compile(r"\bvega\b"), 12.0, 0.5, 0),
-    _FamilyRule(re.compile(r"\bgtx\s*10\b"), 22.0, 3.0, 0),
-    _FamilyRule(re.compile(r"\bgtx\s*16\b"), 38.0, 2.0, 0),
-    _FamilyRule(re.compile(r"\brtx\s*20\b"), 55.0, 4.0, 0),
-    _FamilyRule(re.compile(r"\brtx\s*30\b"), 48.0, 8.0, 0),
-    _FamilyRule(re.compile(r"\brtx\s*40\b"), 58.0, 8.0, 0),
-    _FamilyRule(re.compile(r"\bradeon\s*rx\s*5\d{3}\b"), 30.0, 3.0, 0),
-    _FamilyRule(re.compile(r"\bradeon\s*rx\s*6\d{3}\b"), 45.0, 5.0, 0),
-    _FamilyRule(re.compile(r"\bradeon\s*rx\s*7\d{3}\b"), 58.0, 5.0, 0),
+_CPU_WORDS: tuple[tuple[str, float], ...] = (
+    (r"core 2 (?:duo|quad)", 4.0),
+    (r"atom", 4.0),
+    (r"celeron n5", 11.0),
+    (r"celeron", 8.0),
+    (r"pentium (?:silver )?n[56]", 13.0),
+    (r"pentium", 10.0),
+    (r"athlon gold", 18.0),
+    (r"athlon", 15.0),
+    (r"xeon w", 55.0),
+    (r"xeon", 30.0),
+    (r"amd a(?:4|6)\b", 6.0),
+    (r"amd a(?:8|9|10|12)\b", 9.0),
+    (r"amd e[12]\b", 4.0),
+    (r"snapdragon x", 70.0),
+    (r"snapdragon", 20.0),
 )
 
 
-def _clamp(value: float, lo: float = 0.0, hi: float = 100.0) -> float:
-    return max(lo, min(hi, value))
+def _power_factor(suffix: str) -> float:
+    """H-class chips draw (and deliver) more than the U-class baseline."""
+    s = suffix.lower()
+    if s.startswith("hx"):
+        return 1.35
+    if s.startswith("h"):
+        return 1.2
+    if s.startswith("p"):
+        return 1.12
+    if s.startswith("y"):
+        return 0.75
+    return 1.0
 
 
-def _exact_candidates(name: str) -> list[str]:
-    """Ordered candidate keys for exact-table lookup (most specific first)."""
-    cands: list[str] = []
-    mk = _model_key(name)                      # e.g. "rtx3050laptop", "corei58250u"
-    cands.append(mk)
-    # Trim trailing laptop/mobile/suffix words baked into the compact key.
-    trimmed = re.sub(r"(laptop|mobile|max|qhd|plus)$", "", mk)
-    if trimmed and trimmed != mk:
-        cands.append(trimmed)
-    # Dash form of the raw name ("i5-8250u") as a last exact resort.
-    dash = re.sub(r"\s+", "-", name.lower().strip())
-    cands.append(dash)
-    # Generic fallback: every dashed prefix split of the compact model key,
-    # so "corei58250u" tries "core-i58250u", "core-i5-8250u", ... which hits
-    # table entries like "i5-8250u" via suffix matching below.
-    base = trimmed or mk
-    for cut in range(1, len(base)):
-        cands.append(base[:cut] + "-" + base[cut:])
-    return [c for c in dict.fromkeys(cands) if c]
+def _intel_generation(num: str) -> int | None:
+    if len(num) == 3:
+        return 1
+    if len(num) == 5 or num[:2] in ("10", "11", "12", "13", "14"):
+        return int(num[:2])
+    return int(num[0])
+
+
+def _cpu_key(low: str) -> str | None:
+    """Table key of a CPU name, e.g. "intel core i5-8250u" -> "i5-8250u"."""
+    m = re.search(r"\bi([3579])[\s-]?(\d{3,5}[a-z0-9]*)\b", low)
+    if m:
+        return f"i{m.group(1)}-{m.group(2)}"
+    m = re.search(r"\bryzen[\s-]([3579])[\s-](?:pro[\s-])?(\d{4}[a-z0-9]*)\b", low)
+    if m:
+        return f"ryzen-{m.group(1)}-{m.group(2)}"
+    m = re.search(r"\bm([1-5])(?:[\s-](pro|max|ultra))?\b", low)
+    if m:
+        return f"m{m.group(1)}" + (f"-{m.group(2)}" if m.group(2) else "")
+    m = re.search(r"\bintel (?:processor )?(n\d{2,3})\b", low)
+    return m.group(1) if m else None
+
+
+def _estimate_cpu(low: str) -> tuple[float, str] | None:
+    m = re.search(r"\bcore ultra ([579])(?: (\d)\d{2}([a-z]*))?", low)
+    if m:
+        score = _ULTRA[m.group(1)]
+        if m.group(2):
+            score *= 1.0 + 0.08 * (int(m.group(2)) - 1)
+            score *= {"u": 0.88, "v": 0.92, "hx": 1.15}.get(m.group(3), 1.0)
+        return score, f"core ultra {m.group(1)}"
+    m = re.search(r"\bcore i([3579])(?:[\s-](\d{3,5})([a-z]*)\w*| (\d{1,2})(?:st|nd|rd|th) gen)?", low)
+    if m:
+        num, suffix, stated = m.group(2), m.group(3) or "", m.group(4)
+        gen = _intel_generation(num) if num else int(stated) if stated else _ASSUMED_INTEL_GEN
+        base = _INTEL_I5_U_BY_GEN[max(1, min(gen or _ASSUMED_INTEL_GEN, 14))]
+        return base * _INTEL_TIER[m.group(1)] * _power_factor(suffix), f"core i{m.group(1)} gen {gen}"
+    m = re.search(r"\bcore ([3579]) (\d)\d{2}([a-z]*)", low)
+    if m:
+        return _CORE_SERIES[m.group(1)] * _power_factor(m.group(3)), f"core {m.group(1)}"
+    m = re.search(r"\bryzen ai(?: max)?(?: ([579]))?", low)
+    if m:
+        return _ULTRA[m.group(1) or "7"] + 2.0, "ryzen ai"
+    m = re.search(r"\bryzen(?: ([3579]))?(?: (\d)(\d{2,3})([a-z]*))?", low)
+    if m:
+        tier = m.group(1) or "5"
+        series = int(m.group(2)) if m.group(2) else _ASSUMED_RYZEN_SERIES
+        if m.group(3) and len(m.group(3)) == 2:  # "Ryzen 7 250": 2025 names for the 8000 series
+            series = 8
+        base = _RYZEN_5_U_BY_SERIES[max(1, min(series, 9))]
+        return base * _RYZEN_TIER[tier] * _power_factor(m.group(4) or ""), f"ryzen {tier} series {series}"
+    for pattern, score in _CPU_WORDS:
+        if re.search(rf"\b{pattern}", low):
+            return score, pattern
+    return None
+
+
+def _gpu_key(low: str) -> str | None:
+    """Table key of a GPU name, e.g. "nvidia geforce rtx 3050 ti laptop" -> "rtx-3050-ti"."""
+    patterns: tuple[tuple[str, str], ...] = (
+        (r"\brtx[\s-]?a(\d{3,4})\b", "rtx-a{0}"),
+        (r"\brtx[\s-]?(\d{3,4})[\s-]ada\b", "rtx-{0}-ada"),
+        (r"\bquadro rtx[\s-]?(\d{4})\b", "quadro-rtx-{0}"),
+        (r"\b(rtx|gtx)[\s-]?(\d{3,4})(m)?(?:[\s-]?(ti|super))?\b", "{0}-{1}{2}-{3}"),
+        (r"\bmx[\s-]?(\d{3})\b", "mx{0}"),
+        (r"\b(?:quadro|nvidia) t(\d{3,4})\b", "t{0}"),
+        (r"\bquadro p(\d{3,4})\b", "quadro-p{0}"),
+        (r"\brx[\s-]?(\d{3,4})([ms]?)", "rx-{0}{1}"),
+        (r"\barc[\s-](?:graphics[\s-])?([ab]\d{3}m|1\d{2}[vt])\b", "arc-{0}"),
+        (r"\barc\b", "arc"),
+        (r"\biris[\s-](xe|plus|pro)\b", "iris-{0}"),
+        (r"\biris\b", "iris"),
+        (r"\b(uhd|hd)(?:[\s-]graphics)?(?:[\s-](\d{3,4}))?\b", "{0}-{1}"),
+        (r"\bvega(?:[\s-](\d{1,2}))?\b", "vega-{0}"),
+        (r"\bradeon (\d{3}m)\b", "radeon-{0}"),
+        (r"\bradeon graphics\b", "radeon-graphics"),
+    )
+    for pattern, template in patterns:
+        m = re.search(pattern, low)
+        if m:
+            key = template.format(*((g or "") for g in m.groups()))
+            return re.sub(r"-+$", "", key).replace("--", "-")
+    return None
+
+
+def _estimate_gpu(low: str) -> tuple[float, str] | None:
+    m = re.search(r"\brtx[\s-]?(\d)0([5-9])0(?:[\s-]?(ti|super))?", low)
+    if m:
+        tier = {"5": 40.0, "6": 56.0, "7": 66.0, "8": 74.0, "9": 80.0}[m.group(2)]
+        gen = 1.0 + 0.1 * (int(m.group(1)) - 2)
+        return tier * gen + (5.0 if m.group(3) else 0.0), "rtx"
+    if re.search(r"\bgtx[\s-]?16", low):
+        return 42.0, "gtx 16"
+    if re.search(r"\bgtx[\s-]?10", low):
+        return 34.0, "gtx 10"
+    if re.search(r"\bgtx[\s-]?[89]\d{2}", low):
+        return 20.0, "gtx m"
+    m = re.search(r"\brx[\s-]?([4-9])(\d{2,3})", low)
+    if m:
+        if len(m.group(2)) == 2:
+            return 18.0, "rx 400/500"
+        tier = {"3": 32.0, "4": 34.0, "5": 42.0, "6": 58.0, "7": 68.0, "8": 76.0, "9": 86.0}.get(m.group(2)[0], 45.0)
+        return tier, "rx"
+    for pattern, score in (
+        (r"\brtx", 55.0),
+        (r"\bquadro (?:rtx)", 60.0),
+        (r"\bquadro", 20.0),
+        (r"\bnvidia t\d", 30.0),
+        (r"\btesla", 40.0),
+        (r"\bgeforce (?:gt )?\d{3}mx?", 9.0),
+        (r"\bgeforce mx", 18.0),
+        (r"\bradeon pro", 22.0),
+        (r"\bradeon r\d m\d", 8.0),
+        (r"\bradeon (?:5[2-5]\d|6[23]\d)", 10.0),
+        (r"\bradeon hd", 6.0),
+        (r"\bradeon r\d", 6.0),
+        (r"\barc [ab]\d", 45.0),
+        (r"\barc", 28.0),
+        (r"\biris", 9.0),
+        (r"\bu?hd\b", 5.0),
+        (r"\bvega", 11.0),
+        (r"\bradeon", 12.0),
+    ):
+        if re.search(pattern, low):
+            return score, pattern
+    return None
 
 
 def lookup_internal_score(kind: HardwareKind, name: str | None) -> FallbackMatch | None:
     """Look up an approximate 0-100 score for ``name`` in the offline table.
 
-    Tier 1: exact model match (vendor-prefix/space/dash/case-insensitive,
-            laptop-suffix tolerant — "RTX 3050 Laptop" hits "rtx-3050").
-    Tier 2: family regex + generation modifier (if a series digit is found).
-    Returns ``None`` when nothing matches — caller must then flag
-    ``confidence="low"`` / ``unavailable`` per PRD §6.6. Never raises.
+    Tier "exact": the model is listed. Tier "family": estimated from its family,
+    generation and power class. Returns ``None`` when the name is not
+    recognized — the caller must then flag ``confidence="unavailable"`` (PRD
+    §6.6). Never raises.
     """
     if not name or not name.strip():
         return None
-    cleaned = name.strip().lower()
+    low = re.sub(r"\s+", " ", re.sub(r"[()\u00ae\u2122]", " ", name.lower())).strip()
 
     exact = CPU_EXACT_SCORES if kind == "cpu" else GPU_EXACT_SCORES
-    for cand in _exact_candidates(cleaned):
-        score = exact.get(cand)
-        if score is not None:
-            return FallbackMatch(score=_clamp(score), matched_key=cand, tier="exact")
-        # Compact-vs-dashed bridge: "corei58250u" should hit "i5-8250u".
-        compact = cand.replace("-", "")
-        for tkey, tscore in exact.items():
-            if "-" in tkey and tkey.replace("-", "") == compact.split("core", 1)[-1].lstrip("-"):
-                pass  # handled below by explicit tails
-        # Try each dashed-candidate tail after leading family token(s).
-        if "-" in cand:
-            head, _, tail = cand.partition("-")
-            score = exact.get(tail)
-            if score is not None:
-                return FallbackMatch(score=_clamp(score), matched_key=tail, tier="exact")
-            # "i58250u" -> try "i5-8250u": insert dash after i\d token.
-            m2 = re.match(r"^(i\d)(\d.*)$", tail)
-            if m2:
-                alt = f"{m2.group(1)}-{m2.group(2)}"
-                score = exact.get(alt)
-                if score is not None:
-                    return FallbackMatch(score=_clamp(score), matched_key=alt, tier="exact")
+    key = _cpu_key(low) if kind == "cpu" else _gpu_key(low)
+    if key is not None and key in exact:
+        return FallbackMatch(score=exact[key], matched_key=key, tier="exact")
 
-    rules = CPU_FAMILY_BASELINES if kind == "cpu" else GPU_FAMILY_BASELINES
-    for rule in rules:
-        m = rule.pattern.search(cleaned)
-        if m:
-            gen_match = re.search(r"(?:^|[\s-])(\d{1,4})(?=$|[\s\-a-z])", cleaned[m.end():])
-            generation: int | None = None
-            if gen_match:
-                digits = gen_match.group(1)
-                # Leading digit = series for Ryzen ("5500u" -> 5) and Intel
-                # mobile SKUs ("8250u" -> 8); shorter tokens used verbatim.
-                generation = int(digits[0]) if len(digits) >= 4 else int(digits)
-            gen = max(0, (generation if generation is not None else rule.first_gen) - rule.first_gen)
-            score = _clamp(rule.base + rule.slope_per_gen * gen)
-            return FallbackMatch(score=score, matched_key=rule.pattern.pattern, tier="family")
-    return None
+    estimate = _estimate_cpu(low) if kind == "cpu" else _estimate_gpu(low)
+    if estimate is None:
+        return None
+    score, matched = estimate
+    return FallbackMatch(score=round(max(0.0, min(score, 100.0)), 1), matched_key=matched, tier="family")

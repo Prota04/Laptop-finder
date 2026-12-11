@@ -13,7 +13,8 @@ Resolution order for every lookup (PRD §6.6):
        per-run budget (``max_new_lookups_per_run``) still has room.
        Governed by :class:`RateLimiter` (``request_delay_seconds``),
        ``retry_async`` + ``BlockDetector`` (timeouts, backoff, stop-on-block).
-    3. Internal offline benchmark table (``nanoreview_fallbacks``).
+    3. An expired cache entry, else the internal offline benchmark table
+       (``nanoreview_fallbacks``).
     4. Nothing: score stays ``None``, confidence ``unavailable`` — never a
        crash, never a scheduler abort.
 
@@ -24,6 +25,8 @@ Hard rules enforced here:
       rate-limited or blocked") and answers from cache/fallbacks only.
     * Every request goes through the shared rate limiter — one pacing gap and
       one budget counter per host, no exceptions.
+    * A host that cannot be reached is not tried again in the same run, and a
+      model NanoReview does not list is remembered instead of asked for again.
     * All failures are logged via ``get_logger("nanoreview")``; nothing
       escapes to callers except programming errors.
 
@@ -51,6 +54,7 @@ from src.utils.rate_limit import (
     BlockedError,
     RateLimitExceeded,
     RateLimiter,
+    RetryExhaustedError,
     retry_async,
 )
 
@@ -82,16 +86,17 @@ _URL_TEMPLATES: dict[HardwareKind, str] = {
 # Score normalization (pure function, PRD §6.4 "normalize to internal scale")
 # --------------------------------------------------------------------------- #
 
-def normalize_nanoreview_score(value: float | int) -> float:
-    """Map a NanoReview composite rating onto our internal 0–100 scale.
+def normalize_nanoreview_score(
+    value: float | int, scale_min: float = 0.0, scale_max: float = 100.0
+) -> float:
+    """Map a NanoReview score onto our internal 0–100 scale.
 
-    NanoReview publishes mobile-CPU/GPU ratings roughly in the 0.1–10 range
-    (higher is better). We clamp to ``[0, 10]`` before scaling so a stray
-    value can never produce an out-of-range score, then round to one decimal
-    for stable comparisons and reproducible cache payloads.
+    ``scale_min``/``scale_max`` describe the range NanoReview publishes
+    (``nanoreview.score_normalization``; its "NanoReview Score" runs 0–100).
+    Out-of-range values are clamped.
     """
-    clamped = max(0.0, min(10.0, float(value)))
-    return round(clamped * 10.0, 1)
+    fraction = (float(value) - scale_min) / (scale_max - scale_min)
+    return round(max(0.0, min(fraction, 1.0)) * 100.0, 1)
 
 
 # --------------------------------------------------------------------------- #
@@ -128,8 +133,13 @@ class HardwareScore(BaseModel):
 # Response extraction (pure, testable; tolerant of layout changes — PRD §18)
 # --------------------------------------------------------------------------- #
 
-_RATING_RE = re.compile(
-    r"(?:Rating|Score)[^0-9]{0,40}([0-9]+(?:[.,][0-9]{1,2})?)", re.IGNORECASE
+_TAG_RE = re.compile(r"<(script|style)\b.*?</\1>|<[^>]+>", re.IGNORECASE | re.DOTALL)
+_NUMBER = r"([0-9]{1,3}(?:[.,][0-9]{1,2})?)(?![0-9])"
+#: Most specific first: a page also lists single-core, gaming … scores.
+_RATING_RES = (
+    re.compile(r"NanoReview\s+(?:Final\s+)?Score\W{0,10}" + _NUMBER, re.IGNORECASE),
+    re.compile(r"Final\s+Score\W{0,10}" + _NUMBER, re.IGNORECASE),
+    re.compile(r"\bRating\s*:\s*" + _NUMBER, re.IGNORECASE),
 )
 _NAME_RE = re.compile(r"<h1[^>]*>(?P<name>[^<]+)</h1>", re.IGNORECASE)
 
@@ -146,9 +156,12 @@ def _extract_html_fields(html: str, url: str) -> dict[str, Any]:
     m = _NAME_RE.search(html)
     if m:
         out["resolved_name"] = m.group("name").strip()
-    r = _RATING_RE.search(html)
-    if r:
-        out["raw_rating"] = float(r.group(1).replace(",", "."))
+    text = re.sub(r"\s+", " ", _TAG_RE.sub(" ", html))
+    for rx in _RATING_RES:
+        r = rx.search(text)
+        if r:
+            out["raw_rating"] = float(r.group(1).replace(",", "."))
+            break
     return out
 
 
@@ -163,7 +176,7 @@ def _extract_json_fields(document: Mapping[str, Any], url: str) -> dict[str, Any
     if rating is None:
         agg = document.get("aggregateRating") or {}
         rating = agg.get("ratingValue") if isinstance(agg, Mapping) else None
-    if rating is None:
+    if isinstance(rating, bool) or rating is None:
         return None
     try:
         raw = float(str(rating).replace(",", "."))
@@ -174,6 +187,26 @@ def _extract_json_fields(document: Mapping[str, Any], url: str) -> dict[str, Any
     if isinstance(name, str) and name.strip():
         out["resolved_name"] = name.strip()
     return out
+
+
+#: A bare family name has no page of its own on NanoReview.
+_FAMILY_ONLY_RE = re.compile(
+    r"^(?:intel core (?:i\d|ultra \d)(?: \d{1,2}(?:st|nd|rd|th) gen)?|amd ryzen(?: \d)?"
+    r"|intel (?:celeron|pentium|xeon|atom)|amd (?:athlon|epyc))$",
+    re.IGNORECASE,
+)
+
+#: How long "NanoReview has no such page" and "page not understood" are remembered.
+_MISSING_TTL_DAYS = 30
+_UNREADABLE_TTL_DAYS = 1
+
+
+class _UnusableResponse(Exception):
+    """NanoReview answered, but not with a score."""
+
+    def __init__(self, remember_days: int | None) -> None:
+        super().__init__("no score in response")
+        self.remember_days = remember_days
 
 
 # --------------------------------------------------------------------------- #
@@ -218,7 +251,6 @@ class NanoReviewService:
         block_detector: Any | None = None,
         now_fn: Any | None = None,
     ) -> None:
-        self._cfg = config
         self._store = store
         self._user_agent = user_agent
         self._external_client = client is not None
@@ -229,7 +261,14 @@ class NanoReviewService:
         self._now = now_fn or (lambda: datetime.now(timezone.utc))
         self._block_detector = block_detector
         self._budget_exhausted = False   # sticky once this run's budget ran out
-        self._limiter = limiter or RateLimiter(
+        self._unreachable = False        # sticky once this run's retries ran out
+        self._apply_config(config)
+        if limiter is not None:
+            self._limiter = limiter
+
+    def _apply_config(self, config: NanoReviewConfig) -> None:
+        self._cfg = config
+        self._limiter = RateLimiter(
             min_interval_seconds=config.request_delay_seconds,
             max_calls=config.max_new_lookups_per_run,
         )
@@ -237,6 +276,10 @@ class NanoReviewService:
         if not config.enabled:
             self._disabled_reason = "nanoreview.enabled=false"
             log.info("NanoReview disabled by config; cache+fallbacks only")
+
+    def update_config(self, config: AppConfig) -> None:
+        """Apply edited NanoReview settings."""
+        self._apply_config(config.nanoreview)
 
     # -- lifecycle ----------------------------------------------------------- #
 
@@ -255,7 +298,7 @@ class NanoReviewService:
     @property
     def is_stopped(self) -> bool:
         """True when live querying is halted (blocked, budget spent, disabled)."""
-        if self._disabled_reason or self._budget_exhausted:
+        if self._disabled_reason or self._budget_exhausted or self._unreachable:
             return True
         det = self._block_detector
         return bool(det is not None and getattr(det, "blocked", False))
@@ -272,6 +315,7 @@ class NanoReviewService:
         """Called by the Scheduler at the start of each run (§21.1 step 1)."""
         self._limiter.reset()
         self._budget_exhausted = False
+        self._unreachable = False
         if self._block_detector is not None:
             self._block_detector.reset()
 
@@ -320,22 +364,33 @@ class NanoReviewService:
         key = self.cache_key(kind, name)
 
         # 1) Cache first — fresh entries never hit the network (PRD §6.6 tier 1).
+        cached: HardwareScore | None = None
+        fresh = False
         if self._cfg.use_cache:
-            cached = self._cache_lookup(kind, key)
-            if cached is not None:
+            cached, fresh = self._cache_lookup(kind, key)
+            if cached is not None and fresh and cached.is_available:
                 log.debug("cache hit", extra={"kind": kind, "hardware": name,
                                               "score": cached.score})
                 return cached
 
         # 2) Live fetch, gated by enablement + block state + run budget.
-        gate = self._live_gate()
+        if cached is not None and fresh:
+            gate: str | None = "nanoreview does not list it"
+        elif _FAMILY_ONLY_RE.match(name):
+            gate = "no model number"
+        else:
+            gate = self._live_gate()
         if gate is not None:
-            log.info("live lookup skipped",
-                     extra={"kind": kind, "hardware": name, "reason": gate})
+            log.debug("live lookup skipped",
+                      extra={"kind": kind, "hardware": name, "reason": gate})
         else:
             live = await self._fetch_live(kind, name, key)
             if live is not None:
                 return live
+
+        # An expired NanoReview figure still beats an estimate.
+        if cached is not None and cached.is_available:
+            return cached.model_copy(update={"confidence": "medium"})
 
         # 3) Internal offline benchmark table (PRD §6.6 tier 3).
         if self._cfg.fallback_to_internal_benchmarks:
@@ -365,6 +420,8 @@ class NanoReviewService:
             return f"blocked:{getattr(det, 'blocked_reason', 'unknown')}"
         if self._budget_exhausted:
             return "run_budget_exhausted"
+        if self._unreachable:
+            return "unreachable_this_run"
         return None
 
     def _ensure_block_detector(self) -> Any:
@@ -382,17 +439,24 @@ class NanoReviewService:
     def _ttl_days(self, kind: HardwareKind) -> int:
         return self._cfg.cpu_cache_ttl_days if kind == "cpu" else self._cfg.gpu_cache_ttl_days
 
-    def _cache_lookup(self, kind: HardwareKind, key: str) -> HardwareScore | None:
+    def _cache_lookup(self, kind: HardwareKind, key: str) -> tuple[HardwareScore | None, bool]:
+        """Return (cached entry, whether it is still fresh)."""
         try:
             row = self._store.cache_get(key)
         except Exception as exc:  # storage hiccup must not kill the run
             log.error("cache_get failed", extra={"key": key}, exc_info=exc)
-            return None
+            return None, False
         if row is None:
-            return None
+            return None, False
         payload, fetched_at_iso = row
+        try:
+            score = HardwareScore.model_validate(payload)
+        except ValidationError:
+            log.warning("cache payload unreadable; ignoring", extra={"key": key})
+            return None, False
         ttl = self._ttl_days(kind)
-        fresh = True
+        if not score.is_available:  # a remembered miss carries its own, shorter term
+            ttl = score.ttl_days or _UNREADABLE_TTL_DAYS
         try:
             fetched = datetime.fromisoformat(fetched_at_iso)
             if fetched.tzinfo is None:
@@ -403,19 +467,9 @@ class NanoReviewService:
         if not fresh:
             log.debug("cache entry stale; will refresh",
                       extra={"key": key, "ttl_days": ttl})
-            return None
-        try:
-            score = HardwareScore.model_validate(payload)
-        except ValidationError:
-            log.warning("cache payload unreadable; ignoring", extra={"key": key})
-            return None
-        return score.model_copy(update={
-            # Provenance re-stamp: the *delivery* was from cache even though
-            # the payload records how it was originally obtained (audit trail
-            # for Scoring Engine confidence discounting, PRD §6.6/§11.7).
-            "source": "cache",
-            "ttl_days": ttl,
-        })
+        # Provenance re-stamp: the *delivery* was from cache even though the
+        # payload records how it was originally obtained.
+        return score.model_copy(update={"source": "cache", "ttl_days": ttl}), fresh
 
     def _cache_store(self, key: str, score: HardwareScore) -> None:
         if not self._cfg.use_cache:
@@ -472,27 +526,37 @@ class NanoReviewService:
                       extra={"url": url,
                              "reason": getattr(detector, "blocked_reason", "unknown")})
             return None
-        except httpx.HTTPError as exc:
-            log.warning("network error talking to NanoReview",
-                        extra={"url": url}, exc_info=exc)
+        except (httpx.HTTPError, RetryExhaustedError) as exc:
+            # Every attempt failed; more models would only wait out the same
+            # backoff again, so leave NanoReview alone until the next run.
+            self._unreachable = True
+            log.warning("NanoReview unreachable; using fallbacks for rest of run",
+                        extra={"url": url, "error": str(exc)})
             return None
         except Exception as exc:  # absolute last resort: degrade, never crash
             log.error("unexpected nanoreview failure", extra={"url": url},
                       exc_info=exc)
             return None
 
-        parsed = self._parse_response(response, url)
-        if parsed is None:
-            log.info("nanoreview response unparseable; using fallbacks",
+        now = self._now()
+        try:
+            parsed = self._parse_response(response, url)
+        except _UnusableResponse as exc:
+            log.info("no NanoReview score; using fallbacks",
                      extra={"url": url, "status": response.status_code})
+            if exc.remember_days is not None:
+                self._cache_store(key, HardwareScore(
+                    kind=kind, query_name=name, source="nanoreview_live",
+                    confidence="unavailable", fetched_at=now, ttl_days=exc.remember_days,
+                ))
             return None
 
-        now = self._now()
+        scale = self._cfg.score_normalization
         score = HardwareScore(
             kind=kind,
             query_name=name,
             resolved_name=parsed.get("resolved_name"),
-            score=normalize_nanoreview_score(parsed["raw_rating"]),
+            score=normalize_nanoreview_score(parsed["raw_rating"], scale.scale_min, scale.scale_max),
             raw_rating=parsed["raw_rating"],
             source="nanoreview_live",
             confidence="high",
@@ -508,6 +572,11 @@ class NanoReviewService:
     async def _http_get(self, url: str) -> httpx.Response:
         client = await self._get_client()
         response = await client.get(url)
+        if response.has_redirect_location:
+            # Renamed pages redirect; follow once, and only on the same site (§20).
+            target = response.url.join(response.headers["location"])
+            if target.host == response.url.host:
+                response = await client.get(target)
         # Feed the detector BEFORE interpreting anything (PRD §6.5).
         detector = self._ensure_block_detector()
         tripped = detector.check(response.status_code, dict(response.headers))
@@ -524,7 +593,13 @@ class NanoReviewService:
 
     def _build_url(self, kind: HardwareKind, name: str) -> str:
         base = self._cfg.base_url.rstrip("/")
-        return _URL_TEMPLATES[kind].format(base=base, slug=self.slugify(name))
+        slug = self.slugify(name)
+        if kind == "gpu":
+            # NanoReview names GPU pages without the vendor, and laptop parts
+            # "-mobile": /en/gpu/geforce-rtx-3050-mobile
+            slug = re.sub(r"^nvidia-", "", slug)
+            slug = re.sub(r"-laptop$", "-mobile", slug)
+        return _URL_TEMPLATES[kind].format(base=base, slug=slug)
 
     @staticmethod
     def slugify(name: str) -> str:
@@ -535,29 +610,30 @@ class NanoReviewService:
 
     # -- response parsing ------------------------------------------------------------- #
 
-    def _parse_response(self, response: httpx.Response, url: str) -> dict[str, Any] | None:
-        """Dispatch to JSON or HTML extraction based on content type.
+    def _parse_response(self, response: httpx.Response, url: str) -> dict[str, Any]:
+        """Extract the score from a JSON or HTML response.
 
-        Non-2xx responses (other than the block codes already raised as
-        ``BlockedError``) and empty bodies count as parse failures → caller
-        falls back.
+        Raises :class:`_UnusableResponse` when there is none, stating how long
+        that is worth remembering.
         """
+        if response.status_code in (404, 410):
+            raise _UnusableResponse(remember_days=_MISSING_TTL_DAYS)
         if not (200 <= response.status_code < 300):
-            return None
+            raise _UnusableResponse(remember_days=None)
         body = response.text
-        if not body.strip():
-            return None
-        ctype = response.headers.get("content-type", "")
-        if "json" in ctype:
+        fields: dict[str, Any] | None = None
+        if "json" in response.headers.get("content-type", ""):
             try:
                 document = json.loads(body)
             except json.JSONDecodeError:
-                return None
+                document = None
             if isinstance(document, Mapping):
-                return _extract_json_fields(document, url)
-            return None
-        fields = _extract_html_fields(body, url)
-        return fields if "raw_rating" in fields else None
+                fields = _extract_json_fields(document, url)
+        else:
+            fields = _extract_html_fields(body, url)
+        if not fields or "raw_rating" not in fields:
+            raise _UnusableResponse(remember_days=_UNREADABLE_TTL_DAYS)
+        return fields
 
 
 # --------------------------------------------------------------------------- #

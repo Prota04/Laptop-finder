@@ -153,6 +153,20 @@ class TestLogger:
         assert root.handlers == before
         assert logging.getLogger(APP_LOGGER_NAME).propagate is False
 
+    def test_module_loggers_reach_the_log_file(self, fresh_logging):
+        early = get_logger("early_bird")  # fetched before setup, as on import
+        setup_logging(FakeLoggingConfig(console_output=False),
+                      log_dir_override=fresh_logging)
+        early.info("one")
+        logging.getLogger("src.services.scheduler").info("two")
+        assert [r["message"] for r in _read_log_lines(fresh_logging)] == ["one", "two"]
+
+    def test_request_urls_are_not_logged(self, fresh_logging):
+        """httpx logs every URL at INFO; Telegram's contain the bot token."""
+        setup_logging(FakeLoggingConfig(console_output=False),
+                      log_dir_override=fresh_logging)
+        assert not logging.getLogger("httpx").isEnabledFor(logging.INFO)
+
     def test_unwritable_directory_degrades_to_console(self, tmp_path, capsys):
         blocker = tmp_path / "afile"
         blocker.write_text("not a dir")

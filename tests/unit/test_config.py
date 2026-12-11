@@ -49,7 +49,7 @@ class TestLoadValidConfig:
             assert len(s.target_shipping_country) == 2
         assert cfg.nanoreview.cpu_cache_ttl_days == 365
         assert cfg.nanoreview.request_delay_seconds == 3.0
-        assert cfg.notification.minimum_score == 75
+        assert cfg.notification.minimum_score == 70
         assert len(cfg.profiles) == 3
 
     def test_repo_config_weight_sums_normalized_to_100(self, repo_config_path: Path) -> None:
@@ -319,7 +319,7 @@ class TestExchangeRatesAndCustoms:
         base_config_dict["customs"]["rates"] = {"CN": 0.15}
         cfg = load_config(write_config(base_config_dict))
         assert cfg.customs.rate_for_origin(None) == 0.0
-        assert cfg.customs.rate_for_origin("CN") == cfg.customs.default_rate
+        assert cfg.customs.rate_for_origin("CN") == 0.0
 
     def test_bad_customs_rate_rejected(self, base_config_dict, write_config) -> None:
         base_config_dict["customs"]["rates"] = {"CN": 1.5}
@@ -348,3 +348,42 @@ class TestLocalOverride:
         assert cfg.check_interval_minutes == 30
         # untouched keys survive the merge
         assert cfg.currency == "BAM"
+
+
+class TestSaveConfig:
+    def test_round_trip_keeps_permissions_and_readable_weights(self, base_config_dict, write_config):
+        from src.config import save_config
+
+        base_config_dict["profiles"][0]["weights"] = {"price_value": 2, "ram": 1}
+        path = write_config(base_config_dict)
+        path.chmod(0o640)
+        save_config(load_config(path), path)
+        assert path.stat().st_mode & 0o777 == 0o640
+        saved = json.loads(path.read_text())
+        assert saved["profiles"][0]["weights"] == {"price_value": 66.67, "ram": 33.33}
+
+    def test_local_overrides_stay_in_their_own_file(self, base_config_dict, write_config):
+        from src.config import save_config
+
+        base_config_dict["notification"]["minimum_score"] = 75
+        path = write_config(base_config_dict)
+        write_config({"notification": {"minimum_score": 60}, "timezone": "UTC"}, "config.local.json")
+        cfg = load_config(path)
+        assert cfg.notification.minimum_score == 60
+
+        data = cfg.model_dump(mode="json", exclude_none=True)
+        data["check_interval_minutes"] = 25
+        save_config(AppConfig.model_validate(data), path)
+        saved = json.loads(path.read_text())
+        assert saved["notification"]["minimum_score"] == 75
+        assert saved["timezone"] == "Europe/Sarajevo"
+        assert saved["check_interval_minutes"] == 25
+
+    def test_unimplemented_channel_is_pointed_out(self, base_config_dict, caplog):
+        base_config_dict["notification"]["channels"] = ["console", "email"]
+        with caplog.at_level("WARNING"):
+            AppConfig.model_validate(base_config_dict)
+        assert "not implemented" in caplog.text
+
+    def test_no_profiles_means_no_default_profile(self):
+        assert AppConfig().default_search_profile is None

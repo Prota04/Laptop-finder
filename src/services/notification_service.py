@@ -41,7 +41,7 @@ from typing import Any, AsyncIterator, Iterable, Sequence
 import httpx
 
 from ..config import AppConfig
-from ..utils.formatters import format_notification_message
+from ..utils.formatters import format_notification_digest, format_notification_message
 from ..utils.logger import get_logger
 
 log = get_logger("notifier")
@@ -50,6 +50,9 @@ __all__ = ["NotificationReport", "NotificationService", "NOTIFY_METHODS"]
 
 #: method names the scheduler probes on an injected notifier object
 NOTIFY_METHODS = ("notify", "send", "send_batch", "notify_all")
+
+#: Telegram refuses longer messages.
+TELEGRAM_MAX_CHARS = 4096
 
 TELEGRAM_API_URL = "https://api.telegram.org/bot{token}/sendMessage"
 
@@ -171,6 +174,7 @@ class NotificationReport:
     skipped_no_channels: list[Any] = field(default_factory=list)
     failed: list[Any] = field(default_factory=list)      # all channels failed
     channels_used: dict[str, int] = field(default_factory=dict)
+    channels_failed: dict[str, int] = field(default_factory=dict)
 
     @property
     def sent_count(self) -> int:
@@ -231,6 +235,21 @@ class NotificationService:
     async def notify_all(self, candidates: Sequence[Any]) -> NotificationReport:
         """Async batch entry point (awaits telegram; console inline)."""
         return await self._dispatch(self._as_list(candidates))
+
+    async def notify_batch(self, candidates: Sequence[Any]) -> NotificationReport:
+        """Send all candidates as one summary message (``batch_notifications``)."""
+        report = NotificationReport()
+        fresh = [c for c in self._as_list(candidates) if self._admit(c, report)]
+        if len(fresh) == 1:
+            await self._send_to_channels(fresh, self._message(fresh[0]), report)
+        elif fresh:
+            await self._send_to_channels(fresh, format_notification_digest(fresh), report)
+        return report
+
+    def update_config(self, config: AppConfig) -> None:
+        """Apply edited notification settings."""
+        self._notif_cfg = config.notification
+        self.channels = list(config.notification.channels)
 
     async def aclose(self) -> None:
         if self._owns_client and self._client is not None:
@@ -455,7 +474,7 @@ class NotificationService:
             return False
         token, chat_id = creds
         url = self._telegram_api_url.format(token=token)
-        payload = {"chat_id": chat_id, "text": msg}
+        payload = {"chat_id": chat_id, "text": msg[:TELEGRAM_MAX_CHARS]}
         try:
             client = await self._get_client()
             response = await client.post(url, json=payload)
@@ -473,61 +492,71 @@ class NotificationService:
             log.error("telegram delivery error: %s", exc)
             return False
 
-    async def _deliver(self, cand: Any, report: NotificationReport) -> None:
+    def _admit(self, cand: Any, report: NotificationReport) -> bool:
+        """Whether ``cand`` may be sent; records the reason when it may not."""
         allowed, why = self._should_send(cand)
-        if not allowed:
-            if why == "duplicate":
-                lid = getattr(getattr(cand, "listing", None), "listing_id", "?")
-                src = getattr(getattr(cand, "listing", None), "source", "?")
-                log.info("skipping duplicate notification for %s:%s", src, lid)
-                report.skipped_duplicate.append(cand)
-            else:
-                report.skipped_no_channels.append(cand)
-            return
+        if allowed:
+            return True
+        if why == "duplicate":
+            listing = getattr(cand, "listing", None)
+            log.info(
+                "skipping duplicate notification for %s:%s",
+                getattr(listing, "source", "?"), getattr(listing, "listing_id", "?"),
+            )
+            report.skipped_duplicate.append(cand)
+        else:
+            report.skipped_no_channels.append(cand)
+        return False
 
-        msg = self._message(cand)
+    def _record(self, cands: Sequence[Any], delivered: Sequence[str], report: NotificationReport) -> None:
+        if not delivered:
+            report.failed.extend(cands)
+            log.warning(
+                "no channel could deliver notification for %s",
+                ", ".join(str(getattr(getattr(c, "listing", None), "listing_id", "?")) for c in cands),
+            )
+            return
+        report.sent.extend(cands)
+        for channel in delivered:
+            report.channels_used[channel] = report.channels_used.get(channel, 0) + 1
+            for cand in cands:
+                self._log_history(cand, channel)
+
+    async def _send_to_channels(
+        self, cands: Sequence[Any], msg: str, report: NotificationReport
+    ) -> None:
+        """Deliver one message about ``cands`` on every channel."""
         delivered: list[str] = []
         for channel in self.channels:
             try:
                 if channel == "console":
-                    ok = self._deliver_console(cand, msg)
+                    ok = self._deliver_console(cands[0], msg)
                 elif channel == "telegram":
-                    ok = await self._deliver_telegram(cand, msg)
+                    ok = await self._deliver_telegram(cands[0], msg)
                 else:
                     log.warning("unsupported notification channel '%s'; skipped", channel)
                     continue
-            except Exception as exc:  # channel isolation (PRD §18 fault isolation)
+            except Exception as exc:  # channel isolation (PRD §17)
                 log.error("channel '%s' failed: %s", channel, exc)
                 ok = False
             if ok:
                 delivered.append(channel)
-
-        if delivered:
-            report.sent.append(cand)
-            for ch in delivered:
-                report.channels_used[ch] = report.channels_used.get(ch, 0) + 1
-                self._log_history(cand, ch)
-        else:
-            report.failed.append(cand)
-            log.warning(
-                "no channel could deliver notification for %s",
-                getattr(getattr(cand, "listing", None), "listing_id", "?"),
-            )
+            else:
+                report.channels_failed[channel] = report.channels_failed.get(channel, 0) + 1
+        self._record(cands, delivered, report)
 
     async def _dispatch(self, cands: Sequence[Any]) -> NotificationReport:
         report = NotificationReport()
         for cand in cands:
-            await self._deliver(cand, report)
+            if self._admit(cand, report):
+                await self._send_to_channels([cand], self._message(cand), report)
         return report
 
     def _dispatch_sync(self, cands: Sequence[Any]) -> NotificationReport:
         """Console-only fast path (no event loop required)."""
         report = NotificationReport()
         for cand in cands:
-            allowed, why = self._should_send(cand)
-            if not allowed:
-                (report.skipped_duplicate if why == "duplicate"
-                 else report.skipped_no_channels).append(cand)
+            if not self._admit(cand, report):
                 continue
             msg = self._message(cand)
             delivered: list[str] = []
@@ -554,11 +583,5 @@ class NotificationService:
                     ok = False
                 if ok:
                     delivered.append(channel)
-            if delivered:
-                report.sent.append(cand)
-                for ch in delivered:
-                    report.channels_used[ch] = report.channels_used.get(ch, 0) + 1
-                    self._log_history(cand, ch)
-            else:
-                report.failed.append(cand)
+            self._record([cand], delivered, report)
         return report

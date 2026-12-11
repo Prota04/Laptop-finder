@@ -26,6 +26,9 @@ logger = logging.getLogger(__name__)
 DEFAULT_CONFIG_PATH = Path("config.json")
 LOCAL_OVERRIDE_FILENAME = "config.local.json"
 
+#: How the app introduces itself to the sites it reads.
+DEFAULT_USER_AGENT = "OLX-Laptop-Deal-Tracker/0.1 (personal use; low frequency)"
+
 #: Condition vocabulary used across config and the future parser (PRD §7).
 Condition = Literal["new", "used", "refurbished", "damaged", "unknown"]
 
@@ -108,7 +111,7 @@ class SourceConfig(BaseModel):
     request_timeout_seconds: float = Field(default=20.0, gt=0, le=120)
     delay_between_requests_seconds: float = Field(default=5.0, ge=0)
     respect_rate_limits: bool = True
-    user_agent: str = "OLX-Laptop-Deal-Tracker/0.1 (personal use; low frequency)"
+    user_agent: str = Field(default=DEFAULT_USER_AGENT, min_length=1)
     retry: RetryConfig = Field(default_factory=RetryConfig)
 
     @field_validator("name")
@@ -225,7 +228,7 @@ class CustomsConfig(BaseModel):
     def rate_for_origin(self, origin_country: str | None) -> float:
         """Pure lookup: buffer fraction for goods shipped from ``origin_country``."""
         if not self.enabled or origin_country is None:
-            return 0.0 if origin_country is None else self.default_rate
+            return 0.0
         oc = origin_country.strip().upper()
         if oc in {c.upper() for c in self.exempt_countries}:
             return 0.0
@@ -320,7 +323,9 @@ class SearchProfile(BaseModel):
     description: str | None = None
     filters: ProfileFilters = Field(default_factory=ProfileFilters)
     weights: dict[str, float] = Field(default_factory=dict)
-    notify_min_score: float | None = None
+    #: What "best deal" means for this profile (PRD §7).
+    mode: Literal["best_value", "cheapest_acceptable", "performance_per_price"] = "best_value"
+    notify_min_score: float | None = Field(default=None, ge=0, le=100)
 
     @field_validator("weights")
     @classmethod
@@ -380,6 +385,7 @@ class TelegramChannelConfig(BaseModel):
 
 
 NotificationChannel = Literal["console", "telegram", "desktop", "email", "webhook"]
+_IMPLEMENTED_CHANNELS = ("console", "telegram")
 
 
 class NotificationConfig(BaseModel):
@@ -511,6 +517,13 @@ class AppConfig(BaseModel):
                     self.notification.telegram.chat_id_env,
                 )
 
+        unsupported = [c for c in self.notification.channels if c not in _IMPLEMENTED_CHANNELS]
+        if unsupported:
+            logger.warning(
+                "notification channel(s) %s are not implemented yet; nothing will be sent there.",
+                unsupported,
+            )
+
         if errors:
             raise ValueError("; ".join(errors))
         return self
@@ -521,10 +534,9 @@ class AppConfig(BaseModel):
         return next((p for p in self.profiles if p.name == name), None)
 
     @property
-    def default_search_profile(self) -> SearchProfile:
-        profile = self.get_profile(self.scoring.default_profile)
-        assert profile is not None  # guaranteed by validator
-        return profile
+    def default_search_profile(self) -> SearchProfile | None:
+        """The configured default; ``None`` only while there are no profiles."""
+        return self.get_profile(self.scoring.default_profile)
 
     @property
     def active_profiles(self) -> list[SearchProfile]:
@@ -644,6 +656,81 @@ def load_config(
     return cfg
 
 
+def _restore_overridden(
+    data: dict[str, Any], own: dict[str, Any], local: dict[str, Any]
+) -> None:
+    """Put config.json's ``own`` value back wherever ``data`` merely repeats
+    the ``local`` override."""
+    for key, override in local.items():
+        if key not in data:
+            continue
+        if isinstance(override, dict) and isinstance(data[key], dict):
+            sub_own = own.get(key)
+            _restore_overridden(data[key], sub_own if isinstance(sub_own, dict) else {}, override)
+        elif data[key] == override:
+            if key in own:
+                data[key] = own[key]
+            else:
+                del data[key]
+        else:
+            logger.warning(
+                "'%s' was changed, but %s overrides it; edit it there.",
+                key, LOCAL_OVERRIDE_FILENAME,
+            )
+
+
+def save_config(
+    cfg: AppConfig,
+    path: str | os.PathLike[str] = DEFAULT_CONFIG_PATH,
+) -> None:
+    """Serialize the validated AppConfig back to config.json.
+
+    Settings that come from ``config.local.json`` stay there: where ``cfg``
+    still has the override's value, config.json keeps its own.
+
+    Safety: writes to a temporary file first, then ``os.replace()`` to
+    prevent corruption if the process is interrupted mid-write.
+
+    Always writes ``sources`` (never the legacy ``source`` key).
+    """
+    import tempfile
+
+    path = Path(path)
+    data = cfg.model_dump(mode="json", exclude_none=True)
+    # Ensure we never write the legacy single-source key.
+    data.pop("source", None)
+    for profile in data.get("profiles", []):
+        profile["weights"] = {k: round(v, 2) for k, v in profile["weights"].items()}
+
+    local_path = path.parent / LOCAL_OVERRIDE_FILENAME
+    if local_path.is_file():
+        own = _read_json(path) if path.is_file() else {}
+        _restore_overridden(data, own, _read_json(local_path))
+
+    # mkstemp creates private files; keep the permissions config.json has.
+    mode = path.stat().st_mode & 0o777 if path.is_file() else 0o644
+
+    # Write atomically: tmp file → os.replace().
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(path.parent), prefix=".config_", suffix=".tmp"
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=2, ensure_ascii=False)
+            fh.write("\n")
+        os.chmod(tmp_name, mode)
+        os.replace(tmp_name, str(path))
+    except BaseException:
+        # Clean up the temp file on any failure.
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+    logger.info("Configuration saved to %s", path)
+
+
 __all__ = [
     "AppConfig",
     "ConfigError",
@@ -663,4 +750,5 @@ __all__ = [
     "TelegramChannelConfig",
     "WEIGHT_COMPONENTS",
     "load_config",
+    "save_config",
 ]

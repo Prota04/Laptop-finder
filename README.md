@@ -8,8 +8,8 @@ This application continuously monitors classified-listing sources for used and
 refurbished laptops, benchmarks their hardware against **NanoReview** scores,
 ranks every listing with a **weighted scoring engine** per search profile,
 persists everything in **SQLite**, alerts you through **Telegram / console**
-notifications when a genuine deal appears, and serves a read-only
-**FastAPI web dashboard** for browsing deals, profiles, run logs and settings.
+notifications when a genuine deal appears, and serves a **FastAPI web
+dashboard** for browsing deals and run logs and editing profiles and settings.
 
 Key features:
 
@@ -17,7 +17,7 @@ Key features:
 - **NanoReview hardware benchmarking** — offline-first cache with TTLs, rate limiting, block detection and internal-benchmark fallbacks.
 - **Weighted scoring engine** — pure-function scoring with per-profile weights (price value, CPU/GPU scores, RAM, storage, condition, freshness) plus confidence penalties for missing specs.
 - **SQLite persistence** — listings, parsed specs, scores, price history, notification history, NanoReview cache and run logs with versioned schema migrations.
-- **FastAPI web dashboard** — server-rendered Jinja2 pages: overview, filterable deals table, deal detail, profiles, logs, masked settings.
+- **FastAPI web dashboard** — server-rendered Jinja2 pages: overview, filterable deals table, deal detail, logs, and editors for profiles and settings.
 - **Notifications** — console and Telegram channels, duplicate suppression per `(source, listing_id, profile)`, price-drop re-alerts, minimum-score thresholds and per-run caps.
 
 ## 2. Prerequisites
@@ -150,6 +150,11 @@ The bot token and chat id are **never stored in config files** — set them as
 environment variables (`export TELEGRAM_BOT_TOKEN="123456:ABC..."`). If they
 are unset, delivery automatically falls back to the console channel.
 
+Each profile can set its own `notify_min_score`; otherwise `minimum_score`
+applies. `batch_notifications: true` sends one summary per run instead of one
+message per deal. The `desktop`, `email` and `webhook` channels are accepted by
+the config but not implemented yet.
+
 ### Exchange rates & customs
 
 Foreign-currency prices are converted using fixed rates pegged to EUR
@@ -181,7 +186,9 @@ long-running mode with `Ctrl+C`.
 
 ## 6. Web Dashboard
 
-Server-rendered, read-only, no login (binds to `127.0.0.1` by default):
+Server-rendered, no login (binds to `127.0.0.1` by default). It can change
+`config.json`, so do not expose it beyond your own machine. Form submissions
+from other websites are refused.
 
 | Route | Description |
 |---|---|
@@ -190,7 +197,11 @@ Server-rendered, read-only, no login (binds to `127.0.0.1` by default):
 | `/deals/{source}/{listing_id}` | **Deal detail** — full listing info, parsed specs, per-profile scores with recommendation reasons, price history, direct source link. Returns 404 for unknown listings. |
 | `/profiles` | Active and inactive search profiles with their filters and weights. |
 | `/logs` | Recent fetch/run logs including statuses (`success`, `partial`, `failed`, …) and errors. |
-| `/settings` | Read-only summary of config sources, notification thresholds and exchange/customs settings. Secrets (Telegram token/chat id) are always masked. |
+| `/settings` | Summary of sources and notification thresholds. Secrets (Telegram token/chat id) are always masked. |
+| `/settings/profiles`, `/settings/general` | Editors for search profiles and general settings. Saved changes reach the running scheduler without a restart. |
+| `/pipeline/run` (POST) | The **Run Check** button: one pipeline run now. |
+
+NanoReview scores marked `~` are offline estimates, not values read from the site.
 
 ## 7. Architecture Overview
 
@@ -200,7 +211,7 @@ sources/adapters ──► parser / spec normalizer ──► NanoReview service
         └──── async I/O ─────┴── pydantic validation ───┴── pure functions ───┴── migrations ────┤
                                                                                                  ▼
                                                             scheduler (APScheduler loop) ──► notification service
-                                                            web dashboard (FastAPI, read-only joins)
+                                                            web dashboard (FastAPI)
 ```
 
 - **Multi-source adapter pattern** — every site implements
@@ -208,6 +219,12 @@ sources/adapters ──► parser / spec normalizer ──► NanoReview service
   from the `ADAPTER_REGISTRY` keyed by `adapter_type` in config.
 - **Async I/O fetching** — `httpx.AsyncClient` throughout (adapters,
   NanoReview, Telegram), with injectable clients for offline testing.
+- **Honest fetching** — requests carry the configured `user_agent`. If a source
+  refuses or answers with a bot-check page, the app does not try to get around
+  it and leaves that source alone for 6 hours.
+- **Cautious expiry** — a listing missing from a complete fetch is marked
+  expired; after a partial fetch or when only the first pages were read, only
+  listings unseen for 7 days are.
 - **Offline-first NanoReview caching** — benchmark lookups hit the SQLite
   cache first (per-kind TTLs); new lookups are budgeted per run, rate-limited,
   and stop on block detection, falling back to internal benchmarks.
@@ -218,7 +235,7 @@ sources/adapters ──► parser / spec normalizer ──► NanoReview service
   normalized specs + benchmark scores + profile weights and returns scores and
   human-readable explanations; no I/O, trivially testable.
 - **Versioned SQLite schema** — single `Storage` facade with forward
-  migrations (currently v4) covering listings, specs, scores, price history,
+  migrations (currently v5) covering listings, specs, scores, price history,
   notification history (source-scoped), cache and run logs.
 
 ## 8. Adding New Sources
@@ -287,7 +304,7 @@ storage uses `tmp_path` SQLite databases, and schedulers use fake clocks.
 ├── src/
 │   ├── config.py               # Pydantic config loading/validation
 │   ├── models/                 # Domain models (listing, profile, score)
-│   ├── sources/                # BaseSourceAdapter ABC + OLX adapter
+│   ├── sources/                # BaseSourceAdapter ABC, OLX adapter + page decoder
 │   ├── services/
 │   │   ├── scheduler.py        # PipelineScheduler, ADAPTER_REGISTRY, APScheduler loop
 │   │   ├── listing_parser.py   # Raw listing → structured specs
@@ -297,13 +314,13 @@ storage uses `tmp_path` SQLite databases, and schedulers use fake clocks.
 │   │   ├── scoring_engine.py   # Pure weighted scoring + explanations
 │   │   ├── notification_service.py        # Console/Telegram dispatch + dedupe
 │   │   └── notifier.py
-│   ├── storage/database.py     # Storage facade, schema v4 + migrations
+│   ├── storage/database.py     # Storage facade, schema v5 + migrations
 │   ├── utils/                  # formatters, logger, rate_limit
 │   ├── api/                    # JSON API scaffolding
 │   └── web/                    # FastAPI dashboard (Module 10)
 │       ├── app.py              # create_app(storage, config) factory
-│       ├── deal_queries.py     # Read-only dashboard SQL
-│       ├── routes/             # dashboard, deals, profiles, logs, settings
+│       ├── deal_queries.py     # Dashboard SQL
+│       ├── routes/             # dashboard, deals, profiles, logs, settings, editors, run check
 │       ├── templates/          # Jinja2 pages (base + 7 views + 404)
 │       └── static/style.css
 └── tests/
@@ -321,7 +338,7 @@ storage uses `tmp_path` SQLite databases, and schedulers use fake clocks.
 | `No module named pytest` (or fastapi/httpx) | You're outside the venv or skipped install: `source .venv/bin/activate && pip install -r requirements.txt` |
 | NanoReview looks stalled / many skipped benchmarks | You're being rate limited. Increase `nanoreview.request_delay_seconds` (default 3) and/or lower `max_new_lookups_per_run`; the service caches aggressively, so repeated runs need fewer lookups. |
 | Telegram `HTTP 401 Unauthorized` | Bad/expired bot token. Re-check `TELEGRAM_BOT_TOKEN` (`python -c "import os;print(os.environ.get('TELEGRAM_BOT_TOKEN'))"`), and confirm the bot was messaged once so `TELEGRAM_CHAT_ID` is valid. Delivery falls back to console meanwhile. |
-| OLX requests failing / empty pages / blocks | Slow down pacing: raise `delay_between_requests_seconds`, lower `max_pages`, keep the descriptive `user_agent`. The retry/backoff schedule in config handles transient failures. |
+| "blocked during fetch" / "blocked the app" in the logs | OLX refused the automated request. The app does not get around this (PRD §3.1) and asks again after 6 hours or a restart. Ask OLX for permission or API access. |
 | Config error mentioning "weights must sum to a positive value" | Every active profile needs non-empty `weights` summing > 0 (intentional PRD §5.2 rule). |
 | Dashboard shows "No deals found." everywhere | Expected on a fresh DB — run `python main.py --run-now` once (or wait for the scheduler loop). |
 
@@ -341,4 +358,3 @@ Licensed under the **MIT License** (placeholder — see `LICENSE`, to be added).
 - 📈 Price-history graphs on the deal detail page
 - 🐳 Docker containerization (one-command scheduler + dashboard image)
 - 🔌 Full implementations of the **eBay**, **ekupi.ba** and **laptopi.ba** adapters
-- ⚙️ Mutation endpoints & interactive profile editing (Module 11)

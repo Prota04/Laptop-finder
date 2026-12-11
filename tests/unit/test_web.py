@@ -8,6 +8,7 @@ inactive listing and one run log.
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -24,6 +25,7 @@ from src.models.domain import (
     RunLogEntry,
     ScoreResult,
 )
+from src.services.scheduler import RunResult
 from src.storage.database import Storage
 from src.web.app import create_app
 
@@ -245,3 +247,390 @@ async def test_empty_database_renders_cleanly(tmp_path):
                 assert needle in r.text, path
     finally:
         st.close()
+
+
+# --------------------------------------------------------------------------- #
+# Module 11 — Settings & Profile Editor Tests
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.asyncio
+async def test_settings_profiles_page(client):
+    r = await client.get("/settings/profiles")
+    assert r.status_code == 200
+    assert "Search Profiles" in r.text
+    assert PROFILE in r.text
+
+
+@pytest.mark.asyncio
+async def test_settings_general_page(client):
+    r = await client.get("/settings/general")
+    assert r.status_code == 200
+    assert "General Settings" in r.text
+    assert "Check Interval" in r.text
+
+
+@pytest.mark.asyncio
+async def test_settings_profile_new_page(client):
+    r = await client.get("/settings/profiles/new")
+    assert r.status_code == 200
+    assert "Create New Profile" in r.text
+
+
+@pytest.mark.asyncio
+async def test_settings_profile_edit_page(client):
+    r = await client.get(f"/settings/profiles/{PROFILE}/edit")
+    assert r.status_code == 200
+    assert "Edit Profile" in r.text
+    assert PROFILE in r.text
+
+
+@pytest.mark.asyncio
+async def test_settings_profile_save_and_reload(tmp_path, storage, base_config_dict, write_config):
+    cfg_file = write_config(base_config_dict)
+    cfg = AppConfig.model_validate(base_config_dict)
+    app = create_app(storage=storage, config=cfg, config_path=cfg_file)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://x") as c:
+        # Create a new profile
+        form_data = {
+            "name": "Workstation",
+            "active": "on",
+            "is_new": "true",
+            "price_min": "500",
+            "price_max": "1500",
+            "ram_min_gb": "32",
+            "storage_min_gb": "1000",
+            "storage_type_required": "SSD",
+            "weight_price_value": "40",
+            "weight_nanoreview_cpu_score": "60",
+        }
+        r = await c.post("/settings/profiles/save", data=form_data, follow_redirects=False)
+        assert r.status_code == 303
+        assert "/settings/profiles" in r.headers["location"]
+
+        # Verify config hot-reloaded in app
+        assert app.state.config.get_profile("Workstation") is not None
+        p = app.state.config.get_profile("Workstation")
+        assert p.filters.ram_min_gb == 32
+        assert p.filters.storage_min_gb == 1000
+
+
+@pytest.mark.asyncio
+async def test_settings_profile_validation_error_renders_form(client):
+    # Inverted prices: price_min > price_max should fail validation
+    form_data = {
+        "name": "InvalidProfile",
+        "active": "on",
+        "is_new": "true",
+        "price_min": "1500",
+        "price_max": "500",
+        "weight_price_value": "100",
+    }
+    r = await client.post("/settings/profiles/save", data=form_data)
+    assert r.status_code == 422
+    assert "Validation errors" in r.text
+
+
+@pytest.mark.asyncio
+async def test_settings_profile_delete(tmp_path, storage, base_config_dict, write_config):
+    # Add a second profile so deleting one doesn't break scoring.default_profile
+    base_config_dict["profiles"].append({
+        "name": "SecondProfile",
+        "active": False,
+        "weights": {"price_value": 100},
+    })
+    cfg_file = write_config(base_config_dict)
+    cfg = AppConfig.model_validate(base_config_dict)
+    app = create_app(storage=storage, config=cfg, config_path=cfg_file)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://x") as c:
+        r = await c.post("/settings/profiles/SecondProfile/delete", follow_redirects=False)
+        assert r.status_code == 303
+        assert app.state.config.get_profile("SecondProfile") is None
+
+
+@pytest.mark.asyncio
+async def test_settings_general_save(tmp_path, storage, base_config_dict, write_config):
+    cfg_file = write_config(base_config_dict)
+    cfg = AppConfig.model_validate(base_config_dict)
+    app = create_app(storage=storage, config=cfg, config_path=cfg_file)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://x") as c:
+        form_data = {
+            "check_interval_minutes": "25",
+            "minimum_score": "80",
+            "max_notifications_per_run": "10",
+            "min_price_drop_percent": "7.5",
+            "cooldown_hours": "12",
+        }
+        r = await c.post("/settings/general", data=form_data, follow_redirects=False)
+        assert r.status_code == 303
+        assert app.state.config.check_interval_minutes == 25
+        assert app.state.config.notification.minimum_score == 80.0
+
+
+# --------------------------------------------------------------------------- #
+# On-demand Check Tests (/pipeline/run)
+# --------------------------------------------------------------------------- #
+
+
+class _FakeScheduler:
+    def __init__(self, status="success"):
+        self.status = status
+        self.called = False
+        self._run_lock = asyncio.Lock()
+        self.active_run_id = None
+
+    async def run_once(self):
+        self.called = True
+        if self.status == "skipped":
+            return RunResult(
+                run_id="run_skip",
+                started_at=datetime.now(timezone.utc),
+                finished_at=datetime.now(timezone.utc),
+                status="skipped",
+                errors=["Another run active"],
+            )
+        return RunResult(
+            run_id="run_ok",
+            started_at=datetime.now(timezone.utc),
+            finished_at=datetime.now(timezone.utc),
+            status=self.status,
+            raw_listings_fetched=10,
+            parsed_listings=10,
+            new_listings=2,
+            price_drops=1,
+            notifications_sent=1,
+        )
+
+
+@pytest.mark.asyncio
+async def test_pipeline_run_success(storage, config):
+    fake_sched = _FakeScheduler(status="success")
+    app = create_app(storage=storage, config=config, scheduler=fake_sched)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://x") as c:
+        r = await c.post("/pipeline/run", headers={"referer": "http://x/logs"}, follow_redirects=False)
+        assert r.status_code == 303
+        assert "/logs" in r.headers["location"]
+        assert "flash=" in r.headers["location"]
+        assert fake_sched.called is True
+
+
+@pytest.mark.asyncio
+async def test_pipeline_run_skipped_when_busy(storage, config):
+    fake_sched = _FakeScheduler(status="skipped")
+    app = create_app(storage=storage, config=config, scheduler=fake_sched)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://x") as c:
+        r = await c.post("/pipeline/run", headers={"referer": "http://x/"}, follow_redirects=False)
+        assert r.status_code == 303
+        assert "error=" in r.headers["location"]
+
+
+@pytest.mark.asyncio
+async def test_pipeline_status(storage, config):
+    fake_sched = _FakeScheduler()
+    app = create_app(storage=storage, config=config, scheduler=fake_sched)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://x") as c:
+        r = await c.get("/pipeline/status")
+        assert r.status_code == 200
+        data = r.json()
+        assert data["is_running"] is False
+
+
+@pytest.mark.asyncio
+async def test_run_check_button_in_pages(client):
+    for path in ["/", "/deals", "/profiles", "/logs", "/settings"]:
+        r = await client.get(path)
+        assert r.status_code == 200
+        assert "/pipeline/run" in r.text
+        assert "Run Check" in r.text
+
+
+# --------------------------------------------------------------------------- #
+# Regressions
+# --------------------------------------------------------------------------- #
+
+
+@pytest_asyncio.fixture()
+async def editor(storage, base_config_dict, write_config):
+    """(client, app, path of its config.json)"""
+    base_config_dict["profiles"] = [
+        {
+            "name": "Best Value Laptop", "active": True, "weights": {"price_value": 100},
+            "mode": "cheapest_acceptable", "notify_min_score": 66,
+            "filters": {
+                "excluded_keywords": ["zamjena"], "required_os": ["windows"],
+                "seller_type_allowed": ["private"],
+            },
+        },
+        {"name": "PC/Mac \'24", "active": False, "weights": {"price_value": 100}},
+    ]
+    path = write_config(base_config_dict)
+    app = create_app(
+        storage=storage, config=AppConfig.model_validate(base_config_dict), config_path=path
+    )
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://x") as c:
+        yield c, app, path
+
+
+def _submitted(html: str) -> dict:
+    """What a browser would send back when the form is saved unchanged."""
+    from bs4 import BeautifulSoup
+
+    form = BeautifulSoup(html, "lxml").select_one("form.config-form")
+    data: dict = {}
+    for field in form.select("input[name], select[name]"):
+        if field.name == "select":
+            value = field.select_one("option[selected]")["value"]
+        elif field.get("type") == "checkbox":
+            if not field.has_attr("checked"):
+                continue
+            value = field.get("value", "on")
+        else:
+            value = field.get("value", "")
+        data.setdefault(field["name"], []).append(value)
+    return data
+
+
+@pytest.mark.asyncio
+async def test_saving_a_profile_unchanged_changes_nothing(editor):
+    client, app, _ = editor
+    before = app.state.config.get_profile("Best Value Laptop")
+    page = await client.get("/settings/profiles/Best Value Laptop/edit")
+    r = await client.post("/settings/profiles/save", data=_submitted(page.text))
+    assert r.status_code == 303
+    assert app.state.config.get_profile("Best Value Laptop") == before
+
+
+@pytest.mark.asyncio
+async def test_default_profile_can_be_renamed_and_deleted(editor):
+    client, app, _ = editor
+    page = await client.get("/settings/profiles/Best Value Laptop/edit")
+    r = await client.post(
+        "/settings/profiles/save", data=_submitted(page.text) | {"name": "Čitav & nov"}
+    )
+    assert r.status_code == 303
+    assert app.state.config.scoring.default_profile == "Čitav & nov"
+    shown = await client.get(r.headers["location"])
+    assert "Profile &#39;Čitav &amp; nov&#39; saved" in shown.text
+
+    await client.post("/settings/profiles/Čitav & nov/delete")
+    assert [p.name for p in app.state.config.profiles] == ["PC/Mac '24"]
+    assert app.state.config.scoring.default_profile == "PC/Mac '24"
+
+
+@pytest.mark.asyncio
+async def test_rename_cannot_take_another_profiles_name(editor):
+    client, app, _ = editor
+    page = await client.get("/settings/profiles/Best Value Laptop/edit")
+    r = await client.post(
+        "/settings/profiles/save", data=_submitted(page.text) | {"name": "PC/Mac '24"}
+    )
+    assert r.status_code == 422
+    assert len(app.state.config.profiles) == 2
+
+
+@pytest.mark.asyncio
+async def test_profile_names_may_contain_anything(editor):
+    client, app, _ = editor
+    page = await client.get("/settings/profiles")
+    assert "confirm('" not in page.text  # the quote must not end the script's string
+    edit = await client.get("/settings/profiles/PC/Mac%20'24/edit")
+    assert edit.status_code == 200
+    await client.post("/settings/profiles/PC/Mac%20'24/delete")
+    assert app.state.config.get_profile("PC/Mac '24") is None
+
+
+@pytest.mark.asyncio
+async def test_bad_number_keeps_what_was_typed(editor):
+    client, _, _ = editor
+    r = await client.post("/settings/profiles/save", data={
+        "name": "New one", "is_new": "true", "ram_min_gb": "lots", "price_max": "1234",
+        "condition_allowed": ["used"], "weight_price_value": "77",
+    })
+    assert r.status_code == 422
+    assert "is not a whole number" in r.text
+    values = _submitted(r.text)
+    assert values["price_max"] == ["1234"]
+    assert values["condition_allowed"] == ["used"]
+    assert values["weight_price_value"] == ["77"]
+
+
+@pytest.mark.asyncio
+async def test_saved_settings_reach_the_running_scheduler(editor):
+    from src.services.scheduler import PipelineScheduler
+
+    client, app, _ = editor
+    app.state.scheduler = PipelineScheduler(app.state.config, app.state.storage)
+    await client.post("/settings/general", data={"check_interval_minutes": "25"})
+    assert app.state.scheduler.config.check_interval_minutes == 25
+
+
+@pytest.mark.asyncio
+async def test_other_sites_cannot_submit_forms(editor):
+    client, app, _ = editor
+    for headers in ({"origin": "http://evil.example"}, {"sec-fetch-site": "cross-site"}):
+        r = await client.post(
+            "/settings/general", data={"check_interval_minutes": "1440"}, headers=headers
+        )
+        assert r.status_code == 403
+    assert app.state.config.check_interval_minutes == 10
+    r = await client.post(
+        "/settings/general", data={"check_interval_minutes": "20"}, headers={"origin": "http://x"}
+    )
+    assert r.status_code == 303
+
+
+@pytest.mark.asyncio
+async def test_run_check_never_redirects_off_site(storage, config):
+    app = create_app(storage=storage, config=config, scheduler=_FakeScheduler())
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://x") as c:
+        r = await c.post("/pipeline/run", headers={"referer": "http://x//evil.example/"})
+    assert r.headers["location"].startswith("/evil.example/?")
+
+
+@pytest.mark.asyncio
+async def test_empty_score_filter_is_accepted(client):
+    r = await client.get("/deals?sort_by=price&order=desc&profile_name=&min_score=")
+    assert r.status_code == 200
+    assert TITLE in r.text
+
+
+def _scored(storage, listing_id, *, price, age_hours, profiles):
+    now = datetime.now(timezone.utc)
+    storage.upsert_listing(Listing(
+        listing_id=listing_id, title=listing_id, price=price, posted_at=now - timedelta(hours=age_hours),
+    ))
+    for profile, score in profiles.items():
+        storage.save_score(ScoreResult(
+            listing_id=listing_id, profile_name=profile, final_score=score,
+            filter_outcome=FilterOutcome(profile_name=profile, passed=True), scored_at=now,
+        ))
+
+
+def test_deals_are_sorted_by_real_age_and_price(storage):
+    from src.web.deal_queries import fetch_deals
+
+    _scored(storage, "old", price=300, age_hours=50, profiles={"A": 10, "B": 90})
+    _scored(storage, "new", price=None, age_hours=1, profiles={"A": 20})
+    _scored(storage, "mid", price=200, age_hours=9, profiles={"A": 30})
+
+    def order(**kw):
+        return [d["listing_id"] for d in fetch_deals(storage, **kw)]
+
+    assert order(sort_by="age", order="asc") == ["new", "mid", "old"]
+    assert order(sort_by="price", order="asc") == ["mid", "old", "new"]
+    assert order(sort_by="price", order="desc") == ["old", "mid", "new"]  # unknown price last
+    assert order(sort_by="score") == ["old", "mid", "new"]  # best score among the profiles
+    storage.retire_scores("B", [("olx_ba", "old")])
+    assert order(sort_by="score") == ["mid", "new", "old"]
+
+
+@pytest.mark.asyncio
+async def test_estimated_hardware_scores_are_marked(client):
+    r = await client.get("/deals")
+    assert "~55" in r.text  # the seeded score comes from the offline table

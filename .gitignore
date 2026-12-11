@@ -1,1 +1,9 @@
 *.db
+*.db-wal
+*.db-shm
+__pycache__/
+.pytest_cache/
+.venv/
+logs/
+.env
+config.local.json

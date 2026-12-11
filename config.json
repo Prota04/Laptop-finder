@@ -25,13 +25,17 @@
       "target_shipping_country": "BA",
       "international": false,
       "max_pages": 3,
-      "request_timeout_seconds": 20,
-      "delay_between_requests_seconds": 5,
+      "request_timeout_seconds": 20.0,
+      "delay_between_requests_seconds": 5.0,
       "respect_rate_limits": true,
       "user_agent": "OLX-Laptop-Deal-Tracker/0.1 (personal use; low frequency)",
       "retry": {
         "max_retries": 3,
-        "backoff_seconds": [10, 30, 60]
+        "backoff_seconds": [
+          10.0,
+          30.0,
+          60.0
+        ]
       }
     }
   ],
@@ -48,12 +52,14 @@
     "enabled": true,
     "destination_country": "BA",
     "rates": {
-      "US": 0.10,
-      "UK": 0.10,
+      "US": 0.1,
+      "UK": 0.1,
       "CN": 0.15
     },
-    "default_rate": 0.10,
-    "exempt_countries": ["BA"]
+    "default_rate": 0.1,
+    "exempt_countries": [
+      "BA"
+    ]
   },
   "nanoreview": {
     "enabled": true,
@@ -63,34 +69,35 @@
     "cpu_cache_ttl_days": 365,
     "gpu_cache_ttl_days": 365,
     "laptop_cache_ttl_days": 30,
-    "request_delay_seconds": 3,
-    "timeout_seconds": 20,
+    "request_delay_seconds": 3.0,
+    "timeout_seconds": 20.0,
     "max_new_lookups_per_run": 20,
     "stop_on_block": true,
     "fallback_to_internal_benchmarks": true,
     "score_normalization": {
-      "scale_min": 0,
-      "scale_max": 100
+      "scale_min": 0.0,
+      "scale_max": 100.0
     }
   },
   "scoring": {
     "default_profile": "Best Value Laptop",
     "missing_spec_confidence_penalty": 0.15,
-    "unknown_hardware_confidence_penalty": 0.30,
+    "unknown_hardware_confidence_penalty": 0.3,
     "explanation_language": "en"
   },
   "notification": {
     "enabled": true,
-    "minimum_score": 75,
-    "minimum_nanoreview_cpu_score": null,
-    "minimum_nanoreview_gpu_score": null,
+    "minimum_score": 70.0,
     "notify_only_new_listings": true,
     "notify_price_drops": true,
     "min_price_drop_percent": 5.0,
     "max_notifications_per_run": 5,
     "batch_notifications": false,
-    "cooldown_hours": 24,
-    "channels": ["console", "telegram"],
+    "cooldown_hours": 24.0,
+    "channels": [
+      "console",
+      "telegram"
+    ],
     "telegram": {
       "bot_token_env": "TELEGRAM_BOT_TOKEN",
       "chat_id_env": "TELEGRAM_CHAT_ID"
@@ -101,67 +108,78 @@
       "name": "Best Value Laptop",
       "active": true,
       "filters": {
-        "price_min": 300,
-        "price_max": 900,
+        "price_min": 300.0,
+        "price_max": 2000.0,
         "ram_min_gb": 16,
         "storage_min_gb": 256,
-        "storage_type_required": "SSD",
-        "condition_allowed": ["used", "refurbished"],
+        "condition_allowed": [
+          "new",
+          "used",
+          "refurbished",
+          "unknown"
+        ],
         "exclude_damaged": true,
-        "max_listing_age_hours": 48
+        "max_listing_age_hours": 240
       },
       "weights": {
-        "price_value": 35,
-        "nanoreview_cpu_score": 20,
-        "nanoreview_gpu_score": 15,
-        "ram": 10,
-        "storage": 10,
-        "condition": 10,
-        "freshness": 5
+        "condition": 9.523809523809524,
+        "freshness": 4.761904761904762,
+        "nanoreview_cpu_score": 19.047619047619047,
+        "nanoreview_gpu_score": 14.285714285714285,
+        "price_value": 33.33333333333333,
+        "ram": 9.523809523809524,
+        "storage": 9.523809523809524
       }
     },
     {
       "name": "Gaming Budget",
       "active": false,
       "filters": {
-        "price_min": 400,
-        "price_max": 1100,
+        "price_min": 400.0,
+        "price_max": 1100.0,
         "ram_min_gb": 16,
         "storage_min_gb": 512,
         "storage_type_required": "SSD",
         "dedicated_gpu_required": true,
-        "condition_allowed": ["used", "refurbished"],
+        "condition_allowed": [
+          "used",
+          "refurbished"
+        ],
         "exclude_damaged": true,
         "max_listing_age_hours": 72
       },
       "weights": {
-        "price_value": 30,
-        "nanoreview_cpu_score": 20,
-        "nanoreview_gpu_score": 35,
-        "ram": 5,
-        "storage": 5,
-        "condition": 5
+        "price_value": 30.0,
+        "nanoreview_cpu_score": 20.0,
+        "nanoreview_gpu_score": 35.0,
+        "ram": 5.0,
+        "storage": 5.0,
+        "condition": 5.0
       }
     },
     {
       "name": "Student Basic",
       "active": false,
       "filters": {
-        "price_min": 150,
-        "price_max": 500,
+        "price_min": 150.0,
+        "price_max": 500.0,
         "ram_min_gb": 8,
         "storage_min_gb": 128,
         "storage_type_required": "SSD",
-        "condition_allowed": ["new", "used", "refurbished"],
+        "condition_allowed": [
+          "new",
+          "used",
+          "refurbished"
+        ],
         "exclude_damaged": true,
         "max_listing_age_hours": 168
       },
       "weights": {
-        "price_value": 45,
-        "nanoreview_cpu_score": 25,
-        "ram": 10,
-        "storage": 10,
-        "condition": 10
+        "price_value": 45.0,
+        "nanoreview_cpu_score": 25.0,
+        "ram": 10.0,
+        "storage": 10.0,
+        "condition": 10.0
       }
     }
   ]

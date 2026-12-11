@@ -20,6 +20,7 @@ from src.services.scoring_engine import (
     ScoringResult,
     _extract_score,
     _ram_score,
+    _storage_score,
     score_listings,
 )
 
@@ -32,7 +33,7 @@ def bam_to_eur(amount: float) -> float:
 
 
 class FakeProvider:
-    """Cache-only style provider returning raw NanoReview 0–10 ratings."""
+    """Cache-only style provider answering on the internal 0–100 scale."""
 
     def __init__(self, cpus: dict[str, float | None] | None = None,
                  gpus: dict[str, float | None] | None = None) -> None:
@@ -212,6 +213,12 @@ class TestMandatoryFilters:
         ex_ids = {e.listing.listing_id for e in res.excluded_listings}
         assert ex_ids == {"NEW", "DMG", "OLD", "NOP"}
 
+    def test_accessory_excluded(self) -> None:
+        listing = make_listing("ACC").model_copy(update={"is_accessory_or_parts": True})
+        res = score([listing])
+        assert res.excluded_count == 1
+        assert any("Accessory" in r for r in res.excluded_listings[0].reasons)
+
     def test_inactive_status_excluded(self) -> None:
         res = score([make_listing("X", status="sold")])
         assert res.excluded_count == 1
@@ -240,21 +247,32 @@ class TestWeights:
         eng = ScoringEngine(profile)
         merged = eng.weights
         assert abs(sum(merged.values()) - 100.0) < 1e-9
-        # Merge semantics: declared components REPLACE their defaults (price_value
-        # 50 replaces 35, ram 50 replaces 10); untouched defaults stay (20+15+10+
-        # 5+5). Raw total = 50+50+20+15+10+5+5 = 155 → each scaled to sum exactly
-        # 100 while every key remains present.
-        assert merged["price_value"] == pytest.approx(50.0 / 155.0 * 100.0)
-        assert merged["ram"] == pytest.approx(50.0 / 155.0 * 100.0)
-        assert merged["nanoreview_cpu_score"] == pytest.approx(20.0 / 155.0 * 100.0)
+        # Components the profile leaves out must not count at all.
+        assert merged == {"price_value": pytest.approx(50.0), "ram": pytest.approx(50.0)}
+
+    def test_omitted_component_does_not_affect_score(self) -> None:
+        """A student profile without a GPU weight must not be judged on the GPU."""
+        profile = make_profile(weights={"ram": 50, "condition": 50})
+        weak = FakeProvider(gpus={"nvidia mx250": 1.0})
+        strong = FakeProvider(gpus={"nvidia mx250": 99.0})
+        listing = make_listing("G", gpu_name="NVIDIA MX250")
+        a = score([listing], profile, weak).scored_listings[0]
+        b = score([listing], profile, strong).scored_listings[0]
+        assert a.final_score == b.final_score
+
+    def test_defaults_apply_when_profile_has_no_weights(self) -> None:
+        profile = SearchProfile.model_construct(
+            name="W", active=False, description=None, filters=ProfileFilters(), weights={},
+        )
+        assert ScoringEngine(profile).weights == pytest.approx(DEFAULT_WEIGHTS)
 
     def test_loader_normalizes_before_engine(self) -> None:
         profile = make_profile(weights={"price_value": 20, "ram": 20})
         assert abs(sum(profile.weights.values()) - 100.0) < 1e-6
 
     def test_final_score_within_0_100(self) -> None:
-        provider = FakeProvider(cpus={"intel core i5-8250u": 5.0},
-                               gpus={"nvidia geforce rtx 3060 laptop": 7.0})
+        provider = FakeProvider(cpus={"intel core i5-8250u": 50.0},
+                               gpus={"nvidia geforce rtx 3060 laptop": 70.0})
         l = make_listing("G1", gpu_name="NVIDIA GeForce RTX 3060 Laptop")
         res = score([l], provider=provider)
         assert 0.0 <= res.scored_listings[0].final_score <= 100.0
@@ -286,6 +304,21 @@ class TestPriceScoring:
         assert by_id["LO"].component_scores["price_value"] == 100.0
         assert by_id["HI"].component_scores["price_value"] == 0.0
 
+    def test_no_minimum_price_counts_from_zero(self) -> None:
+        profile = make_profile(filters=ProfileFilters(price_max=1000))
+        res = score([make_listing("A", price_bam=250)], profile)
+        assert res.scored_listings[0].component_scores["price_value"] == pytest.approx(75.0, abs=0.2)
+
+    def test_no_maximum_price_compares_within_the_batch(self) -> None:
+        res = score([make_listing("A", price_bam=500), make_listing("B", price_bam=1000)])
+        by_id = {s.listing.listing_id: s for s in res.scored_listings}
+        assert by_id["A"].component_scores["price_value"] == pytest.approx(50.0, abs=0.2)
+        assert by_id["B"].component_scores["price_value"] == 0.0
+
+    def test_single_listing_without_budget_is_neutral(self) -> None:
+        res = score([make_listing("A", price_bam=500)])
+        assert res.scored_listings[0].component_scores["price_value"] == 50.0
+
 
 # --------------------------------------------------------------------------- #
 # h) NanoReview scoring
@@ -295,8 +328,8 @@ class TestPriceScoring:
 class TestNanoReview:
     def test_higher_hw_scores_rank_higher_all_else_equal(self) -> None:
         provider = FakeProvider(
-            cpus={"slow cpu": 3.0, "fast cpu": 8.0},
-            gpus={"weak gpu": 2.0, "strong gpu": 9.0},
+            cpus={"slow cpu": 30.0, "fast cpu": 80.0},
+            gpus={"weak gpu": 20.0, "strong gpu": 90.0},
         )
         slow = make_listing("SLOW", cpu_name="Slow CPU", gpu_name="Weak GPU")
         fast = make_listing("FAST", cpu_name="Fast CPU", gpu_name="Strong GPU")
@@ -304,8 +337,10 @@ class TestNanoReview:
         assert res.scored_listings[0].listing.listing_id == "FAST"
         assert res.scored_listings[0].final_score > res.scored_listings[1].final_score
 
-    def test_provider_scale_normalization(self) -> None:
-        assert _extract_score(7.5)[0] == 75.0          # 0–10 rating → internal
+    def test_provider_scores_are_kept_on_the_0_100_scale(self) -> None:
+        assert _extract_score(7.5)[0] == 7.5
+        assert _extract_score(45.0)[0] == 45.0  # used to be squashed to 100
+        assert _extract_score(130)[0] == 100.0
         assert _extract_score(None)[0] is None
         assert _extract_score(float("nan"))[0] is None
 
@@ -321,9 +356,27 @@ class TestNanoReview:
 
         res = score([make_listing("OH")], provider=ObjProvider())
         comps = res.scored_listings[0].component_scores
-        # Internal-scaled 88 stays plausible after clamping path (>80 accepted)
-        assert comps["nanoreview_cpu_score"] is not None
+        assert comps["nanoreview_cpu_score"] == 88.0
         assert comps["nanoreview_gpu_score"] is None
+
+    def test_estimated_hardware_score_lowers_confidence_and_is_named(self) -> None:
+        from src.services.nanoreview_service import HardwareScore
+
+        def provider(confidence):
+            class P:
+                def get_cpu_score(self, name):
+                    return HardwareScore(kind="cpu", query_name=name, score=80.0,
+                                         confidence=confidence)
+                def get_gpu_score(self, name):
+                    return None
+            return P()
+
+        live = score([make_listing("E")], provider=provider("high")).scored_listings[0]
+        guess = score([make_listing("E")], provider=provider("low")).scored_listings[0]
+        assert guess.final_score == live.final_score
+        assert guess.confidence < live.confidence
+        assert any("according to NanoReview" in r for r in live.reasons)
+        assert any("offline estimate" in r for r in guess.reasons)
 
     def test_no_provider_means_missing_hw_components(self) -> None:
         res = score([make_listing("NP")], provider=None)
@@ -339,9 +392,9 @@ class TestNanoReview:
 
 class TestMissingComponentRedistribution:
     def test_gpu_missing_redistributes_and_lowers_confidence(self) -> None:
-        full_provider = FakeProvider(cpus={"intel core i5-8250u": 5.0},
-                                     gpus={"nvidia mx250": 3.0})
-        cpu_only = FakeProvider(cpus={"intel core i5-8250u": 5.0})
+        full_provider = FakeProvider(cpus={"intel core i5-8250u": 50.0},
+                                     gpus={"nvidia mx250": 30.0})
+        cpu_only = FakeProvider(cpus={"intel core i5-8250u": 50.0})
         l = make_listing("RD", gpu_name="NVIDIA MX250")
         with_both = score([l], provider=full_provider).scored_listings[0]
         without_gpu = score([l], provider=cpu_only).scored_listings[0]
@@ -356,7 +409,7 @@ class TestMissingComponentRedistribution:
         assert 0.0 <= without_gpu.final_score <= 100.0
 
     def test_single_known_component_used_for_performance(self) -> None:
-        cpu_only = FakeProvider(cpus={"intel core i5-8250u": 5.0})
+        cpu_only = FakeProvider(cpus={"intel core i5-8250u": 50.0})
         res = score([make_listing("SK")], provider=cpu_only)
         s = res.scored_listings[0]
         assert s.performance_score == 50.0  # falls back to the known CPU score
@@ -370,8 +423,8 @@ class TestMissingComponentRedistribution:
 class TestPerformancePerPriceMode:
     def test_cheaper_weaker_beats_expensive_stronger(self) -> None:
         provider = FakeProvider(
-            cpus={"budget cpu": 5.0, "beast cpu": 9.0},
-            gpus={"basic gpu": 2.0, "top gpu": 9.0},
+            cpus={"budget cpu": 50.0, "beast cpu": 90.0},
+            gpus={"basic gpu": 20.0, "top gpu": 90.0},
         )
         profile = make_profile(description="general use")
         beast = make_listing("BEAST", price_bam=1800, cpu_name="Beast CPU", gpu_name="Top GPU")
@@ -382,7 +435,7 @@ class TestPerformancePerPriceMode:
                res.scored_listings[1].performance_per_price
 
     def test_no_division_by_zero(self) -> None:
-        provider = FakeProvider(cpus={"intel core i5-8250u": 5.0})
+        provider = FakeProvider(cpus={"intel core i5-8250u": 50.0})
         freeish = make_listing("Z", price_bam=0.01)
         res = score([freeish], None, provider, mode="performance_per_price")
         assert res.scored_count == 1  # tiny positive price handled
@@ -402,7 +455,7 @@ class TestPerformancePerPriceMode:
 
 class TestCheapestAcceptableMode:
     def test_lowest_valid_price_sorts_first(self) -> None:
-        provider = FakeProvider(cpus={"intel core i5-8250u": 5.0, "intel core i7-8650u": 7.0})
+        provider = FakeProvider(cpus={"intel core i5-8250u": 50.0, "intel core i7-8650u": 70.0})
         profile = make_profile(filters=ProfileFilters(price_min=300, price_max=900))
         mid = make_listing("MID", price_bam=600, cpu_name="Intel Core i5-8250U")
         dear = make_listing("DEAR", price_bam=880, cpu_name="Intel Core i7-8650U")
@@ -421,7 +474,7 @@ class TestCheapestAcceptableMode:
 
 class TestExplanationsAndShape:
     def test_scored_has_nonempty_reasons(self) -> None:
-        provider = FakeProvider(cpus={"intel core i5-8250u": 5.0})
+        provider = FakeProvider(cpus={"intel core i5-8250u": 50.0})
         res = score([make_listing("E1")], provider=provider)
         reasons = res.scored_listings[0].reasons
         assert reasons and all(isinstance(r, str) and r for r in reasons)
@@ -447,6 +500,19 @@ class TestExplanationsAndShape:
         res = score([b, a])
         assert [s.listing.listing_id for s in res.scored_listings] == ["A", "B"]
 
+    def test_mode_defaults_to_the_profile(self) -> None:
+        profile = make_profile().model_copy(update={"mode": "cheapest_acceptable"})
+        assert score([make_listing("M")], profile).mode == "cheapest_acceptable"
+        assert score([make_listing("M")], profile, mode="best_value").mode == "best_value"
+
+    def test_hdd_is_not_praised_as_ssd(self) -> None:
+        res = score([make_listing("H", storage_type="HDD", storage_gb=2000)])
+        assert not any("SSD" in r for r in res.scored_listings[0].reasons)
+
+    def test_one_terabyte_drive_gets_the_terabyte_score(self) -> None:
+        assert _storage_score(1000, "SSD") == _storage_score(1024, "SSD")
+        assert _storage_score(1000, "SSD") > _storage_score(512, "SSD")
+
     def test_unknown_mode_rejected(self) -> None:
         with pytest.raises(ValueError):
             score([make_listing("U")], mode="yolo")
@@ -463,7 +529,7 @@ class TestExplanationsAndShape:
         assert without.scored_listings[0].component_scores["freshness"] == 50.0
 
     def test_deterministic_repeat(self) -> None:
-        provider = FakeProvider(cpus={"intel core i5-8250u": 5.0})
+        provider = FakeProvider(cpus={"intel core i5-8250u": 50.0})
         r1 = score([make_listing("D1"), make_listing("D2", price_bam=500)], provider=provider)
         r2 = score([make_listing("D1"), make_listing("D2", price_bam=500)], provider=provider)
         assert [s.final_score for s in r1.scored_listings] == \

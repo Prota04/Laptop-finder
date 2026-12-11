@@ -2,7 +2,13 @@
 {% set active = 'settings' %}
 {% block title %}Settings — Laptop Deal Tracker{% endblock %}
 {% block content %}
-<h1>Settings (read-only)</h1>
+<h1>Settings</h1>
+
+<div class="toolbar">
+  <a href="/settings/profiles" class="btn btn-primary">📝 Edit Profiles</a>
+  <a href="/settings/general" class="btn btn-secondary">⚙ Edit General Settings</a>
+</div>
+
 {% if summary %}
 <h2>General</h2>
 <table><tbody>

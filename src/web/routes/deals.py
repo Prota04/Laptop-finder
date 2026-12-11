@@ -20,20 +20,24 @@ async def deals_page(
     sort_by: str = Query("score"),
     order: str = Query("desc"),
     profile_name: str | None = Query(None),
-    min_score: float | None = Query(None),
+    min_score: str = Query(""),
     limit: int = Query(100, ge=1, le=500),
 ):
     storage = request.app.state.storage
     if sort_by not in _SORT_KEYS:
         sort_by = "score"
     order = order.lower() if order.lower() in ("asc", "desc") else "desc"
+    try:  # the filter form submits an empty field as ""
+        minimum = float(min_score)
+    except ValueError:
+        minimum = None
 
     deals = fetch_deals(
         storage,
         sort_by=sort_by,
         order=order,
         profile_name=profile_name,
-        min_score=min_score,
+        min_score=minimum,
         limit=limit,
     )
     profiles = fetch_profile_names(storage)
@@ -47,7 +51,7 @@ async def deals_page(
             "sort_by": sort_by,
             "order": order,
             "profile_name": profile_name or "",
-            "min_score": "" if min_score is None else min_score,
+            "min_score": "" if minimum is None else min_score,
             "format_price": request.app.state.format_price,
         },
     )
@@ -77,7 +81,8 @@ async def deal_detail_page(request: Request, source: str, listing_id: str):
         rows = conn.execute(
             """SELECT s.* FROM scores s
                JOIN (SELECT profile_name, MAX(id) AS max_id FROM scores
-                     WHERE source = ? AND listing_id = ? GROUP BY profile_name) m
+                     WHERE source = ? AND listing_id = ? AND is_current = 1
+                     GROUP BY profile_name) m
                  ON m.max_id = s.id
                ORDER BY s.final_score DESC""",
             (source, listing_id),

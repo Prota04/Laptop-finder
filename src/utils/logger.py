@@ -23,9 +23,11 @@ Output targets (per PRD §17/§18 and the project task spec):
     * File     — JSON lines, RotatingFileHandler at <logging.directory>/app.log
                  (default ``logs/app.log``), 5 MiB x 3 backups, UTF-8.
 
-The library namespace is deliberately isolated: we configure only our own
-"olx_tracker" root logger and never touch the global root logger, so third
--party noise (uvicorn, httpx, sqlite) stays under normal control.
+Only the app's own loggers are configured — "olx_tracker" and "src", the
+parent of every ``logging.getLogger(__name__)`` — never the global root logger,
+so third-party noise (uvicorn, sqlite) stays under normal control. httpx is the
+exception: it is kept quiet because it logs request URLs, and Telegram's
+contain the bot token (PRD §19).
 """
 
 from __future__ import annotations
@@ -52,6 +54,9 @@ __all__ = [
 
 #: Namespace every app logger hangs off ("olx_tracker", "olx_tracker.parser"...).
 APP_LOGGER_NAME = "olx_tracker"
+
+#: Package whose modules log through ``logging.getLogger(__name__)``.
+_PACKAGE_LOGGER_NAME = "src"
 
 #: Name of the rotating log file inside the configured directory (PRD §23 "logs").
 LOG_FILENAME = "app.log"
@@ -149,9 +154,14 @@ def setup_logging(
 
     with _lock:
         app = logging.getLogger(APP_LOGGER_NAME)
+        package = logging.getLogger(_PACKAGE_LOGGER_NAME)
         if _configured and not force:
             app.setLevel(level)
+            package.setLevel(level)
             return app
+
+        for noisy in ("httpx", "httpcore"):
+            logging.getLogger(noisy).setLevel(logging.WARNING)
 
         # Tear down previous handlers when reconfiguring.
         for handler in list(app.handlers):
@@ -193,6 +203,18 @@ def setup_logging(
             console.setFormatter(logging.Formatter(CONSOLE_FORMAT, CONSOLE_DATEFMT))
             app.addHandler(console)
 
+        # Module-level loggers fetched before this point may carry the
+        # pre-setup fallback; the real handlers replace it.
+        for name in list(logging.Logger.manager.loggerDict):
+            if name.startswith(f"{APP_LOGGER_NAME}."):
+                child = logging.getLogger(name)
+                child.handlers.clear()
+                child.propagate = True
+                child.setLevel(logging.NOTSET)
+        package.handlers[:] = app.handlers
+        package.setLevel(level)
+        package.propagate = False
+
         _configured = True
         return app
 
@@ -208,6 +230,10 @@ def shutdown_logging() -> None:
                 handler.close()
             except Exception:  # pragma: no cover - defensive close
                 pass
+        package = logging.getLogger(_PACKAGE_LOGGER_NAME)
+        package.handlers.clear()
+        package.propagate = True
+        app.propagate = True
         _file_handler = None
         _configured = False
 

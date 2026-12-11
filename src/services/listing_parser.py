@@ -53,16 +53,26 @@ __all__ = [
 #: For these, shipping/customs are zero and ships_to_target_country is True.
 _LOCAL_BA_SOURCES = {"olx_ba", "ekupi_ba", "laptopi_ba"}
 
-#: Text patterns marking an ad as accessory/parts rather than a whole laptop.
+_ACCESSORY_NOUN = (
+    r"(?:tastatur\w*|keyboard|baterij\w*|punja[čc]\w*|adapter\w*|ekran\w*|displ\w*|"
+    r"mati[čc]n\w+\s+plo[čc]\w*|hinge\w*|[šs]ark\w*|ku[ćc]i[šs]t\w*|palmrest|torb\w*|ruksak\w*|"
+    r"futrol\w*|stalak|postolj\w*|hladnja[kc]\w*|cooler|docking\w*|dock|mi[šs]|"
+    r"memorij\w*|ram|ssd|hdd|dij?elovi?|djelovi?|delovi)"
+)
+
+#: An ad for a part rather than a laptop: it opens with the part's name, names a
+#: part "for" something, or offers spare parts outright. A part merely mentioned
+#: ("nova baterija", "15.6 ekran") does not count.
 _ACCESSORY_RE = re.compile(
-    r"\b(tastatura|keyboard|baterij|adapter|punja|ekran za|display za|"
-    r"laptop delovi|rezervni dijelovi?|dijelovi|parts|hinge|šarka)\b",
+    r"^\W*(?:(?:laptop|nov[aio]?|original\w*|polovn\w*)\s+){0,2}" + _ACCESSORY_NOUN + r"(?:\s|$)"
+    r"|\b" + _ACCESSORY_NOUN + r"\s+za\s+\w"
+    r"|\brezervni\s+dij?elovi?\b|\blaptop\s+(?:dij?elovi?|delovi)\b|\bparts\b",
     re.IGNORECASE,
 )
 
 #: Non-laptop noise titles ("SSD 512GB" sold standalone etc.).
 _STANDALONE_COMPONENT_RE = re.compile(
-    r"^\s*(ssd|hdd|m\.?2|ram|memorij|napun|power\s*bank)\b",
+    r"^\s*(?:ssd|hdd|nvme|m\.?2|ram|ddr\d|memorij\w*|napun\w*|power\s*bank)\b",
     re.IGNORECASE,
 )
 
@@ -116,6 +126,10 @@ def _as_dict(raw: Any) -> dict[str, Any]:
             "url": raw.url,
             "title": raw.title,
             "price_text": f.get("price_text"),
+            "price_value": f.get("price_value"),
+            "negotiable": bool(f.get("negotiable", False)),
+            "condition": f.get("condition"),
+            "source_attributes": f.get("source_attributes") or {},
             "currency_hint": raw.currency_hint or f.get("currency"),
             "location": f.get("location"),
             "posted_text": f.get("posted_text"),
@@ -157,7 +171,13 @@ def _as_dict(raw: Any) -> dict[str, Any]:
             "source": merged.get("source") or merged.get("marketplace") or "olx_ba",
             "url": merged.get("url"),
             "title": merged.get("title"),
-            "price_text": merged.get("price_text") or merged.get("price"),
+            "price_text": _text_or_none(
+                merged.get("price_text") if merged.get("price_text") is not None
+                else merged.get("price")
+            ),
+            "price_value": merged.get("price_value"),
+            "negotiable": bool(merged.get("negotiable", False)),
+            "condition": merged.get("condition"),
             "currency_hint": merged.get("currency_hint") or merged.get("currency"),
             "location": merged.get("location"),
             "posted_text": merged.get("posted_text"),
@@ -179,6 +199,10 @@ def _as_dict(raw: Any) -> dict[str, Any]:
             "raw_payload": dict(merged),
         }
     raise TypeError(f"Unsupported raw listing type: {type(raw)!r}")
+
+
+def _text_or_none(value: Any) -> str | None:
+    return None if value is None else str(value)
 
 
 # --------------------------------------------------------------------------- #
@@ -282,10 +306,15 @@ class ListingParser:
         if _STANDALONE_COMPONENT_RE.match(title) and not _looks_like_laptop(blob):
             return None, ParseError(listing_id, "not_a_laptop",
                                     "standalone component ad", url)
-        is_accessory = bool(_ACCESSORY_RE.search(title))
 
         # ---- price --------------------------------------------------------- #
         pnorm = sn.normalize_price(data.get("price_text"))
+        price_value = data.get("price_value")
+        if isinstance(price_value, (int, float)) and price_value > 0:
+            # The marketplace's own number beats re-reading its display text.
+            checked = sn.check_price(float(price_value))
+            pnorm = sn.PriceNorm(checked.amount_bam, pnorm.negotiable, checked.invalid_reason)
+        negotiable = pnorm.negotiable or bool(data.get("negotiable"))
         currency = str(
             data.get("currency_hint")
             or (sconfig.currency if sconfig else "BAM")
@@ -297,7 +326,9 @@ class ListingParser:
             suspicious = True
 
         # ---- spec normalization (normalizer is single source of truth) ----- #
-        specs_text = " | ".join(x for x in (title, description, *params.values()) if x)
+        specs_text = " | ".join(
+            x for x in (title, description, *(f"{k}: {v}" for k, v in params.items())) if x
+        )
         cpu = sn.normalize_cpu(specs_text)
         gpu = sn.normalize_gpu(specs_text)
         ram = sn.normalize_ram(specs_text)
@@ -306,6 +337,14 @@ class ListingParser:
         battery = sn.normalize_battery(specs_text)
         os_name = sn.normalize_os(specs_text)
         condition, _cond_dirty = sn.normalize_condition(title, description)
+        stated = data.get("condition")
+        if stated in ("new", "used", "refurbished", "damaged") and condition not in (
+            "damaged", "refurbished"
+        ):
+            # What the seller ticked on the site beats guessing from the title,
+            # except that text admitting damage or refurbishment always counts.
+            condition = stated
+        is_accessory = bool(_ACCESSORY_RE.search(title)) and not (cpu.canonical and ram)
 
         parsed_specs = ParsedSpecs(
             cpu=CpuSpecs(
@@ -314,13 +353,15 @@ class ListingParser:
                 brand=_cpu_brand(cpu.canonical),
                 family=cpu.family,
                 generation=cpu.generation,
-                model=None,
+                model=cpu.model,
             ),
             gpu=GpuSpecs(
                 raw=gpu.canonical,
                 normalized_name=gpu.canonical,
+                brand=_gpu_brand(gpu.canonical),
+                gpu_type=_GPU_TYPES[gpu.is_dedicated],
+                vram_gb=gpu.vram_gb,
                 is_dedicated=gpu.is_dedicated,
-                family=gpu.family,
             ),
             ram_gb=ram,
             storage_gb=stor.capacity_gb,
@@ -345,6 +386,9 @@ class ListingParser:
         posted_at = sn.parse_posted_datetime(data.get("posted_text"))
         fetched_at = data.get("fetched_at") or datetime.now(timezone.utc)
         images_count = data.get("images_count")
+        location = data.get("location")
+        if not isinstance(location, str) or not location.strip():
+            location = None
         seller_type = data.get("seller_type") or "unknown"
         if seller_type not in ("private", "business", "unknown"):
             seller_type = "unknown"
@@ -352,14 +396,14 @@ class ListingParser:
         missing_fields = [
             name for name, val in (
                 ("posted_at", posted_at),
-                ("location", data.get("location")),
+                ("location", location),
                 ("images_count", images_count),
                 ("price", price),
             )
             if val is None
         ]
         warnings: list[str] = []
-        if pnorm.negotiable:
+        if negotiable:
             warnings.append("price negotiable")
         if suspicious:
             warnings.append(f"suspicious price ({pnorm.invalid_reason or 'zero/free'})")
@@ -372,14 +416,14 @@ class ListingParser:
             title=title,
             url=url,
             category="laptops",
-            location=data.get("location"),
+            location=location,
             posted_at=posted_at,
             first_seen_at=fetched_at,
             last_seen_at=fetched_at,
             status="active",
             price=price,
             currency=currency,
-            negotiable=pnorm.negotiable,
+            negotiable=negotiable,
             price_raw_text=data.get("price_text"),
             price_normalized=price_normalized,
             shipping_cost=None,
@@ -393,7 +437,10 @@ class ListingParser:
             seller_type=seller_type,
             images_count=images_count,
             description=description,
-            raw_attributes=params,
+            raw_attributes={
+                **params,
+                **{str(k): str(v) for k, v in (data.get("source_attributes") or {}).items()},
+            },
             is_sponsored=bool(data.get("is_sponsored")),
             is_accessory_or_parts=is_accessory,
             confidence=confidence,
@@ -471,6 +518,15 @@ def _cpu_brand(canonical: str | None) -> str | None:
     if "apple" in c or c.startswith(("m1", "m2", "m3", "m4")):
         return "Apple"
     return None
+
+
+#: ``is_dedicated`` → the domain model's ``gpu_type``.
+_GPU_TYPES = {True: "dedicated", False: "integrated", None: "unknown"}
+
+
+def _gpu_brand(canonical: str | None) -> str | None:
+    vendor = (canonical or "").split(" ", 1)[0]
+    return vendor if vendor in ("NVIDIA", "AMD", "Intel", "Apple") else None
 
 
 def _storage_type(raw_type: str | None) -> str | None:
