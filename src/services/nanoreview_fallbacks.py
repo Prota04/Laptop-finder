@@ -403,6 +403,9 @@ def _estimate_cpu(low: str) -> tuple[float, str] | None:
     m = re.search(r"\bcore ([3579]) (\d)\d{2}([a-z]*)", low)
     if m:
         return _CORE_SERIES[m.group(1)] * _power_factor(m.group(3)), f"core {m.group(1)}"
+    m = re.search(r"\bintel core ([357])$", low)
+    if m:  # no model number: assume the common low-power U part
+        return _CORE_SERIES[m.group(1)] * _power_factor("u"), f"core {m.group(1)}"
     m = re.search(r"\bryzen ai(?: max)?(?: ([579]))?", low)
     if m:
         return _ULTRA[m.group(1) or "7"] + 2.0, "ryzen ai"

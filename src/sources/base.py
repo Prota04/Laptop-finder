@@ -20,11 +20,14 @@ import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable, Iterable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Sequence
 
 import httpx
 
 from src.config import DEFAULT_USER_AGENT, SourceConfig
+
+if TYPE_CHECKING:
+    from src.models.domain import AdDetails
 from src.utils.rate_limit import (
     BlockedError,
     BlockDetector,
@@ -47,6 +50,10 @@ __all__ = [
 
 class PermanentHTTPError(RuntimeError):
     """An HTTP error that a retry cannot fix (404, 410 …)."""
+
+    def __init__(self, message: str, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
 
 
 # --------------------------------------------------------------------------- #
@@ -253,6 +260,16 @@ class BaseSourceAdapter(ABC):
         bypassing protections when the detector trips.
         """
 
+    #: Whether :meth:`fetch_ad_details` can read an ad's own page.
+    reads_ad_pages: bool = False
+
+    async def fetch_ad_details(self, listing_id: str, url: str) -> AdDetails:
+        """The description and characteristics on the ad's own page.
+
+        Adapters that set :attr:`reads_ad_pages` implement this; one request per call.
+        """
+        raise NotImplementedError(f"{type(self).__name__} cannot read ad pages")
+
     # -- lifecycle ---------------------------------------------------------- #
 
     @property
@@ -379,7 +396,7 @@ class BaseSourceAdapter(ABC):
                 )
             if resp.status_code not in ok:
                 if 400 <= resp.status_code < 500 and resp.status_code != 408:
-                    raise PermanentHTTPError(f"HTTP {resp.status_code} on {url}")
+                    raise PermanentHTTPError(f"HTTP {resp.status_code} on {url}", resp.status_code)
                 raise httpx.HTTPStatusError(
                     f"unexpected HTTP {resp.status_code}", request=resp.request, response=resp
                 )

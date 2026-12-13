@@ -33,11 +33,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
-from src.models.domain import Listing, PricePoint, RunLogEntry, ScoreResult
+from src.models.domain import AdDetails, Listing, PricePoint, RunLogEntry, ScoreResult
 
 logger = logging.getLogger(__name__)
 
-#: v5: listings.listing_json (re-scoring), scores.is_current / performance_score
+#: v5: listings.listing_json (re-scoring), scores.is_current / performance_score.
+#: A new table needs no new version: CREATE TABLE IF NOT EXISTS adds it, and
+#: older code that does not know it still opens the database (ad_details).
 SCHEMA_VERSION = 5
 
 _TABLES_SQL = """
@@ -139,6 +141,17 @@ CREATE TABLE IF NOT EXISTS run_logs (
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
+);
+
+-- What an ad's own page adds to its search result; read once per ad.
+CREATE TABLE IF NOT EXISTS ad_details (
+    source          TEXT NOT NULL,
+    listing_id      TEXT NOT NULL,
+    fetched_at      TEXT NOT NULL,
+    found           INTEGER NOT NULL DEFAULT 1,  -- 0: the page no longer exists
+    attributes_json TEXT NOT NULL DEFAULT '{}',
+    description     TEXT,
+    PRIMARY KEY (source, listing_id)
 );
 """
 
@@ -487,25 +500,73 @@ class Storage:
     def update_specs(self, listing: Listing) -> None:
         """Store specs read again from a stored listing's text.
 
-        Only what comes from reading the text changes: not when the listing was
+        Only what comes from reading the text changes (specs, confidence and
+        the description read from the ad's page): not when the listing was
         last seen, nor its price history.
         """
         conn = self._require_conn()
         try:
             with self._lock, conn:
                 conn.execute(
-                    "UPDATE listings SET parsed_specs_json=?, confidence=?, listing_json=? "
-                    "WHERE source=? AND listing_id=?",
+                    "UPDATE listings SET parsed_specs_json=?, confidence=?, listing_json=?, "
+                    "description=? WHERE source=? AND listing_id=?",
                     (
                         listing.parsed_specs.model_dump_json(),
                         listing.confidence,
                         listing.model_dump_json(exclude={"raw_payload"}),
+                        listing.description,
                         listing.source,
                         listing.listing_id,
                     ),
                 )
         except sqlite3.Error as exc:
             raise StorageError(f"update_specs({listing.listing_id}) failed: {exc}") from exc
+
+    # ------------------------------------------------------------------ #
+    # Ad pages
+    # ------------------------------------------------------------------ #
+
+    def save_ad_details(self, details: AdDetails) -> None:
+        """Keep what an ad's own page said; a later read replaces it."""
+        conn = self._require_conn()
+        try:
+            with self._lock, conn:
+                conn.execute(
+                    "INSERT INTO ad_details(source, listing_id, fetched_at, found, attributes_json, description) "
+                    "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(source, listing_id) DO UPDATE SET "
+                    "fetched_at=excluded.fetched_at, found=excluded.found, "
+                    "attributes_json=excluded.attributes_json, description=excluded.description",
+                    (
+                        details.source,
+                        details.listing_id,
+                        details.fetched_at.isoformat(timespec="seconds"),
+                        1 if details.found else 0,
+                        json.dumps(details.attributes, ensure_ascii=False),
+                        details.description,
+                    ),
+                )
+        except sqlite3.Error as exc:
+            raise StorageError(f"save_ad_details({details.listing_id}) failed: {exc}") from exc
+
+    def ad_details(self, source: str) -> dict[str, AdDetails]:
+        """Every ad page read for ``source``, by listing id."""
+        conn = self._require_conn()
+        with self._lock:
+            rows = conn.execute("SELECT * FROM ad_details WHERE source = ?", (source,)).fetchall()
+        out: dict[str, AdDetails] = {}
+        for row in rows:
+            try:
+                out[row["listing_id"]] = AdDetails(
+                    source=row["source"],
+                    listing_id=row["listing_id"],
+                    attributes=json.loads(row["attributes_json"] or "{}"),
+                    description=row["description"],
+                    fetched_at=datetime.fromisoformat(row["fetched_at"]),
+                    found=bool(row["found"]),
+                )
+            except (ValueError, TypeError) as exc:
+                logger.warning("stored ad page of %s unreadable; skipped: %s", row["listing_id"], exc)
+        return out
 
     def mark_missing_inactive(
         self,

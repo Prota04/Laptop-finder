@@ -185,6 +185,9 @@ class TestOfflineEstimates:
             ("Intel Core i5 11th Gen", "Intel Core i5 8th Gen"),
             ("Apple M3", "Apple M1"),
             ("Intel Core i3-10110U", "Intel Celeron N4020"),
+            ("Intel Core 7", "Intel Core 5"),  # no model number: estimated as the U part
+            ("Intel Core 7 240H", "Intel Core 7"),
+            ("Qualcomm Snapdragon X", "Qualcomm Snapdragon"),
         ],
     )
     def test_cpu_order(self, better, worse):

@@ -306,6 +306,23 @@ class PricePoint(BaseModel):
     observed_at: datetime
 
 
+class AdDetails(BaseModel):
+    """What an ad's own page adds to its search result: the full description
+    and the seller's characteristics ("karakteristike")."""
+
+    model_config = ConfigDict(frozen=True)
+
+    source: str
+    listing_id: str
+    #: Characteristic name -> value as the page shows it ("Model procesora": "Intel Core 5-120U").
+    attributes: dict[str, str] = Field(default_factory=dict)
+    #: Plain text, markup removed.
+    description: str | None = None
+    fetched_at: datetime
+    #: False when the page no longer exists (the ad was removed).
+    found: bool = True
+
+
 class RunLogEntry(BaseModel):
     """Summary of one scheduler run (PRD §18 run logs)."""
 

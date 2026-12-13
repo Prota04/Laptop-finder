@@ -1,0 +1,440 @@
+"""Reading an ad's own page for the specs its search result lacks.
+
+The page parts: decoding the ad payload, the adapter request, storing what a
+page said, merging it into a listing, and the pipeline step that decides which
+pages to read. All offline: pages are built here, HTTP goes to a MockTransport.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+import httpx
+import pytest
+
+from src.config import AppConfig, SourceConfig
+from src.models.domain import AdDetails
+from src.services.listing_parser import ListingParser, ad_page_attributes, parse_specs
+from src.services.scheduler import PipelineScheduler
+from src.sources.nuxt_payload import PayloadError, extract_ad_page
+from src.sources.olx_adapter import OlxAdapter
+from src.storage.database import Storage
+from src.utils.rate_limit import BlockedError
+from tests.fakes.scheduler_fakes import FakeAdapter, make_raw_listing
+
+NOW = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
+
+
+def nuxt_table(root: Any) -> str:
+    """``root`` as a ``__NUXT_DATA__`` table: every value referred to by position."""
+    table: list[Any] = []
+
+    def add(value: Any) -> int:
+        index = len(table)
+        table.append(None)
+        if isinstance(value, dict):
+            table[index] = {k: add(v) for k, v in value.items()}
+        elif isinstance(value, list):
+            table[index] = [add(v) for v in value]
+        else:
+            table[index] = value
+        return index
+
+    add(root)
+    return json.dumps(table, ensure_ascii=False)
+
+
+def ad_page_html(attributes: dict[str, str], description: str = "") -> str:
+    article = {
+        "id": 81634756,
+        "title": "HP laptop 250R G10",
+        "description": description,
+        "attributes": [{"id": i, "name": k, "value": v, "type": "string"} for i, (k, v) in enumerate(attributes.items())],
+    }
+    root = {"data": {"article:hp-laptop-81634756:guest": {"article": article}}, "state": {}}
+    return f'<html><script type="application/json" id="__NUXT_DATA__" data-ssr="true">{nuxt_table(root)}</script></html>'
+
+
+PAGE_ATTRIBUTES = {
+    "Display (incha)": "15.6",
+    "Procesor": "Intel",
+    "RAM": "16 GB",
+    "Vrsta grafičke": "Zasebna",
+    "Memorija grafičke": "6 GB",
+    "Proizvođač graf. kartice": "NVIDIA",
+    "SSD kapacitet (GB)": "512",
+    "HDD - Hard disk (GB)": "0",
+    "Grafička karta (model)": "NVIDIA GeForce RTX 4050",
+    "Model procesora": "Intel Core 5-210H",
+    "Boja": "Siva",
+    "Bluetooth": "true",
+}
+
+
+# --------------------------------------------------------------------------- #
+# Decoding the page
+# --------------------------------------------------------------------------- #
+
+
+class TestExtractAdPage:
+    def test_reads_characteristics_and_description(self):
+        page = extract_ad_page(ad_page_html(
+            PAGE_ATTRIBUTES,
+            "<p><strong>ASUS TUF</strong></p><p>Procesor: Intel&nbsp;Core 5 210H<br />RTX 4050</p>",
+        ))
+        assert page.attributes["Model procesora"] == "Intel Core 5-210H"
+        assert page.attributes["Grafička karta (model)"] == "NVIDIA GeForce RTX 4050"
+        assert page.description == "ASUS TUF\nProcesor: Intel Core 5 210H\nRTX 4050"
+
+    def test_empty_values_are_left_out(self):
+        page = extract_ad_page(ad_page_html({"Procesor": "Intel", "Model procesora": ""}))
+        assert page.attributes == {"Procesor": "Intel"}
+        assert page.description == ""
+
+    @pytest.mark.parametrize("html", [None, "", "<html>Just a moment...</html>"])
+    def test_no_payload_is_none(self, html):
+        assert extract_ad_page(html) is None
+
+    @pytest.mark.parametrize("table", ['[{"data":1},{}]', "{broken", '[{"data":9}]'])
+    def test_payload_without_an_ad_is_an_error(self, table):
+        with pytest.raises(PayloadError):
+            extract_ad_page(f'<script id="__NUXT_DATA__">{table}</script>')
+
+
+# --------------------------------------------------------------------------- #
+# The adapter request
+# --------------------------------------------------------------------------- #
+
+
+def adapter_answering(handler) -> OlxAdapter:
+    config = SourceConfig(name="olx_ba", delay_between_requests_seconds=0.0)
+    adapter = OlxAdapter(config, sleeper=lambda s: None, backoff_delays=(0.0,))
+    adapter.requests = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        adapter.requests.append(str(request.url))
+        return handler(request)
+
+    adapter.async_client._transport = httpx.MockTransport(answer)
+    adapter.async_client._mounts = {}
+    return adapter
+
+
+URL = "https://www.olx.ba/artikal/hp-laptop-81634756"
+
+
+class TestFetchAdDetails:
+    @pytest.mark.asyncio
+    async def test_one_request_per_ad(self):
+        adapter = adapter_answering(lambda r: httpx.Response(200, text=ad_page_html(PAGE_ATTRIBUTES, "<p>Hi</p>")))
+        details = await adapter.fetch_ad_details("81634756", URL)
+        assert adapter.requests == [URL]
+        assert details.found and details.source == "olx_ba" and details.listing_id == "81634756"
+        assert details.attributes["Model procesora"] == "Intel Core 5-210H"
+        assert details.description == "Hi"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", [404, 410])
+    async def test_removed_ad_is_not_found(self, status):
+        adapter = adapter_answering(lambda r: httpx.Response(status, text="gone"))
+        details = await adapter.fetch_ad_details("81634756", URL)
+        assert details.found is False and details.attributes == {}
+
+    @pytest.mark.asyncio
+    async def test_bot_check_page_blocks(self):
+        adapter = adapter_answering(lambda r: httpx.Response(200, text="<title>Just a moment...</title>"))
+        with pytest.raises(BlockedError):
+            await adapter.fetch_ad_details("81634756", URL)
+        assert adapter.block_detector.blocked
+
+    @pytest.mark.asyncio
+    async def test_page_without_data_is_an_error_not_a_removed_ad(self):
+        adapter = adapter_answering(lambda r: httpx.Response(200, text="<html>new layout</html>"))
+        with pytest.raises(PayloadError):
+            await adapter.fetch_ad_details("81634756", URL)
+
+    def test_only_adapters_that_can_say_so_read_pages(self):
+        assert OlxAdapter.reads_ad_pages is True
+        assert FakeAdapter.reads_ad_pages is False
+
+
+# --------------------------------------------------------------------------- #
+# Storage
+# --------------------------------------------------------------------------- #
+
+
+def details(listing_id: str = "A1", **kw) -> AdDetails:
+    kw.setdefault("attributes", {"Model procesora": "Intel Core 5-210H"})
+    kw.setdefault("description", "Opis")
+    return AdDetails(source="olx_ba", listing_id=listing_id, fetched_at=NOW, **kw)
+
+
+class TestStorage:
+    def test_round_trip_and_replace(self, tmp_path):
+        st = Storage(tmp_path / "t.db")
+        try:
+            st.save_ad_details(details())
+            st.save_ad_details(details("A2", found=False, attributes={}, description=None))
+            st.save_ad_details(details(description="Novi opis"))
+            read = st.ad_details("olx_ba")
+            assert set(read) == {"A1", "A2"}
+            assert read["A1"].description == "Novi opis"
+            assert read["A1"].attributes == {"Model procesora": "Intel Core 5-210H"}
+            assert read["A1"].fetched_at == NOW
+            assert read["A2"].found is False
+            assert st.ad_details("other") == {}
+        finally:
+            st.close()
+
+    def test_older_database_gets_the_table_without_a_new_version(self, tmp_path):
+        import sqlite3
+
+        from src.storage.database import SCHEMA_VERSION
+
+        path = tmp_path / "old.db"
+        Storage(path).close()
+        with sqlite3.connect(path) as conn:
+            conn.execute("DROP TABLE ad_details")
+        st = Storage(path)
+        try:
+            st.save_ad_details(details())
+            assert "A1" in st.ad_details("olx_ba")
+            assert st._require_conn().execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+        finally:
+            st.close()
+
+
+# --------------------------------------------------------------------------- #
+# Reading the specs
+# --------------------------------------------------------------------------- #
+
+
+class TestAdPageAttributes:
+    def test_keeps_hardware_under_the_names_the_parser_reads(self):
+        assert ad_page_attributes(PAGE_ATTRIBUTES) == {
+            "Display": '15.6"',
+            "Procesor": "Intel",
+            "RAM": "16 GB",
+            "Vrsta grafičke": "Zasebna",
+            "Memorija grafičke": "6 GB",
+            "Proizvođač grafičke": "NVIDIA",
+            "SSD kapacitet": "512 gb",
+            "Grafička karta": "NVIDIA GeForce RTX 4050",
+            "Model procesora": "Intel Core 5-210H",
+        }  # no colour, no ports, no "0 GB" hard disk
+
+    def test_other_and_odd_values_say_nothing(self):
+        assert ad_page_attributes(
+            {"Proizvođač graf. kartice": "Ostalo", "SSD kapacitet (GB)": "puno", "Display (incha)": "više od 19"}
+        ) == {}
+
+
+class TestSpecPriority:
+    def test_page_names_the_cpu_and_gpu_the_title_does_not(self):
+        specs = parse_specs("ASUS TUF Gaming F16 FX607VU 16GB 512GB", None, ad_page_attributes(PAGE_ATTRIBUTES))
+        assert specs.cpu.normalized_name == "Intel Core 5 210H"
+        assert specs.gpu.normalized_name == "NVIDIA GeForce RTX 4050 Laptop"
+        assert specs.gpu.is_dedicated is True and specs.gpu.vram_gb == 6
+        assert specs.ram_gb == 16 and specs.storage_gb == 512 and specs.screen_size_inches == 15.6
+
+    def test_a_model_number_in_the_title_beats_the_characteristic(self):
+        specs = parse_specs("Dell Latitude i5-8350U 16GB", None, {"Model procesora": "Intel Core i7-1165G7"})
+        assert specs.cpu.normalized_name == "Intel Core i5-8350U"
+
+    def test_the_characteristic_beats_a_family_in_the_title(self):
+        specs = parse_specs("HP 250R G10 Core 7 16GB", None, {"Model procesora": "Core 7 150U", "Procesor": "Intel"})
+        assert specs.cpu.normalized_name == "Intel Core 7 150U"
+
+    def test_brand_is_added_to_a_bare_model(self):
+        specs = parse_specs("HP 250R G10 16GB", None, {"Model procesora": "Core 7", "Procesor": "Intel"})
+        assert specs.cpu.normalized_name == "Intel Core 7"
+
+    def test_characteristic_beats_the_description(self):
+        specs = parse_specs(
+            "Lenovo Yoga 7 16GB", "Also sold with Intel Core Ultra 7 258V.",
+            {"Model procesora": "Intel Core Ultra 5 226V"},
+        )
+        assert specs.cpu.normalized_name == "Intel Core Ultra 5 226V"
+
+    def test_description_names_the_cpu_when_nothing_else_does(self):
+        specs = parse_specs("Lenovo IdeaPad Slim 3 15ARP10 16GB", "Lenovo IdeaPad AMD Ryzen 7 7735HS/16GB/1TB", {})
+        assert specs.cpu.normalized_name == "AMD Ryzen 7 7735HS"
+
+    def test_a_dedicated_gpu_in_the_description_is_not_believed_against_the_characteristics(self):
+        specs = parse_specs(
+            "Dell Pro 14 16GB", "Pogledajte i model s RTX 4060.",
+            {"Vrsta grafičke": "Integrisana", "Model procesora": "Intel Core Ultra 7 265U"},
+        )
+        assert specs.gpu.is_dedicated is not True
+        assert specs.gpu.normalized_name != "NVIDIA GeForce RTX 4060 Laptop"
+
+
+class TestWithDetails:
+    @pytest.fixture()
+    def parser(self, base_config_dict):
+        return ListingParser(AppConfig.model_validate(base_config_dict))
+
+    def _listing(self, parser, title="HP laptop 250R G10 15.6 Core 7 16GB 512GB"):
+        raw = make_raw_listing("A1", title, 1500, cpu=None, ram_gb=0, storage_gb=0)
+        return parser.parse([raw], None).listings[0]
+
+    def test_merges_the_page_and_reads_the_specs_again(self, parser):
+        listing = self._listing(parser)
+        assert listing.parsed_specs.cpu.model is None
+        fresh = parser.with_details(listing, details(
+            attributes={"Model procesora": "Intel Core 7 150U", "Boja": "Siva"}, description="NOVO, neotpakovano."
+        ))
+        assert fresh.parsed_specs.cpu.normalized_name == "Intel Core 7 150U"
+        assert fresh.description == "NOVO, neotpakovano."
+        assert fresh.raw_attributes["Model procesora"] == "Intel Core 7 150U"
+        assert "Boja" not in fresh.raw_attributes
+        assert parser.refresh_specs(fresh) is fresh  # a later re-read keeps it
+
+    @pytest.mark.parametrize("d", [None, "removed"])
+    def test_nothing_to_add(self, parser, d):
+        listing = self._listing(parser)
+        if d == "removed":
+            d = details(found=False, attributes={}, description=None)
+        assert parser.with_details(listing, d) is listing
+
+
+# --------------------------------------------------------------------------- #
+# The pipeline step
+# --------------------------------------------------------------------------- #
+
+
+class PageAdapter(FakeAdapter):
+    """A fake source whose ad pages name the CPU."""
+
+    reads_ad_pages = True
+
+    def __init__(self, *args, pages: dict[str, dict[str, str]] | None = None, block_after: int | None = None, **kw):
+        super().__init__(*args, **kw)
+        self.pages = pages or {}
+        self.block_after = block_after
+        self.page_requests: list[str] = []
+
+    async def fetch_ad_details(self, listing_id: str, url: str) -> AdDetails:
+        if self.block_after is not None and len(self.page_requests) >= self.block_after:
+            raise BlockedError("HTTP 403")
+        self.page_requests.append(listing_id)
+        if listing_id not in self.pages:
+            raise httpx.ConnectError("boom")
+        return AdDetails(source="olx_ba", listing_id=listing_id, attributes=self.pages[listing_id],
+                         description="Opis oglasa.", fetched_at=NOW)
+
+
+def pipeline(base_config_dict, storage, adapter, *, pages_per_run=30, price_max=2500):
+    data = copy.deepcopy(base_config_dict)
+    data["sources"][0]["ad_pages_per_run"] = pages_per_run
+    data["profiles"] = [{
+        "name": "Best Value Laptop", "active": True,
+        "filters": {"price_min": 1000, "price_max": price_max},
+        "weights": {"price_value": 50, "nanoreview_cpu_score": 50},
+    }]
+    cfg = AppConfig.model_validate(data)
+    return PipelineScheduler(cfg, storage, adapter_factory=lambda sc: adapter, now_fn=lambda: NOW)
+
+
+def raw(listing_id: str, title: str, price: float, hours_old: float = 1.0):
+    r = make_raw_listing(listing_id, title, price, cpu=None)
+    r.fields["posted_text"] = (NOW - timedelta(hours=hours_old)).isoformat()
+    return r
+
+
+class TestAdPagePhase:
+    @pytest.mark.asyncio
+    async def test_in_budget_ad_with_a_vague_cpu_gets_its_page_read_once(self, base_config_dict, tmp_path):
+        st = Storage(tmp_path / "p.db")
+        adapter = PageAdapter(
+            listings=[raw("A1", "HP 250R G10 Core 7", 1500), raw("A2", "Dell i5-1235U", 1500),
+                      raw("A3", "HP 250R G10 Core 7 jeftino", 600)],
+            pages={"A1": {"Model procesora": "Intel Core 7 150U"}},
+        )
+        sched = pipeline(base_config_dict, st, adapter)
+        try:
+            first = await sched.run_once()
+            assert adapter.page_requests == ["A1"]  # A2 is known, A3 is out of budget
+            assert first.ad_pages_read == 1
+            stored = st.get_listing("A1", source="olx_ba")
+            assert json.loads(stored["parsed_specs_json"])["cpu"]["normalized_name"] == "Intel Core 7 150U"
+            assert stored["description"] == "Opis oglasa."
+
+            second = await sched.run_once()  # the ad comes back in the search results
+            assert adapter.page_requests == ["A1"] and second.ad_pages_read == 0
+            stored = st.get_listing("A1", source="olx_ba")
+            assert json.loads(stored["parsed_specs_json"])["cpu"]["normalized_name"] == "Intel Core 7 150U"
+        finally:
+            st.close()
+
+    @pytest.mark.asyncio
+    async def test_newest_first_and_capped(self, base_config_dict, tmp_path):
+        st = Storage(tmp_path / "p.db")
+        listings = [raw(f"A{i}", f"Laptop Core 5 model {i}", 1500, hours_old=i) for i in range(1, 6)]
+        adapter = PageAdapter(listings=listings, pages={f"A{i}": {} for i in range(1, 6)})
+        try:
+            await pipeline(base_config_dict, st, adapter, pages_per_run=2).run_once()
+            assert adapter.page_requests == ["A1", "A2"]
+        finally:
+            st.close()
+
+    @pytest.mark.asyncio
+    async def test_failures_are_retried_next_run_and_three_in_a_row_stop(self, base_config_dict, tmp_path):
+        st = Storage(tmp_path / "p.db")
+        listings = [raw(f"A{i}", f"Laptop Core 5 model {i}", 1500, hours_old=i) for i in range(1, 6)]
+        adapter = PageAdapter(listings=listings, pages={})
+        try:
+            result = await pipeline(base_config_dict, st, adapter).run_once()
+            assert adapter.page_requests == ["A1", "A2", "A3"]
+            assert any("3 ad page(s) could not be read" in w for w in result.warnings)
+            assert st.ad_details("olx_ba") == {}
+        finally:
+            st.close()
+
+    @pytest.mark.asyncio
+    async def test_a_block_stops_reading_and_pauses_the_source(self, base_config_dict, tmp_path):
+        st = Storage(tmp_path / "p.db")
+        listings = [raw(f"A{i}", f"Laptop Core 5 model {i}", 1500, hours_old=i) for i in range(1, 4)]
+        adapter = PageAdapter(listings=listings, pages={f"A{i}": {} for i in range(1, 4)}, block_after=1)
+        sched = pipeline(base_config_dict, st, adapter)
+        try:
+            result = await sched.run_once()
+            assert adapter.page_requests == ["A1"]
+            assert any("blocked while reading ad pages" in w for w in result.warnings)
+            assert sched._paused_until["olx_ba"] > NOW
+        finally:
+            st.close()
+
+    @pytest.mark.asyncio
+    async def test_first_page_waits_a_full_interval_after_the_search(self, base_config_dict, tmp_path):
+        from src.utils.rate_limit import RateLimiter
+
+        st = Storage(tmp_path / "p.db")
+        waits: list[float] = []
+        adapter = PageAdapter(listings=[raw("A1", "HP 250R G10 Core 7", 1500)], pages={"A1": {}})
+        adapter.rate_limiter = RateLimiter(min_interval_seconds=5.0, sleeper=waits.append)
+
+        async def paced(listing_id, url, _read=adapter.fetch_ad_details):
+            await adapter.rate_limiter.acquire()
+            return await _read(listing_id, url)
+
+        adapter.fetch_ad_details = paced
+        try:
+            await pipeline(base_config_dict, st, adapter).run_once()
+            assert adapter.page_requests == ["A1"]
+            assert len(waits) == 1 and waits[0] > 4.0
+        finally:
+            st.close()
+
+    @pytest.mark.asyncio
+    async def test_zero_turns_it_off(self, base_config_dict, tmp_path):
+        st = Storage(tmp_path / "p.db")
+        adapter = PageAdapter(listings=[raw("A1", "HP 250R G10 Core 7", 1500)], pages={"A1": {}})
+        try:
+            await pipeline(base_config_dict, st, adapter, pages_per_run=0).run_once()
+            assert adapter.page_requests == []
+        finally:
+            st.close()

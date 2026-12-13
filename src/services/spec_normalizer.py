@@ -82,18 +82,22 @@ _CTRL_RE = re.compile(r"[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]")
 _MOJIBAKE_RE = re.compile(r"[� ​‎‏﻿]")
 
 
+_TRADEMARK_RE = re.compile("[\u00ae\u00a9\u2122\u2120]")  # ® © ™ ℠
+
+
 def clean_text(text: str | None) -> str:
     """Normalize *text* for safe regex matching (PRD §9, §17).
 
-    NFKC normalization, control characters and zero-width glyphs removed,
-    typographic dashes/quotes mapped to ASCII, brackets dropped (their content
-    is kept), whitespace collapsed.
+    Trademark signs removed (before NFKC, which would turn "Core™" into
+    "CoreTM"), NFKC normalization, control characters and zero-width glyphs
+    removed, typographic dashes/quotes mapped to ASCII, brackets dropped (their
+    content is kept), whitespace collapsed.
     """
     if text is None:
         return ""
     if isinstance(text, bytes):  # tolerate raw bytes from an adapter layer
         text = text.decode("utf-8", errors="replace")
-    t = unicodedata.normalize("NFKC", str(text))
+    t = unicodedata.normalize("NFKC", _TRADEMARK_RE.sub(" ", str(text)))
     t = _MOJIBAKE_RE.sub(" ", t)
     t = _CTRL_RE.sub("", t)
     t = t.replace("–", "-").replace("—", "-").replace("’", "'")
@@ -118,12 +122,18 @@ _CORE_I_RE = re.compile(
     r"(?:(\d{4,5})(?:\s?(g[1-7])(?![a-z0-9])|\s?([a-z]{1,2}\d?)(?![a-z0-9]))?|(\d{3})\s?(u?m|lm|qm|xm|e)(?![a-z]))"
     r"(?![a-z0-9])" + _NOT_A_MODEL,
 )
+#: "Processor" between the family and the number, as spec sheets write it.
+_PROCESSOR_WORD = r"(?:process?or[\s\-]*)?"
 _ULTRA_RE = re.compile(
-    r"(?<![a-z0-9])(?:core[\s\-]*)?(?:ultra[\s\-]*|u)([579])[\s\-]*(?:pro[\s\-]*)?"
+    r"(?<![a-z0-9])(?:core[\s\-]*)?(?:ultra[\s\-]*|u)([579])[\s\-]*(?:pro[\s\-]*)?" + _PROCESSOR_WORD +
     r"(\d{3})\s?(hx|[uhv])(?![a-z0-9])"
 )
+#: Shop shorthand for the same parts: "HP PB4G1iR 14 5-120U", "ProBook 7-150U".
+_CORE_SHORT_RE = re.compile(r"(?<![a-z0-9.\-/])([357])-([12]\d{2})(hx|[uh])(?![a-z0-9])")
+#: Core 3/5/7 series 1 and later: "Core 5 120U", "Core 7-240H", "Core5 120" (no suffix given).
 _CORE_SERIES_RE = re.compile(
-    r"(?<![a-z0-9])core[\s\-]*([3579])[\s\-]+(\d{3})\s?(hx|[uh])(?![a-z0-9])"
+    r"(?<![a-z0-9])core[\s\-]*([3579])[\s\-]*" + _PROCESSOR_WORD +
+    r"(\d{3})(?:\s?(hx|[uh]))?(?![a-z0-9])(?![.,]\d)(?!\s*(?:hz|gb|tb|mb|mm|cm|w\b|g\b|nit))"
 )
 _RYZEN_AI_RE = re.compile(
     r"(?<![a-z0-9])ryzen[\s\-]*ai[\s\-]*(max\+?)?[\s\-]*([579])?[\s\-]*(?:pro[\s\-]*)?(hx)?[\s\-]*(\d{3})(?![a-z0-9])"
@@ -157,11 +167,20 @@ _AMD_APU_RE = re.compile(
     r"(?<![a-z0-9])(?:amd[\s\-]+(a(?:4|6|8|9|10|12)|e[12])(?:[\s\-]+(\d{4}[a-z]{0,2}))?"
     r"|(a(?:4|6|8|9|10|12))-(\d{4}[a-z]{0,2}))(?![a-z0-9])"
 )
-_SNAPDRAGON_RE = re.compile(r"(?<![a-z0-9])snapdragon(?:[\s\-]+x(?:[\s\-]+(elite|plus))?)?(?![a-z0-9])")
+#: "Snapdragon X Elite X1E-78-100", "Snapdragon X X1-26-100", "Snapdragon X2 Elite", "Snapdragon X1P-42-100".
+_SNAPDRAGON_RE = re.compile(
+    r"(?<![a-z0-9])snapdragon(?:[\s\-]+(x2?)(?:[\s\-]+(elite|plus))?)?"
+    r"(?:[\s\-]+(x[12][ep]?-\d{2}-\d{3}))?(?![a-z0-9])"
+)
 _CORE2_RE = re.compile(r"(?<![a-z0-9])core[\s\-]*2[\s\-]*(duo|quad)(?![a-z0-9])")
 
 _BARE_CORE_I_RE = re.compile(r"(?<![a-z0-9])(?:core[\s\-]*)?i([3579])(?![a-z0-9])")
 _BARE_ULTRA_RE = re.compile(r"(?<![a-z0-9])(?:core[\s\-]*)?ultra[\s\-]*([579])(?![a-z0-9])")
+#: "Core 5", "Core 7" with no number (Intel's 2024+ names), but not a core
+#: count with a clock speed ("8 core 5 GHz", "6 core 3.5 GHz").
+_BARE_CORE_SERIES_RE = re.compile(
+    r"(?<![a-z0-9])core[\s\-]?([357])(?![a-z0-9])(?![.,]\d)(?!\s*(?:ghz|gb|jezgr|core|x\b))"
+)
 _BARE_RYZEN_RE = re.compile(
     r"(?<![a-z0-9])(?:ryzen[\s\-]*([3579])|(?<!radeon )(?<!radeon-)r([3579])(?!\s*m\d))(?![a-z0-9])"
 )
@@ -189,6 +208,17 @@ def _intel_gen(num: str) -> int | None:
 def _ordinal(n: int) -> str:
     suffix = "th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
     return f"{n}{suffix}"
+
+
+def _build_snapdragon(m: re.Match[str]) -> CpuNorm:
+    series, tier, code = m.group(1), m.group(2), m.group(3)
+    if code:
+        series = series or ("x2" if code.startswith("x2") else "x")
+        tier = tier or {"e": "elite", "p": "plus"}.get(code[2])
+    name = " ".join(
+        x for x in ("Qualcomm Snapdragon", (series or "").upper(), (tier or "").title(), (code or "").upper()) if x
+    )
+    return CpuNorm(name, True, "Qualcomm Snapdragon", None, code.upper() if code else None)
 
 
 def normalize_cpu(text: str | None) -> CpuNorm:
@@ -224,6 +254,9 @@ def _normalize_cpu_inner(text: str | None) -> CpuNorm:
         f"Intel Core Ultra {m.group(1)} {m.group(2)}{m.group(3).upper()}", True,
         f"Intel Core Ultra {m.group(1)}", int(m.group(2)[0]), f"{m.group(2)}{m.group(3).upper()}"))
     add(_CORE_SERIES_RE.search(low), lambda m: CpuNorm(
+        f"Intel Core {m.group(1)} {m.group(2)}{(m.group(3) or '').upper()}", True,
+        f"Intel Core {m.group(1)}", int(m.group(2)[0]), f"{m.group(2)}{(m.group(3) or '').upper()}"))
+    add(_CORE_SHORT_RE.search(low), lambda m: CpuNorm(
         f"Intel Core {m.group(1)} {m.group(2)}{m.group(3).upper()}", True,
         f"Intel Core {m.group(1)}", int(m.group(2)[0]), f"{m.group(2)}{m.group(3).upper()}"))
     add(_RYZEN_AI_RE.search(low), _build_ryzen_ai)
@@ -243,9 +276,7 @@ def _normalize_cpu_inner(text: str | None) -> CpuNorm:
         " ".join(x for x in ("AMD Athlon", (m.group(1) or "").title()) if x), m.group(2), "AMD Athlon"))
     add(_EPYC_RE.search(low), lambda m: _build_word("AMD EPYC", m.group(1)))
     add(_AMD_APU_RE.search(low), _build_amd_apu)
-    add(_SNAPDRAGON_RE.search(low), lambda m: CpuNorm(
-        "Qualcomm Snapdragon" + (f" X {m.group(1).title()}" if m.group(1) else ""),
-        True, "Qualcomm Snapdragon"))
+    add(_SNAPDRAGON_RE.search(low), _build_snapdragon)
     add(_CORE2_RE.search(low), lambda m: CpuNorm(
         f"Intel Core 2 {m.group(1).title()}", True, f"Intel Core 2 {m.group(1).title()}"))
 
@@ -317,6 +348,10 @@ def _bare_cpu(low: str) -> CpuNorm | None:
     m = _BARE_ULTRA_RE.search(low)
     if m:
         family = f"Intel Core Ultra {m.group(1)}"
+        return CpuNorm(family, True, family)
+    m = _BARE_CORE_SERIES_RE.search(low)
+    if m and not _BARE_CORE_I_RE.search(low):
+        family = f"Intel Core {m.group(1)}"
         return CpuNorm(family, True, family)
     m = _BARE_CORE_I_RE.search(low)
     if m:

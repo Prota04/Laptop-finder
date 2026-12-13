@@ -61,6 +61,7 @@ def _print_summary(result) -> None:
         f"Fetched listings: {result.raw_listings_fetched}\n"
         f"New listings: {result.new_listings}\n"
         f"Price changes: {result.updated_listings}\n"
+        f"Ad pages read: {result.ad_pages_read}\n"
         f"Scored listings: {result.scored_count}\n"
         f"Deals above threshold: {result.deals_above_threshold}\n"
         f"Notifications sent: {result.notifications_sent}"

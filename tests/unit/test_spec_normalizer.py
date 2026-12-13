@@ -79,6 +79,15 @@ class TestCpuNames:
             ("Ryzen AI 9 HX 370", "AMD Ryzen AI 9 HX 370", 3),
             ("Lenovo Ultra 7 155H 32GB", "Intel Core Ultra 7 155H", 1),
             ("Core 5 120U 16GB", "Intel Core 5 120U", 1),
+            ("Intel Core 5-210H", "Intel Core 5 210H", 2),
+            ("Acer TravelMate 16'' FHD, Core5 120 1.4/5.0GHz 16GB", "Intel Core 5 120", 1),
+            ("Intel Core Ultra 7 Processor 265U", "Intel Core Ultra 7 265U", 2),
+            ("HP laptop 250R G10 15.6\" Core 7 16GB 512GB", "Intel Core 7", None),
+            ("ACER TRAVELMATE P2 16 CORE 5 / 16GB DDR5", "Intel Core 5", None),
+            ("Notebook HP PB4G1iR 14 5-120U, C8KG1AT", "Intel Core 5 120U", 1),
+            ("HP ProBook 4 G1iR 16\" 7-150U 16GB/512GB", "Intel Core 7 150U", 1),
+            ("Opremljen je Intel® Core™ 5 120U procesorom", "Intel Core 5 120U", 1),
+            ("Intel®Core™i5-1235U", "Intel Core i5-1235U", 12),
             ("Macbook Air M1 8GB", "Apple M1", 1),
             ("MacBook Pro M3 Pro 18GB", "Apple M3 Pro", 3),
             ("Dell Vostro 15 5510 | i5 11. gen", "Intel Core i5 11th Gen", 11),
@@ -106,6 +115,35 @@ class TestCpuNames:
     )
     def test_not_a_cpu(self, text):
         assert sn.normalize_cpu(text).canonical is None
+
+    @pytest.mark.parametrize("text", ["8 core 5 GHz", "16 core 3 GHz turbo", "Ryzen 7 5800H 8 core"])
+    def test_core_counts_are_not_core_series_names(self, text):
+        assert sn.normalize_cpu(text).canonical in (None, "AMD Ryzen 7 5800H")
+
+    @pytest.mark.parametrize("text", ["HP 15-fd1098nn", "Lenovo 15-120U", "Asus G5-120U", "RAM 5-120"])
+    def test_other_dashed_numbers_are_not_core_names(self, text):
+        assert sn.normalize_cpu(text).canonical is None
+
+    @pytest.mark.parametrize(
+        ("text", "expected", "model"),
+        [
+            ("Pokreće ga Snapdragon X X1-26-100 procesor", "Qualcomm Snapdragon X X1-26-100", "X1-26-100"),
+            ("Snapdragon X Elite (X1E-78-100)", "Qualcomm Snapdragon X Elite X1E-78-100", "X1E-78-100"),
+            ("Snapdragon X1P-42-100", "Qualcomm Snapdragon X Plus X1P-42-100", "X1P-42-100"),
+            ("Snapdragon X2 Elite X2E-88-100", "Qualcomm Snapdragon X2 Elite X2E-88-100", "X2E-88-100"),
+            ("ASUS Vivobook S16 Snapdragon X 16GB", "Qualcomm Snapdragon X", None),
+            ("Snapdragon 8cx Gen 3", "Qualcomm Snapdragon", None),
+        ],
+    )
+    def test_snapdragon_keeps_its_series_and_code(self, text, expected, model):
+        cpu = sn.normalize_cpu(text)
+        assert (cpu.canonical, cpu.model) == (expected, model)
+
+    def test_trademark_signs_do_not_join_words(self):
+        assert sn.clean_text("Intel® Core™ 7 / Iris® Xe") == "Intel Core 7 / Iris Xe"
+
+    def test_a_core_i_name_beats_a_core_series_word(self):
+        assert sn.normalize_cpu("Intel Core i5 Core 5").canonical == "Intel Core i5"
 
     @pytest.mark.parametrize("text", ["i5 2019 godina", "i7 512GB SSD", "Ryzen 7 250GB SSD"])
     def test_other_numbers_are_not_the_model(self, text):

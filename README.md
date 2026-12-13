@@ -84,6 +84,7 @@ Each source is an entry in the `sources` array. Only enabled sources run:
       "currency": "BAM",
       "max_pages": 3,
       "older_pages_per_run": 2,
+      "ad_pages_per_run": 30,
       "delay_between_requests_seconds": 5,
       "retry": { "max_retries": 3, "backoff_seconds": [10, 30, 60] }
     }
@@ -105,8 +106,16 @@ Each run then reads:
 2. **`older_pages_per_run` older pages**, continuing where the last run stopped.
    The scan starts over once it passes the last page, or once it reaches ads
    older than every active profile's `max_listing_age_hours`. `0` turns it off.
+3. **Up to `ad_pages_per_run` ad pages** (default 30), newest ads first. A
+   search result often leaves the processor or graphics out, or names only
+   "Core 7". The ad's own page has its characteristics ("Model procesora",
+   "Grafička karta") and description, which name them in most ads. A page is
+   read only for an ad within some active profile's price range whose CPU
+   has no model number or whose GPU is unknown, and only once per ad: what
+   it said is kept in the database and added to the ad on every later run.
+   `0` turns it off.
 
-With the defaults, a run makes about three requests, 5 seconds apart. OLX
+With the defaults, a run makes about three search requests, 5 seconds apart. OLX
 serves only the first 50 pages (2,400 ads) of a search, so the price range has
 to keep the search small enough. In December 2026, 1500–2500 KM ads reached
 240 hours old around page 36, and page 50 was about three weeks back. So the
@@ -115,6 +124,11 @@ prices and "still listed" up to date. Ads outside every active profile's price
 range or age limit are no longer read again, so they are marked expired a week
 after they were last seen. The scan position is kept in the database, so
 `--run-now` runs continue it too.
+
+Ad pages add up to 30 requests to a run, about 2.5 minutes, until the in-budget
+ads already stored have all been read. After that, a run reads only the pages
+of new ads. The CPU and GPU are taken from the most specific place that names
+them: the title, then the characteristic, then the description.
 
 ### Search profiles
 

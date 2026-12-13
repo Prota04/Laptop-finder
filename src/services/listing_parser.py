@@ -33,6 +33,7 @@ from src.config import (
     load_config,
 )
 from src.models.domain import (
+    AdDetails,
     CpuSpecs,
     GpuSpecs,
     Listing,
@@ -46,6 +47,7 @@ __all__ = [
     "ParseError",
     "ParseResult",
     "ListingParser",
+    "ad_page_attributes",
     "parse_raw_listings",
     "parse_specs",
 ]
@@ -417,6 +419,23 @@ class ListingParser:
         )
         return listing, None
 
+    def with_details(self, listing: Listing, details: AdDetails | None) -> Listing:
+        """``listing`` with what its own page adds: the description and the
+        characteristics that describe the hardware, and its specs read again.
+
+        Returns ``listing`` itself when there is nothing to add.
+        """
+        if details is None or not details.found:
+            return listing
+        attributes = ad_page_attributes(details.attributes)
+        merged = {**listing.raw_attributes, **attributes}
+        description = details.description or listing.description
+        if merged == listing.raw_attributes and description == listing.description:
+            return listing
+        return self.refresh_specs(
+            listing.model_copy(update={"raw_attributes": merged, "description": description})
+        )
+
     def refresh_specs(self, listing: Listing) -> Listing:
         """``listing`` with its specs read again from its stored text.
 
@@ -489,13 +508,113 @@ class ListingParser:
 _SOURCE_ATTRIBUTE_KEYS = frozenset({"city_id", "sponsored_level", "original_price", "badges"})
 
 
+#: Characteristics on an ad's own page that describe its hardware, and the
+#: names :func:`parse_specs` knows them by. The rest (colour, weight, ports,
+#: "Memorija grafičke" read as RAM …) would only mislead the spec reading.
+_AD_PAGE_ATTRIBUTES = {
+    "Model procesora": "Model procesora",
+    "Procesor": "Procesor",
+    "Grafička karta (model)": "Grafička karta",
+    "Proizvođač graf. kartice": "Proizvođač grafičke",
+    "Vrsta grafičke": "Vrsta grafičke",
+    "Memorija grafičke": "Memorija grafičke",
+    "RAM": "RAM",
+    "SSD kapacitet (GB)": "SSD kapacitet",
+    "HDD - Hard disk (GB)": "HDD kapacitet",
+    "Display (incha)": "Display",
+    "Operativni sistem": "Operativni sistem",
+}
+_CPU_MODEL_KEY, _CPU_BRAND_KEY = "Model procesora", "Procesor"
+_GPU_MODEL_KEY, _GPU_VENDOR_KEY = "Grafička karta", "Proizvođač grafičke"
+_GPU_KIND_KEY, _VRAM_KEY = "Vrsta grafičke", "Memorija grafičke"
+_NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)?")
+
+
+def ad_page_attributes(attributes: dict[str, str]) -> dict[str, str]:
+    """The hardware characteristics of an ad page, as :func:`parse_specs` reads them."""
+    out: dict[str, str] = {}
+    for name, key in _AD_PAGE_ATTRIBUTES.items():
+        value = str(attributes.get(name) or "").strip()
+        if not value or value.lower() == "ostalo":  # "other": says nothing
+            continue
+        if key in ("SSD kapacitet", "HDD kapacitet"):
+            if not value.isdigit() or int(value) == 0:
+                continue
+            value = f"{value} gb"
+        elif key == "Display":
+            if not _NUMBER_RE.fullmatch(value):
+                continue
+            value = f'{value.replace(",", ".")}"'
+        out[key] = value
+    return out
+
+
+def _with_brand(model: str | None, brand: str | None) -> str | None:
+    """'Core 7' + 'Intel' -> 'Intel Core 7'; a model that names its brand stays."""
+    if not model:
+        return None
+    if brand and brand.lower() not in ("ostalo", "nema") and brand.lower() not in model.lower():
+        return f"{brand} {model}"
+    return model
+
+
+def _pick_cpu(texts: list[str | None], fallback: str) -> sn.CpuNorm:
+    """The first CPU with a model number, in the order the sources are trusted;
+    else the first one named at all."""
+    found = [sn.normalize_cpu(t) for t in texts if t]
+    for cpu in found:
+        if cpu.canonical and cpu.model:
+            return cpu
+    for cpu in found:
+        if cpu.canonical:
+            return cpu
+    return sn.normalize_cpu(fallback)
+
+
+def _pick_gpu(
+    named_by: list[str | None], description: str | None, fallback: str, integrated_stated: bool
+) -> sn.GpuNorm:
+    """A dedicated GPU named by the title or the characteristics, else any GPU
+    they name, else one the description names. A description naming a
+    dedicated GPU is not believed when the characteristics say integrated."""
+    found = [sn.normalize_gpu(t) for t in named_by if t]
+    named = [g for g in found if g.canonical and g.canonical not in sn.GENERIC_IGPU_NAMES]
+    for gpu in named:
+        if gpu.is_dedicated:
+            return gpu
+    if named:
+        return named[0]
+    if description:
+        gpu = sn.normalize_gpu(description)
+        if gpu.canonical and gpu.canonical not in sn.GENERIC_IGPU_NAMES and not (
+            gpu.is_dedicated and integrated_stated
+        ):
+            return gpu
+    return sn.normalize_gpu(fallback)
+
+
 def parse_specs(title: str, description: str | None, params: dict[str, str]) -> ParsedSpecs:
-    """Hardware specs read from an ad's title, description and spec tab."""
-    text = " | ".join(
-        x for x in (title, description, *(f"{k}: {v}" for k, v in params.items())) if x
+    """Hardware specs read from an ad's title, description and characteristics.
+
+    The CPU and GPU come from the most specific source, trusted in this order:
+    the title, the characteristic naming the part, the description, the other
+    characteristics. Everything else is read from all of them together.
+    """
+    param_text = " | ".join(f"{k}: {v}" for k, v in params.items() if k != _VRAM_KEY)
+    text = " | ".join(x for x in (title, param_text, description) if x)
+    cpu_named = _with_brand(params.get(_CPU_MODEL_KEY), params.get(_CPU_BRAND_KEY))
+    gpu_named = _with_brand(params.get(_GPU_MODEL_KEY), params.get(_GPU_VENDOR_KEY))
+    cpu = _pick_cpu([title, cpu_named, description, param_text], text)
+    gpu = _pick_gpu(
+        [title, gpu_named],
+        description,
+        " | ".join(x for x in (title, param_text) if x),
+        str(params.get(_GPU_KIND_KEY) or "").lower().startswith("integr"),
     )
-    cpu = sn.normalize_cpu(text)
-    gpu = sn.normalize_gpu(text)
+    if gpu.is_dedicated and gpu.vram_gb is None:
+        vram = _NUMBER_RE.match(str(params.get(_VRAM_KEY) or ""))
+        if vram and 1 <= float(vram.group().replace(",", ".")) <= 48:
+            gpu = dataclasses.replace(gpu, vram_gb=int(float(vram.group().replace(",", "."))))
     gpu_type = _GPU_TYPES[gpu.is_dedicated]
     from_cpu = False
     if gpu.is_dedicated is not True and (gpu.canonical is None or gpu.canonical in sn.GENERIC_IGPU_NAMES):
