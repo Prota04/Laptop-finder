@@ -14,25 +14,47 @@
       <a href="{{ href }}" class="{{ 'current' if active == key else '' }}"{% if active == key %} aria-current="page"{% endif %}>{{ label }}</a>
       {% endfor %}
     </nav>
+    {% set st = system_status() %}
+    {% set check = st.check %}
     <form method="post" action="/pipeline/run" class="run-form">
-      <button type="submit" class="btn btn-primary btn-sm" onclick="this.disabled=true; this.innerText='Running check…'; this.form.submit();">Run Check</button>
+      <button type="submit" class="btn btn-primary btn-sm" data-run-button{% if check.running %} disabled{% endif %}
+              onclick="this.disabled=true; this.innerText='Starting check…'; this.form.submit();">{{ 'Checking…' if check.running else 'Run Check' }}</button>
     </form>
   </header>
 
-  {% set st = system_status() %}
   <div class="statusbar" role="status">
-    <span class="item"><span class="dot {{ 'dot-ok' if st.monitor_on else 'dot-off' }}"></span>Monitoring: <strong>{{ st.monitor }}</strong>
-      {% if st.next_check %}<span>· next {{ st.next_check|local_time }}</span>{% endif %}</span>
-    {% if st.last_run %}
-    <span class="item"><span class="dot dot-{{ st.last_level }}"></span>Last run: <strong>{{ st.last_run.status }}</strong> {{ st.last_run.started_at|local_time }}
-      <span>· {{ st.last_run.listings_new }} new</span></span>
-    {% else %}
-    <span class="item"><span class="dot dot-off"></span>No runs yet</span>
-    {% endif %}
-    {% if st.active is not none %}
-    <span class="item"><strong class="num">{{ st.active }}</strong> active listings</span>
-    {% endif %}
+    <span class="item"><span class="dot {{ 'dot-ok' if st.monitor_on else 'dot-off' }}" data-strip="monitor-dot"></span>Monitoring: <strong data-strip="monitor">{{ st.monitor }}</strong>
+      <span data-strip="next"{% if not st.next_check %} hidden{% endif %}>· next {{ st.next_check|local_time if st.next_check else '' }}</span></span>
+    <span class="item" data-strip="last"{% if not st.last_run %} hidden{% endif %}><span class="dot dot-{{ st.last_level }}" data-strip="last-dot"></span>Last run:
+      <strong data-strip="last-status">{{ st.last_run.status if st.last_run else '' }}</strong>
+      <span data-strip="last-when">{{ st.last_run.started_at|local_time if st.last_run else '' }}</span>
+      <span>· <span data-strip="last-new">{{ st.last_run.listings_new if st.last_run else 0 }}</span> new</span></span>
+    <span class="item" data-strip="no-runs"{% if st.last_run %} hidden{% endif %}><span class="dot dot-off"></span>No runs yet</span>
+    <span class="item" data-strip="active-item"{% if st.active is none %} hidden{% endif %}><strong class="num" data-strip="active">{{ st.active if st.active is not none else '' }}</strong> active listings</span>
   </div>
+
+  {% set p = check.progress %}
+  <div class="checkbar" id="check-progress" data-run-id="{{ p.run_id if p else '' }}"{% if not p %} hidden{% endif %}>
+    <div class="checkbar-row" data-part="running">
+      <span class="item"><span class="dot dot-run" aria-hidden="true"></span><strong>Checking</strong></span>
+      <span class="checkbar-step"><span data-field="label">{{ p.label if p else '' }}</span>
+        <span class="num" data-field="detail">{{ p.detail if p else '' }}</span></span>
+      <div class="meter" role="progressbar" aria-label="Check progress" aria-valuemin="0" aria-valuemax="100"
+           aria-valuenow="{{ p.percent if p else 0 }}" aria-valuetext="{{ (p.percent ~ '%, ' ~ p.label) if p else '' }}">
+        <span class="meter-fill" style="width: {{ p.percent if p else 0 }}%"></span>
+      </div>
+      <span class="num checkbar-percent" data-field="percent">{{ p.percent if p else 0 }}%</span>
+      <span>Step <span class="num" data-field="step">{{ p.step_number if p else 0 }}</span> of {{ p.steps if p else 6 }}
+        · <span class="num" data-field="elapsed">{{ p.elapsed if p else '0:00' }}</span></span>
+    </div>
+    <div class="checkbar-row" data-part="done" hidden>
+      <span class="item"><span class="dot" data-field="level" aria-hidden="true"></span><strong data-field="title">Check finished</strong>
+        <span class="num" data-field="duration"></span></span>
+      <span data-field="summary"></span>
+      <button type="button" class="btn btn-secondary btn-sm" data-action="reload">Reload page</button>
+    </div>
+  </div>
+  <div class="sr-only" aria-live="polite" id="check-live"></div>
 
   <main class="page">
     {% set flash_msg = flash if flash is defined and flash else (request.query_params.get('flash') if request else '') %}
@@ -46,6 +68,7 @@
     {% block content %}{% endblock %}
   </main>
   <footer class="footer">OLX Laptop Deal Tracker · scores are estimates from the ad text and benchmark tables; check the ad before buying.</footer>
+  <script src="{{ url_for('static', path='check-progress.js') }}?v={{ static_version('check-progress.js') }}" defer></script>
   {% block scripts %}{% endblock %}
 </body>
 </html>

@@ -135,6 +135,8 @@ class FetchPlan:
     * ``known_ids`` — listing ids stored before this run.
     * ``resume`` — what the adapter returned as :attr:`FetchResult.resume` on
       the previous run, in its own format (e.g. how far a scan got).
+    * ``on_page`` — called after each result page requested, for the
+      progress bar.
     """
 
     price_min_bam: float | None = None
@@ -142,6 +144,12 @@ class FetchPlan:
     posted_after: datetime | None = None
     known_ids: frozenset[str] = frozenset()
     resume: Mapping[str, Any] | None = None
+    on_page: Callable[[], None] | None = None
+
+    def page_read(self) -> None:
+        """Tell the scheduler a result page was requested."""
+        if self.on_page is not None:
+            self.on_page()
 
 
 @dataclass

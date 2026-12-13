@@ -17,6 +17,7 @@ from src.services.scheduler import LOOP_JOB_ID
 
 __all__ = [
     "alert_score",
+    "check_status",
     "component_label",
     "full_trust",
     "confidence_level",
@@ -28,6 +29,7 @@ __all__ = [
     "price_chart",
     "run_level",
     "score_notes",
+    "status_strip",
     "system_status",
     "weight_shares",
     "without_value",
@@ -57,9 +59,77 @@ def last_runs(storage: Any) -> tuple[dict | None, dict | None]:
     return last_success, last_failure
 
 
+def check_running(scheduler: Any) -> bool:
+    if scheduler is None:
+        return False
+    running = getattr(scheduler, "is_running", None)
+    if isinstance(running, bool):
+        return running
+    lock = getattr(scheduler, "_run_lock", None)
+    return bool(lock is not None and lock.locked())
+
+
+def clock(seconds: int | float | None) -> str:
+    """72 -> "1:12": the time a check has taken."""
+    seconds = max(0, int(seconds or 0))
+    return f"{seconds // 60}:{seconds % 60:02d}"
+
+
+#: How a finished check is announced, by its status.
+_CHECK_TITLES = {
+    "success": "Check finished",
+    "partial": "Check finished with warnings",
+    "failed": "Check failed",
+}
+
+
+def finished_check(result: Any) -> dict[str, Any]:
+    """What the progress bar says once a check is over."""
+    status = str(getattr(result, "status", "") or "")
+    errors = list(getattr(result, "errors", None) or [])
+    if status == "failed":
+        summary = errors[0] if errors else "see Logs"
+    else:
+        parts = [
+            f"{result.raw_listings_fetched} fetched",
+            f"{result.new_listings} new",
+            f"{result.price_drops} price drop{'' if result.price_drops == 1 else 's'}",
+        ]
+        if getattr(result, "ad_pages_read", 0):
+            parts.append(f"{result.ad_pages_read} ad page{'' if result.ad_pages_read == 1 else 's'} read")
+        parts.append(f"{result.notifications_sent} alert{'' if result.notifications_sent == 1 else 's'} sent")
+        if errors:
+            parts.append(f"{len(errors)} problem{'' if len(errors) == 1 else 's'}, see Logs")
+        summary = " · ".join(parts)
+    duration = getattr(result, "duration_seconds", None)
+    return {
+        "run_id": result.run_id,
+        "status": status,
+        "level": run_level(status),
+        "title": _CHECK_TITLES.get(status, "Check finished"),
+        "summary": summary,
+        "duration": clock(duration) if duration is not None else "",
+    }
+
+
+def check_status(scheduler: Any) -> dict[str, Any]:
+    """The check in progress (if any) and the last one that finished."""
+    running = check_running(scheduler)
+    snapshot = getattr(scheduler, "progress_snapshot", None)
+    progress = snapshot() if running and callable(snapshot) else None
+    if progress is not None:
+        progress = {**progress, "elapsed": clock(progress.get("elapsed_seconds"))}
+    last = getattr(scheduler, "last_result", None)
+    return {
+        "running": running,
+        "progress": progress,
+        "last": finished_check(last) if last is not None else None,
+    }
+
+
 def monitor_status(scheduler: Any, config: Any) -> tuple[str, str | None]:
     """Whether checks run on their own, and when the next one is due."""
-    if scheduler is not None and getattr(scheduler, "is_running", False):
+    if check_running(scheduler):
         return "Checking now", None
     loop = getattr(scheduler, "loop", None)
     job = loop.get_job(LOOP_JOB_ID) if loop is not None else None
@@ -87,6 +157,24 @@ def system_status(storage: Any, scheduler: Any, config: Any) -> dict[str, Any]:
         "last_run": last,
         "last_level": run_level(last.get("status")) if last else "off",
         "active": active,
+        "check": check_status(scheduler),
+    }
+
+
+def status_strip(status: Mapping[str, Any], local_time: Any) -> dict[str, Any]:
+    """The status strip's values as plain data, so the page can update it."""
+    last = status.get("last_run")
+    return {
+        "monitor": status["monitor"],
+        "monitor_on": status["monitor_on"],
+        "next_check": local_time(status["next_check"]) if status.get("next_check") else "",
+        "last_run": {
+            "status": last.get("status"),
+            "level": status["last_level"],
+            "when": local_time(last.get("started_at")),
+            "new": last.get("listings_new"),
+        } if last else None,
+        "active": status.get("active"),
     }
 
 
