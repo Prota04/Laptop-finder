@@ -43,8 +43,8 @@ class TestRunProgress:
         p.start("search", 5, total_is_bound=True)
         p.advance(5)
         p.start("save")
-        # search is 25 of 25 + 150 + 4 x 2 quick seconds
-        assert p.fraction == pytest.approx(25 / 183)
+        # search is 25 of 25 + 150 + 5 x 2 quick seconds
+        assert p.fraction == pytest.approx(25 / 185)
 
     def test_never_goes_back_when_steps_turn_out_shorter(self):
         p = progress()

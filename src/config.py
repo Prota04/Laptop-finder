@@ -115,6 +115,9 @@ class SourceConfig(BaseModel):
     #: In-budget ads with an unknown or vague CPU or GPU whose own page is read
     #: each run, one request per ad; 0 = off.
     ad_pages_per_run: int = Field(default=30, ge=0, le=200)
+    #: The most seconds a check spends on ad pages, shared by new ads' pages
+    #: (read before alerts) and older ads' pages (read after).
+    ad_page_seconds_per_run: float = Field(default=60.0, ge=5, le=3600)
     request_timeout_seconds: float = Field(default=20.0, gt=0, le=120)
     delay_between_requests_seconds: float = Field(default=5.0, ge=0)
     respect_rate_limits: bool = True

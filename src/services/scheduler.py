@@ -55,7 +55,7 @@ from ..models.domain import AdDetails, CpuSpecs, GpuSpecs, Listing, RunLogEntry,
 from ..sources.base import BaseSourceAdapter, FetchPlan, FetchResult
 from ..sources.olx_adapter import OlxAdapter
 from ..utils.rate_limit import BlockedError, RateLimitExceeded
-from .listing_parser import ListingParser, ParseError, ParseResult
+from .listing_parser import ListingParser, ParseError, ParseResult, parser_version
 from .nanoreview_service import HardwareScore
 from .best_case import ProfileBar, could_be_a_deal
 from .run_progress import RunProgress
@@ -97,6 +97,8 @@ BLOCK_PAUSE = timedelta(hours=6)
 
 #: Job id used by :func:`start_loop`.
 LOOP_JOB_ID = "pipeline"
+#: Meta key of the spec-reading version stored ads were last read with.
+PARSER_VERSION_KEY = "parser_version"
 
 #: ``(source, listing_id)``
 ListingKey = tuple[str, str]
@@ -141,6 +143,36 @@ class ProfileScores:
     mode: str
     scored: list[ScoredListing] = field(default_factory=list)
     excluded: list[ExcludedListing] = field(default_factory=list)
+
+
+@dataclass
+class _PageBudget:
+    """What one source may still spend on ad pages in a check."""
+
+    pages: int = 0
+    seconds: float = 0.0
+
+    @staticmethod
+    def of(sc: SourceConfig) -> "_PageBudget":
+        """A check's whole budget: the pages that fit both limits."""
+        pages = sc.ad_pages_per_run
+        if sc.delay_between_requests_seconds > 0:
+            pages = min(pages, int(sc.ad_page_seconds_per_run // sc.delay_between_requests_seconds))
+        return _PageBudget(pages=pages, seconds=sc.ad_page_seconds_per_run)
+
+    def spend(self, elapsed: timedelta) -> None:
+        self.pages += 1
+        self.seconds += max(0.0, elapsed.total_seconds())
+
+    def pages_left(self, sc: SourceConfig) -> int:
+        """Pages still to read, by both the page and the time limit."""
+        whole = _PageBudget.of(sc)
+        if self.seconds >= whole.seconds:
+            return 0
+        left = whole.pages - self.pages
+        if sc.delay_between_requests_seconds > 0:
+            left = min(left, int((whole.seconds - self.seconds) // sc.delay_between_requests_seconds))
+        return max(0, left)
 
 
 @dataclass
@@ -336,6 +368,10 @@ class PipelineScheduler:
         self.progress: RunProgress | None = None
         #: The outcome of the last check that ran to its end.
         self.last_result: RunResult | None = None
+        # One adapter per source for a whole check (one connection, one pace),
+        # and what each source may still spend on ad pages in it.
+        self._adapters: dict[str, Any] = {}
+        self._page_budgets: dict[str, _PageBudget] = {}
 
     # -- public API ---------------------------------------------------------- #
 
@@ -394,6 +430,7 @@ class PipelineScheduler:
         )
         self.active_run_id = result.run_id
         self.progress = RunProgress(result.run_id, result.started_at, self._progress_plan())
+        self._adapters, self._page_budgets = {}, {}
         log.info("run %s started (dry_run=%s)", result.run_id, dry_run)
         try:
             await self._run_phases(result)
@@ -402,6 +439,7 @@ class PipelineScheduler:
             result.errors.append(f"fatal: {exc}")
             result.status = "failed"
         finally:
+            await self._close_adapters()
             result.finished_at = self._now_fn()
             self.active_run_id = None
             if result.status == "success" and (
@@ -425,9 +463,11 @@ class PipelineScheduler:
                 sum(per_source(sc) for sc in sources),
             )
 
+        pages = paced(lambda sc: _PageBudget.of(sc).pages)
         return {
             "search": paced(lambda sc: sc.max_pages + sc.older_pages_per_run),
-            "ad_pages": paced(lambda sc: sc.ad_pages_per_run),
+            "ad_pages": pages,
+            "older_ad_pages": pages,  # shares the budget: shrinks once new ads' pages are read
         }
 
     def _step(self, key: str, total: int | None = None, *, total_is_bound: bool = False) -> None:
@@ -464,7 +504,8 @@ class PipelineScheduler:
         self._save_scan_positions(r, batches)
         fetched_keys = {_key(l) for l in listings}
         listings = listings + self._stored_listings(r, fetched_keys)
-        listings = await self._ad_page_phase(r, listings)
+        # New ads' pages come before scoring: an ad is alerted as new only now.
+        listings = await self._ad_page_phase(r, listings, "ad_pages", lambda l: _key(l) in new_keys)
 
         # 7) NanoReview (cache-first, best-effort) ---------------------------- #
         resolved = await self._nanoreview_phase(r, listings)
@@ -476,6 +517,11 @@ class PipelineScheduler:
         # 9) Candidates + 11) send --------------------------------------------- #
         self._step("alerts")
         await self._notification_phase(r, fetched_keys, new_keys, drops, dry_run=r.dry_run)
+
+        # 12) Older ads' pages, with what is left of the budget: they cannot
+        # make an alert now, so they do not hold the alerts up. Their specs are
+        # saved; the next check scores them.
+        await self._ad_page_phase(r, listings, "older_ad_pages", lambda l: _key(l) not in new_keys)
 
     # -- fetch ------------------------------------------------------------------ #
 
@@ -497,7 +543,7 @@ class PipelineScheduler:
                 )
                 continue
             try:
-                adapter = self.adapter_factory(sc)
+                adapter = self._adapter(sc)
             except Exception as exc:
                 r.failed_sources.append(sc.name)
                 r.errors.append(f"adapter init for source '{sc.name}': {exc}")
@@ -511,8 +557,6 @@ class PipelineScheduler:
                 r.errors.append(f"fetch failed for source '{sc.name}': {exc}")
                 log.error("fetch failed for %s: %s", sc.name, exc)
                 continue
-            finally:
-                await self._close_adapter(adapter)
 
             if isinstance(fetched, FetchResult):
                 batch = _SourceBatch(
@@ -619,6 +663,20 @@ class PipelineScheduler:
             except Exception as exc:  # the scan restarts from the top instead
                 r.warnings.append(f"scan position for '{source_name}' not saved: {exc}")
 
+    def _adapter(self, sc: SourceConfig) -> Any:
+        """The check's adapter for ``sc``: made on first use, closed at the end
+        of the check, so a source's search and ad pages share one connection
+        and one pace."""
+        adapter = self._adapters.get(sc.name)
+        if adapter is None:
+            adapter = self._adapters[sc.name] = self.adapter_factory(sc)
+        return adapter
+
+    async def _close_adapters(self) -> None:
+        adapters, self._adapters = list(self._adapters.values()), {}
+        for adapter in adapters:
+            await self._close_adapter(adapter)
+
     @staticmethod
     async def _close_adapter(adapter: Any) -> None:
         close = getattr(adapter, "aclose", None)
@@ -716,53 +774,68 @@ class PipelineScheduler:
                 out[source] = {}
         return out
 
-    async def _ad_page_phase(self, r: RunResult, listings: Sequence[Listing]) -> list[Listing]:
+    async def _ad_page_phase(
+        self,
+        r: RunResult,
+        listings: Sequence[Listing],
+        step: str,
+        which: Callable[[Listing], bool],
+    ) -> list[Listing]:
         """Read the pages of in-budget ads whose CPU or GPU is unknown or vague.
 
         The page names them far more often than the search result does. Each
-        ad's page is read once, newest ads first, at most
-        ``ad_pages_per_run`` per source, paced like the search requests. An
-        ad whose page could not make it a deal for any active profile is
-        left out (see :mod:`src.services.best_case`).
+        ad's page is read once, newest ads first, paced like the search
+        requests, within the source's budget for the check
+        (``ad_pages_per_run`` pages, ``ad_page_seconds_per_run`` seconds).
+        ``which`` picks the ads this step is for: a check reads new ads'
+        pages first and older ads' pages with what is left. An ad whose page
+        could not make it a deal for any active profile is left out (see
+        :mod:`src.services.best_case`).
         """
         out = list(listings)
         position = {_key(l): i for i, l in enumerate(out)}
         read = self._read_ad_pages(r, {sc.name for sc in self.config.sources})
         plans: list[tuple[SourceConfig, list[Listing]]] = []
         for sc in self.config.sources:
+            budget = self._page_budget(sc)
             if (
                 not sc.enabled
-                or sc.ad_pages_per_run == 0
+                or budget.pages_left(sc) == 0
                 or sc.name in r.failed_sources
                 or self._paused_until.get(sc.name, self._now_fn()) > self._now_fn()
             ):
                 continue
             done = read.get(sc.name, {})
-            unclear = [l for l in out if l.source == sc.name and self._needs_ad_page(l, done)]
+            unclear = [
+                l for l in out if l.source == sc.name and which(l) and self._needs_ad_page(l, done)
+            ]
             worth = self._could_be_deals(r, unclear)
             r.ad_pages_ruled_out += len(unclear) - len(worth)
             wanted = sorted(
                 worth, key=lambda l: l.posted_at or l.first_seen_at, reverse=True
-            )[: sc.ad_pages_per_run]
+            )[: budget.pages_left(sc)]
             if wanted:
                 plans.append((sc, wanted))
-        self._step("ad_pages", sum(len(wanted) for _, wanted in plans))
+        self._step(step, sum(len(wanted) for _, wanted in plans))
         for sc, wanted in plans:
             try:
-                adapter = self.adapter_factory(sc)
+                adapter = self._adapter(sc)
             except Exception as exc:
                 r.warnings.append(f"{sc.name}: ad pages not read: {exc}")
                 self._step_dropped(len(wanted))
                 continue
-            try:
-                if getattr(adapter, "reads_ad_pages", False):
-                    for listing in await self._read_pages(r, sc, adapter, wanted):
-                        out[position[_key(listing)]] = listing
-                else:
-                    self._step_dropped(len(wanted))
-            finally:
-                await self._close_adapter(adapter)
+            if getattr(adapter, "reads_ad_pages", False):
+                for listing in await self._read_pages(r, sc, adapter, wanted):
+                    out[position[_key(listing)]] = listing
+            else:
+                self._step_dropped(len(wanted))
         return out
+
+    def _page_budget(self, sc: SourceConfig) -> _PageBudget:
+        budget = self._page_budgets.get(sc.name)
+        if budget is None:
+            budget = self._page_budgets[sc.name] = _PageBudget()
+        return budget
 
     async def _read_pages(
         self, r: RunResult, sc: SourceConfig, adapter: Any, wanted: Sequence[Listing]
@@ -770,12 +843,13 @@ class PipelineScheduler:
         """Read each ad's page; return the listings whose specs it changed."""
         changed: list[Listing] = []
         failed = in_a_row = read = asked = 0
-        limiter = getattr(adapter, "rate_limiter", None)
-        if limiter is not None:
-            limiter.hold()  # the search requests went out just before, from another adapter
+        budget = self._page_budget(sc)
         for listing in wanted:
+            if budget.pages_left(sc) == 0:
+                break  # out of time for this check: the rest wait for the next one
             asked += 1
             self._step_done()
+            started = self._now_fn()
             try:
                 details = await adapter.fetch_ad_details(listing.listing_id, listing.url)
             except BlockedError as exc:
@@ -785,12 +859,14 @@ class PipelineScheduler:
             except RateLimitExceeded:
                 break
             except Exception as exc:
+                budget.spend(self._now_fn() - started)
                 failed += 1
                 in_a_row += 1
                 log.warning("%s: ad page of %s not read: %s", sc.name, listing.listing_id, exc)
                 if in_a_row == 3:  # the page format probably changed: stop asking
                     break
                 continue
+            budget.spend(self._now_fn() - started)
             in_a_row = 0
             read += 1
             r.ad_pages_read += 1
@@ -850,8 +926,10 @@ class PipelineScheduler:
     def _stored_listings(self, r: RunResult, fetched_keys: set[ListingKey]) -> list[Listing]:
         """Active listings from earlier runs, to be scored again (PRD §15).
 
-        Their specs are read again from their stored text, so better spec
-        reading reaches them too; changed specs are saved.
+        After an update to spec reading, their specs are read again from their
+        stored text, so the better reading reaches them too, and changed specs
+        are saved. Otherwise their stored specs are already what reading would
+        give, and reading again is skipped.
         """
         getter = getattr(self.storage, "active_listings", None)
         if not callable(getter):
@@ -861,6 +939,15 @@ class PipelineScheduler:
         except Exception as exc:  # defensive
             r.warnings.append(f"earlier listings could not be re-scored: {exc}")
             return []
+        get_meta = getattr(self.storage, "get_meta", None)
+        set_meta = getattr(self.storage, "set_meta", None)
+        version = parser_version()
+        try:
+            current = callable(get_meta) and get_meta(PARSER_VERSION_KEY) == version
+        except Exception:  # defensive: then read them again
+            current = False
+        if current:
+            return stored
         save = getattr(self.storage, "update_specs", None)
         out: list[Listing] = []
         failed = 0
@@ -876,6 +963,11 @@ class PipelineScheduler:
             out.append(listing)
         if failed:
             r.warnings.append(f"specs of {failed} earlier listing(s) could not be re-read")
+        elif callable(set_meta):
+            try:
+                set_meta(PARSER_VERSION_KEY, version)
+            except Exception as exc:  # defensive: they are read again next check
+                r.warnings.append(f"spec reading version not saved: {exc}")
         return out
 
     def _previous_effective_eur(self, listing: Listing) -> float | None:

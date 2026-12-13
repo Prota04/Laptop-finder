@@ -20,6 +20,8 @@ This module performs NO network I/O, NO scoring, NO persistence.
 from __future__ import annotations
 
 import dataclasses
+import functools
+import hashlib
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -48,9 +50,24 @@ __all__ = [
     "ParseResult",
     "ListingParser",
     "ad_page_attributes",
+    "parser_version",
     "parse_raw_listings",
     "parse_specs",
 ]
+
+@functools.lru_cache(maxsize=1)
+def parser_version() -> str:
+    """A fingerprint of the code that reads specs from an ad's text.
+
+    It changes whenever that code does, so stored ads need their specs read
+    again only after an update, with no version number to remember to bump.
+    """
+    digest = hashlib.sha256()
+    for module in (__file__, sn.__file__):
+        with open(module, "rb") as f:
+            digest.update(f.read())
+    return digest.hexdigest()[:16]
+
 
 #: Marketplace ids that ship domestically within Bosnia & Herzegovina.
 #: For these, shipping/customs are zero and ships_to_target_country is True.

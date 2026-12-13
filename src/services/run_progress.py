@@ -21,10 +21,11 @@ __all__ = ["STEPS", "RunProgress"]
 STEPS: tuple[tuple[str, str], ...] = (
     ("search", "Searching OLX"),
     ("save", "Saving listings"),
-    ("ad_pages", "Reading ad pages"),
+    ("ad_pages", "Reading new ads' pages"),
     ("benchmarks", "Looking up benchmarks"),
     ("scoring", "Scoring"),
     ("alerts", "Sending alerts"),
+    ("older_ad_pages", "Reading older ads' pages"),
 )
 #: Weight of a step that makes no paced requests, in seconds.
 QUICK_STEP_SECONDS = 2.0
