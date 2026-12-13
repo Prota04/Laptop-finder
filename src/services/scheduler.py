@@ -57,6 +57,7 @@ from ..sources.olx_adapter import OlxAdapter
 from ..utils.rate_limit import BlockedError, RateLimitExceeded
 from .listing_parser import ListingParser, ParseError, ParseResult
 from .nanoreview_service import HardwareScore
+from .best_case import ProfileBar, could_be_a_deal
 from .run_progress import RunProgress
 from .scoring_engine import (
     ExcludedListing,
@@ -165,6 +166,7 @@ class RunResult:
     unchanged_listings: int = 0
     inactive_marked: int = 0
     ad_pages_read: int = 0
+    ad_pages_ruled_out: int = 0
     profiles_executed: list[str] = field(default_factory=list)
     profile_results: list[ProfileScores] = field(default_factory=list)
     scored_count: int = 0
@@ -719,7 +721,9 @@ class PipelineScheduler:
 
         The page names them far more often than the search result does. Each
         ad's page is read once, newest ads first, at most
-        ``ad_pages_per_run`` per source, paced like the search requests.
+        ``ad_pages_per_run`` per source, paced like the search requests. An
+        ad whose page could not make it a deal for any active profile is
+        left out (see :mod:`src.services.best_case`).
         """
         out = list(listings)
         position = {_key(l): i for i, l in enumerate(out)}
@@ -734,10 +738,11 @@ class PipelineScheduler:
             ):
                 continue
             done = read.get(sc.name, {})
+            unclear = [l for l in out if l.source == sc.name and self._needs_ad_page(l, done)]
+            worth = self._could_be_deals(r, unclear)
+            r.ad_pages_ruled_out += len(unclear) - len(worth)
             wanted = sorted(
-                (l for l in out if l.source == sc.name and self._needs_ad_page(l, done)),
-                key=lambda l: l.posted_at or l.first_seen_at,
-                reverse=True,
+                worth, key=lambda l: l.posted_at or l.first_seen_at, reverse=True
             )[: sc.ad_pages_per_run]
             if wanted:
                 plans.append((sc, wanted))
@@ -800,8 +805,31 @@ class PipelineScheduler:
         self._step_dropped(len(wanted) - asked)
         if failed:
             r.warnings.append(f"{sc.name}: {failed} ad page(s) could not be read")
-        log.info("%s: read %d ad page(s), %d changed specs", sc.name, read, len(changed))
+        log.info(
+            "%s: read %d ad page(s), %d changed specs; %d ruled out by what the ad already says",
+            sc.name, read, len(changed), r.ad_pages_ruled_out,
+        )
         return changed
+
+    def _could_be_deals(self, r: RunResult, listings: Sequence[Listing]) -> list[Listing]:
+        """The listings whose page could make them a deal for some active
+        profile; all of them if that cannot be worked out."""
+        if not listings:
+            return []
+        bars = [
+            ProfileBar(
+                profile=p,
+                mode=self.profile_modes.get(p.name) or self.default_mode or p.mode,
+                alert_score=self._notify_threshold(p.name),
+            )
+            for p in self.config.active_profiles
+        ]
+        try:
+            keep = could_be_a_deal(listings, bars, self.config, now=self._now_fn())
+        except Exception as exc:  # defensive: reading too many pages beats reading none
+            r.warnings.append(f"could not tell which ad pages are worth reading: {exc}")
+            return list(listings)
+        return [l for l in listings if _key(l) in keep]
 
     def _needs_ad_page(self, listing: Listing, done: Mapping[str, AdDetails]) -> bool:
         """In some active profile's budget, page not read yet, CPU or GPU unclear."""
