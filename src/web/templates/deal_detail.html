@@ -1,79 +1,291 @@
 {% extends "base.html" %}
 {% set active = 'deals' %}
 {% block title %}{{ listing.title }} — Deal detail{% endblock %}
+
+{% set note_labels = {'ok': ('Good', '✓'), 'note': ('Note', 'i'), 'warn': ('Warning', '!'), 'err': ('Error', '×')} %}
+
+{% macro bench(value, source) -%}
+  {%- if value is not none -%}
+  <div class="bar" title="{{ hardware_score(value, source) }} of 100"><span style="width: {{ [value, 100]|min }}%"></span></div>
+  <div class="meta num">{{ hardware_score(value, source) }} / 100</div>
+  {%- else -%}<span class="meta">No benchmark</span>{%- endif -%}
+{%- endmacro %}
+
 {% block content %}
-<h1>{{ listing.title }}</h1>
-<p class="meta">
-  {{ format_price(listing.price_bam, listing.currency) }}
-  · condition: {{ listing.condition }}
-  · age: {{ age_display or '—' }}
-  · status: {{ listing.status }}
-  · source: {{ listing.source }}/{{ listing.listing_id }}
-  {% if listing.url %}· <a href="{{ listing.url }}" rel="noopener nofollow" target="_blank">Open original listing</a>{% endif %}
-</p>
+{% set best = scores[0] if scores else none %}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/deals">Deals</a> / {{ listing.source }} / {{ listing.listing_id }}</nav>
 
-<h2>Listing info</h2>
-<table>
-  <tbody>
-  <tr><th>Location</th><td>{{ listing.location or '—' }}</td></tr>
-  <tr><th>Posted at</th><td>{{ listing.posted_at | local_time }}</td></tr>
-  <tr><th>First seen</th><td>{{ listing.first_seen_at | local_time }}</td></tr>
-  <tr><th>Last seen</th><td>{{ listing.last_seen_at | local_time }}</td></tr>
-  <tr><th>Total normalized price (EUR)</th><td>{{ listing.total_price_normalized if listing.total_price_normalized is not none else '—' }}</td></tr>
-  <tr><th>Confidence in the parsed specs</th><td>{{ '%.0f'|format(listing.confidence * 100) }}%</td></tr>
-  </tbody>
-</table>
+<div class="detail-title">
+  <h1 class="clamp-2">{{ listing.title }}</h1>
+  <p class="meta" style="margin-top:6px">
+    {% if listing.status != 'active' %}<span class="badge badge-err">{{ listing.status|capitalize }}</span>{% endif %}
+    <span class="badge">{{ (listing.condition or 'unknown')|capitalize }}</span>
+    {% if listing.location %} {{ listing.location }} ·{% endif %}
+    listed {{ age_display or '—' }} ago · last seen {{ listing.last_seen_at|local_time }}
+  </p>
+</div>
 
-<h2>Parsed specs</h2>
-<table>
-  <tbody>
-  <tr><th>CPU</th><td>{{ cpu.normalized_name or cpu.raw or '—' }}</td></tr>
-  <tr><th>GPU</th><td>{{ gpu.normalized_name or gpu.raw or '—' }}{% if gpu.gpu_type in ('dedicated', 'integrated') %} · {{ gpu.gpu_type }}{% endif %}{% if gpu.from_cpu %} (built into the CPU; the ad does not name it){% endif %}{% if gpu.vram_gb %} · {{ gpu.vram_gb }} GB{% endif %}</td></tr>
-  <tr><th>RAM</th><td>{{ (specs.ram_gb ~ ' GB') if specs.ram_gb else '—' }}{% if specs.ram_type %} · {{ specs.ram_type }}{% if specs.ram_speed_mts %}-{{ specs.ram_speed_mts }}{% endif %}{% endif %}</td></tr>
-  <tr><th>Storage</th><td>{{ (specs.storage_gb ~ ' GB ' ~ (specs.storage_type or '')) | trim if specs.storage_gb else '—' }}</td></tr>
-  <tr><th>Screen</th><td>{{ (specs.screen_size_inches ~ '"') if specs.screen_size_inches else '—' }}</td></tr>
-  <tr><th>Battery</th><td>{{ specs.battery_health or '—' }}</td></tr>
-  <tr><th>OS</th><td>{{ specs.operating_system or '—' }}</td></tr>
-  </tbody>
-</table>
+{% if listing.status != 'active' %}
+<div class="banner banner-err" role="note"><span class="icon" aria-hidden="true">×</span>
+  <div><strong>This ad is no longer listed.</strong> It was last seen {{ listing.last_seen_at|local_time }}; the details below are from then.</div></div>
+{% endif %}
 
-<h2>Scores &amp; recommendation reasons</h2>
-{% if scores %}
-  {% for s in scores %}
-  <div class="score-block">
-    <h3>{{ s.profile_name }} — {{ '%.1f'|format(s.final_score) }}/100
-      <span class="muted">(confidence {{ '%.0f'|format((s.confidence or 0) * 100) }}%,
-      CPU NR {{ hardware_score(s.nanoreview_cpu_score, s.hardware_data_source) }},
-      GPU NR {{ hardware_score(s.nanoreview_gpu_score, s.hardware_data_source) }},
-      performance {{ hardware_score(s.performance_score, s.hardware_data_source) }},
-      data: {{ s.hardware_data_source or 'n/a' }})</span></h3>
-    {% if s.explanation %}<pre class="explanation">{{ s.explanation }}</pre>{% endif %}
-    {% if s.components %}
-    <table>
-      <thead><tr><th>Component</th><th>Score</th><th>Weight</th></tr></thead>
-      <tbody>{% for c in s.components %}
-      <tr><td>{{ c.key.replace('_', ' ') }}</td><td>{{ '%.0f'|format(c.value) }}</td><td>{{ '%.0f'|format(c.weight_pct) }}%</td></tr>
-      {% endfor %}</tbody>
-    </table>
-    {% endif %}
+<div class="detail-grid">
+  <div class="detail-main">
+
+    {# ---------------- Specification slots ---------------- #}
+    <section class="panel" aria-labelledby="specs-h">
+      <div class="panel-head"><h2 id="specs-h">Specifications</h2>
+        <span class="meta">Read from the ad · confidence
+          <span class="conf conf-{{ confidence_level(listing.confidence, full_trust) }}">{{ '%.0f'|format((listing.confidence or 0) * 100) }}%</span></span>
+      </div>
+      <table class="slots">
+        <tbody>
+          <tr>
+            <td class="slot-name micro">CPU</td>
+            <td>{% if cpu.normalized_name or cpu.raw %}<span class="part">{{ cpu.normalized_name or cpu.raw }}</span>
+                {% if cpu.raw and cpu.normalized_name and cpu.raw != cpu.normalized_name %}<div class="meta">Ad says “{{ cpu.raw }}”</div>{% endif %}
+                {% else %}<span class="missing">Not stated in the ad</span>{% endif %}</td>
+            <td class="slot-score">{{ bench(best.nanoreview_cpu_score if best else none, best.hardware_data_source if best else none) }}</td>
+          </tr>
+          <tr>
+            <td class="slot-name micro">Graphics</td>
+            <td>{% if gpu.normalized_name or gpu.raw %}<span class="part">{{ gpu.normalized_name or gpu.raw }}</span>
+                <div class="meta">
+                  {%- if gpu.gpu_type in ('dedicated', 'integrated') %}{{ gpu.gpu_type|capitalize }}{% endif %}
+                  {%- if gpu.vram_gb %} · {{ gpu.vram_gb }} GB VRAM{% endif %}
+                  {%- if gpu.from_cpu %} · built into the CPU; the ad does not name it{% endif %}</div>
+                {% else %}<span class="missing">Not stated in the ad</span>{% endif %}</td>
+            <td class="slot-score">{{ bench(best.nanoreview_gpu_score if best else none, best.hardware_data_source if best else none) }}</td>
+          </tr>
+          <tr>
+            <td class="slot-name micro">Memory</td>
+            <td>{% if specs.ram_gb %}<span class="part">{{ specs.ram_gb }} GB{% if specs.ram_type %} {{ specs.ram_type }}{% endif %}</span>
+                {% if specs.ram_speed_mts %}<div class="meta">{{ specs.ram_speed_mts }} MT/s</div>{% endif %}
+                {% else %}<span class="missing">Not stated in the ad</span>{% endif %}</td>
+            <td class="slot-score"></td>
+          </tr>
+          <tr>
+            <td class="slot-name micro">Storage</td>
+            <td>{% if specs.storage_gb %}<span class="part">{{ storage_size(specs.storage_gb) }}{% if specs.storage_type and specs.storage_type != 'unknown' %} {{ specs.storage_type }}{% endif %}</span>
+                {% else %}<span class="missing">Not stated in the ad</span>{% endif %}</td>
+            <td class="slot-score"></td>
+          </tr>
+          <tr>
+            <td class="slot-name micro">Screen</td>
+            <td>{% if specs.screen_size_inches %}<span class="part">{{ specs.screen_size_inches }}″</span>{% else %}<span class="missing">Not stated</span>{% endif %}</td>
+            <td class="slot-score"></td>
+          </tr>
+          <tr>
+            <td class="slot-name micro">Battery</td>
+            <td>{% if specs.battery_health %}<span class="part">{{ specs.battery_health }}</span>{% else %}<span class="missing">Not stated</span>{% endif %}</td>
+            <td class="slot-score"></td>
+          </tr>
+          <tr>
+            <td class="slot-name micro">OS</td>
+            <td>{% if specs.operating_system %}<span class="part">{{ specs.operating_system }}</span>{% else %}<span class="missing">Not stated</span>{% endif %}</td>
+            <td class="slot-score"></td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    {# ---------------- Scores: why, then how much ---------------- #}
+    {% for s in scores %}
+    <section class="panel" aria-labelledby="score-h-{{ loop.index }}">
+      <div class="panel-head">
+        <h2 id="score-h-{{ loop.index }}">Score for {{ s.profile_name }}</h2>
+        <span><span class="score{{ ' score-deal' if s.final_score >= alert_score else '' }}">{{ '%.1f'|format(s.final_score) }}</span>
+          <span class="meta">/ 100</span></span>
+      </div>
+      {% if s.notes %}
+      <ul class="notes" aria-label="Why this score">
+        {% for level, text in s.notes %}
+        {% set lab = note_labels[level] %}
+        <li><span class="badge badge-{{ level }}"><span aria-hidden="true">{{ lab[1] }}&nbsp;</span>{{ lab[0] }}</span><span>{{ text }}</span></li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+      {% if s.components %}
+      {% set ns = namespace(total=0, wsum=0) %}
+      {% for c in s.components %}{% set ns.wsum = ns.wsum + c.weight_pct %}{% endfor %}
+      <table class="data-table breakdown" style="border-top:1px solid var(--border)">
+        <thead><tr><th>Component</th><th style="width:35%"><span class="sr-only">Bar</span></th><th class="num">Score</th><th class="num">Weight</th><th class="num">Points</th></tr></thead>
+        <tbody>
+          {% for c in s.components %}
+          {% set share = c.weight_pct * 100 / ns.wsum if ns.wsum else 0 %}
+          {% set pts = c.value * share / 100 %}
+          {% set ns.total = ns.total + pts %}
+          <tr>
+            <td>{{ component_label(c.key) }}</td>
+            <td><div class="bar"><span style="width: {{ [c.value, 100]|min }}%"></span></div></td>
+            <td class="num">{{ '%.0f'|format(c.value) }}</td>
+            <td class="num">{{ '%.0f'|format(share) }}%</td>
+            <td class="num">{{ '%.1f'|format(pts) }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+        <tfoot>
+          <tr><td colspan="4"><strong>Weighted total</strong>
+            {% if (ns.total - s.final_score)|abs >= 0.15 %}<span class="meta"> · {{ '%.1f'|format(s.final_score) }} after the confidence adjustment</span>{% endif %}
+            {% if ns.wsum < 99.5 %}<div class="meta">Parts with no data ({{ '%.0f'|format(100 - ns.wsum) }}% of the profile's weight) are left out; the rest share their weight.</div>{% endif %}</td>
+            <td class="num"><strong>{{ '%.1f'|format(ns.total) }}</strong></td></tr>
+        </tfoot>
+      </table>
+      {% endif %}
+      <div class="panel-body meta" style="border-top:1px solid var(--border)">
+        Performance {{ hardware_score(s.performance_score, s.hardware_data_source) }}
+        · hardware data: {{ {'offline_table': 'offline benchmark table (~ marks an estimate)', 'heuristic': 'estimated from a similar model (~)', 'nanoreview': 'NanoReview', 'cache': 'NanoReview (cached)', 'none': 'none found'}.get(s.hardware_data_source, s.hardware_data_source or 'none found') }}
+        · scored {{ s.scored_at|local_time }}
+      </div>
+    </section>
+    {% else %}
+    <div class="empty">No scores recorded for this listing yet.</div>
+    {% endfor %}
+
+    {# ---------------- Price history ---------------- #}
+    <section class="panel" aria-labelledby="price-h">
+      <div class="panel-head"><h2 id="price-h">Price history</h2>
+        {% if chart and chart.changes %}<span class="meta">{{ chart.changes }} change{{ '' if chart.changes == 1 else 's' }} since {{ chart.start|local_time }}</span>{% endif %}
+      </div>
+      {% if not price_history %}
+      <div class="panel-body"><p class="muted">No price history available.</p></div>
+      {% elif chart.changes == 0 %}
+      <div class="panel-body"><p>Unchanged at <strong class="num">{{ format_price(price_history[-1].price_bam, 'BAM') }}</strong> since {{ chart.start|local_time }}.</p></div>
+      {% else %}
+      <div class="panel-body chart-wrap" style="position:relative">
+        {% set pts = [] %}
+        {% for m in chart.marks %}{% set _ = pts.append({'x': m.x, 'y': m.y, 'price': format_price(m.price, 'BAM'), 'at': m.at|local_time}) %}{% endfor %}
+        <svg class="chart" id="price-chart" viewBox="0 0 {{ chart.width }} {{ chart.height }}" role="img" tabindex="0"
+             aria-label="Price over time: from {{ format_price(chart.marks[0].price, 'BAM') }} to {{ format_price(chart.current.price, 'BAM') }}, {{ chart.changes }} changes. Use arrow keys to step through them.">
+          {% for t in chart.ticks %}
+          <line class="grid" x1="{{ chart.left }}" x2="{{ chart.end_x }}" y1="{{ t.y }}" y2="{{ t.y }}"></line>
+          <text class="axis-label" x="{{ chart.left - 8 }}" y="{{ t.y + 4 }}" text-anchor="end">{{ '{:,.0f}'.format(t.price) }}</text>
+          {% endfor %}
+          <text class="axis-label" x="{{ chart.left }}" y="{{ chart.height - 6 }}">{{ chart.start|local_time }}</text>
+          <text class="axis-label" x="{{ chart.end_x }}" y="{{ chart.height - 6 }}" text-anchor="end">now</text>
+          <path class="area" d="{{ chart.area }}"></path>
+          <path class="line" d="{{ chart.line }}" stroke-linejoin="round" stroke-linecap="round"></path>
+          {% for m in chart.marks %}<circle class="point" cx="{{ m.x }}" cy="{{ m.y }}" r="4"></circle>{% endfor %}
+          <text class="axis-label end-label" x="{{ chart.end_x + 8 }}" y="{{ chart.current.y + 4 }}"><tspan font-weight="700">{{ format_price(chart.current.price, 'BAM') }}</tspan> now</text>
+          {% if chart.low %}
+          <text class="axis-label" x="{{ chart.low.x + 6 }}" y="{{ chart.low.y + 16 }}">low {{ '{:,.0f}'.format(chart.low.price) }}</text>
+          {% endif %}
+          <line id="crosshair" class="grid" x1="0" x2="0" y1="{{ chart.top }}" y2="{{ chart.base }}" style="stroke: var(--text-muted)" visibility="hidden"></line>
+        </svg>
+        <div id="chart-tip" class="chart-tip" hidden><strong></strong><span class="meta"></span></div>
+        <script type="application/json" id="chart-data">{{ pts|tojson }}</script>
+      </div>
+      {% endif %}
+      {% if price_history %}
+      <details class="panel-body" style="border-top:1px solid var(--border)">
+        <summary class="meta" style="cursor:pointer">Show as table ({{ price_history|length }} observation{{ '' if price_history|length == 1 else 's' }})</summary>
+        <table class="kv" style="margin-top:8px">
+          <tbody>{% for p in price_history|reverse %}
+          <tr><th>{{ p.observed_at|local_time }}</th><td class="num" style="text-align:left">{{ format_price(p.price_bam, 'BAM') }}</td></tr>
+          {% endfor %}</tbody>
+        </table>
+      </details>
+      {% endif %}
+    </section>
+
+    {# ---------------- Description ---------------- #}
+    <section class="panel" aria-labelledby="desc-h">
+      <div class="panel-head"><h2 id="desc-h">Description from the ad</h2></div>
+      <div class="panel-body">
+        {% if listing.description %}<p class="description">{{ listing.description }}</p>{% else %}<p class="muted">No description stored.</p>{% endif %}
+      </div>
+    </section>
   </div>
-  {% endfor %}
-{% else %}
-<p class="empty">No scores recorded for this listing yet.</p>
-{% endif %}
 
-<h2>Price history</h2>
-{% if price_history %}
-<table>
-  <thead><tr><th>Observed at</th><th>Price (BAM)</th></tr></thead>
-  <tbody>{% for p in price_history %}
-  <tr><td>{{ p.observed_at | local_time }}</td><td>{{ format_price(p.price_bam, 'BAM') }}</td></tr>
-  {% endfor %}</tbody>
-</table>
-{% else %}
-<p class="empty">No price history available.</p>
-{% endif %}
+  {# ---------------- Side: listing facts ---------------- #}
+  <aside class="detail-side">
+    <div class="price-box">
+      <div class="micro">Price</div>
+      <div class="big">{{ format_price(listing.price_bam, listing.currency or 'BAM') }}</div>
+      {% if price_drop %}
+      <div class="drop">↓ {{ format_price(price_drop, 'BAM') }} from {{ format_price(highest_price, 'BAM') }}</div>
+      {% endif %}
+      {% if best %}
+      <div class="meta" style="margin-top:6px">
+        Score <span class="score{{ ' score-deal' if best.final_score >= alert_score else '' }}">{{ '%.1f'|format(best.final_score) }}</span>
+        for {{ best.profile_name }}
+      </div>
+      {% endif %}
+      {% if listing.url %}
+      <a href="{{ listing.url }}" rel="noopener noreferrer nofollow" target="_blank" class="btn btn-primary btn-block">Open the ad on OLX ↗</a>
+      {% endif %}
+    </div>
+    <section class="panel" aria-labelledby="facts-h">
+      <div class="panel-head"><h2 id="facts-h">Listing</h2></div>
+      <table class="kv">
+        <tbody>
+          <tr><th>Location</th><td>{{ listing.location or '—' }}</td></tr>
+          <tr><th>Posted</th><td>{{ listing.posted_at|local_time if listing.posted_at else '—' }}</td></tr>
+          <tr><th>First seen</th><td>{{ listing.first_seen_at|local_time }}</td></tr>
+          <tr><th>Last seen</th><td>{{ listing.last_seen_at|local_time }}</td></tr>
+          <tr><th>In EUR</th><td class="num" style="text-align:left">{{ '%.0f EUR'|format(listing.total_price_normalized) if listing.total_price_normalized is not none else '—' }}</td></tr>
+          <tr><th>Status</th><td>{{ listing.status|capitalize }}</td></tr>
+          <tr><th>Ad number</th><td class="num" style="text-align:left">{{ listing.listing_id }}</td></tr>
+        </tbody>
+      </table>
+    </section>
+    {% if scores|length > 1 %}
+    <section class="panel" aria-labelledby="profiles-h">
+      <div class="panel-head"><h2 id="profiles-h">By profile</h2></div>
+      <table class="kv">
+        <tbody>{% for s in scores %}
+          <tr><th style="text-transform:none;letter-spacing:0;font-size:13px">{{ s.profile_name }}</th><td class="num">{{ '%.1f'|format(s.final_score) }}</td></tr>
+        {% endfor %}</tbody>
+      </table>
+    </section>
+    {% endif %}
+  </aside>
+</div>
+{% endblock %}
 
-<h2>Description</h2>
-{% if listing.description %}<p class="description">{{ listing.description }}</p>{% else %}<p class="empty">No description stored.</p>{% endif %}
+{% block scripts %}
+{% if chart and chart.changes %}
+<script>
+(function () {
+  var svg = document.getElementById('price-chart');
+  var tip = document.getElementById('chart-tip');
+  var hair = document.getElementById('crosshair');
+  var pts = JSON.parse(document.getElementById('chart-data').textContent);
+  var current = -1;
+
+  function show(i) {
+    current = i;
+    var p = pts[i], box = svg.getBoundingClientRect(), scale = box.width / svg.viewBox.baseVal.width;
+    hair.setAttribute('x1', p.x); hair.setAttribute('x2', p.x); hair.setAttribute('visibility', 'visible');
+    tip.firstChild.textContent = p.price;
+    tip.lastChild.textContent = ' from ' + p.at;
+    tip.hidden = false;
+    var left = p.x * scale + 12, top = p.y * scale - 10;
+    if (left + tip.offsetWidth > box.width) left = p.x * scale - tip.offsetWidth - 12;
+    var wrap = tip.offsetParent.getBoundingClientRect();
+    tip.style.left = (box.left - wrap.left + left) + 'px';
+    tip.style.top = (box.top - wrap.top + Math.max(top, 0)) + 'px';
+  }
+  function hide() { hair.setAttribute('visibility', 'hidden'); tip.hidden = true; }
+
+  svg.addEventListener('pointermove', function (e) {
+    var box = svg.getBoundingClientRect();
+    var x = (e.clientX - box.left) / box.width * svg.viewBox.baseVal.width;
+    var best = 0;
+    pts.forEach(function (p, i) { if (Math.abs(p.x - x) < Math.abs(pts[best].x - x)) best = i; });
+    show(best);
+  });
+  svg.addEventListener('pointerleave', hide);
+  svg.addEventListener('blur', hide);
+  svg.addEventListener('keydown', function (e) {
+    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+      e.preventDefault();
+      var i = current < 0 ? pts.length - 1 : current + (e.key === 'ArrowRight' ? 1 : -1);
+      show(Math.max(0, Math.min(pts.length - 1, i)));
+    }
+  });
+})();
+</script>
+{% endif %}
 {% endblock %}

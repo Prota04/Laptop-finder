@@ -1,7 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Not found{% endblock %}
 {% block content %}
-<h1>404 — Not found</h1>
-<p class="empty">{{ detail or 'The requested page does not exist.' }}</p>
-<p><a href="/deals">Back to deals</a></p>
+<div class="page-head"><h1>Not found</h1></div>
+<div class="empty">{{ detail or 'The requested page does not exist.' }} <a href="/deals">Back to deals</a></div>
 {% endblock %}

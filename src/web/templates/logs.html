@@ -1,33 +1,55 @@
 {% extends "base.html" %}
 {% set active = 'logs' %}
 {% block title %}Run Logs — Laptop Deal Tracker{% endblock %}
+{% macro problem(e) -%}
+  {%- set warn = e.lower().startswith('warning') -%}
+  <li><span class="badge badge-{{ 'warn' if warn else 'err' }}">{{ 'Warning' if warn else 'Error' }}</span> {{ e[8:].lstrip(': ') if warn else e }}</li>
+{%- endmacro %}
 {% block content %}
-<div class="header-action-row">
-  <h1>Recent run logs</h1>
-  <form method="post" action="/pipeline/run" style="margin:0;">
-    <button type="submit" class="btn btn-primary" onclick="this.disabled=true; this.innerText='Running check...'; this.form.submit();">⚡ Run Check Now</button>
-  </form>
+<div class="page-head">
+  <div>
+    <h1>Run log</h1>
+    <p class="meta sub">The most recent checks, newest first, with the warnings and errors each one reported.</p>
+  </div>
 </div>
+
 {% if runs %}
-<table>
-  <thead><tr><th>Started</th><th>Finished</th><th>Status</th><th>Fetched</th><th>New</th><th>Price changes</th><th>Deals ≥ threshold</th><th>Notifications</th><th>Problems</th></tr></thead>
-  <tbody>
-  {% for r in runs %}
-  <tr>
-    <td>{{ r.started_at | local_time }}</td>
-    <td>{{ r.finished_at | local_time }}</td>
-    <td class="{% if r.status in ('success','running') %}status-ok{% else %}status-bad{% endif %}">{{ r.status }}</td>
-    <td>{{ r.listings_fetched }}</td>
-    <td>{{ r.listings_new }}</td>
-    <td>{{ r.price_changes }}</td>
-    <td>{{ r.deals_above_threshold }}</td>
-    <td>{{ r.notifications_sent }}</td>
-    <td>{% if r.errors %}{{ r.errors | join('; ') }}{% else %}—{% endif %}</td>
-  </tr>
-  {% endfor %}
-  </tbody>
-</table>
+<div class="table-wrap tall">
+  <table class="data-table">
+    <thead>
+      <tr>
+        <th>Started</th><th>Finished</th><th>Status</th>
+        <th class="num">Fetched</th><th class="num">New</th><th class="num">Price changes</th>
+        <th class="num">At alert level</th><th class="num">Alerts sent</th><th>Problems</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for r in runs %}
+      <tr>
+        <td class="num" style="text-align:left">{{ r.started_at|local_time }}</td>
+        <td class="num" style="text-align:left">{{ r.finished_at|local_time if r.finished_at else '—' }}</td>
+        <td><span class="badge badge-{{ run_level(r.status) }}">{{ r.status }}</span></td>
+        <td class="num">{{ r.listings_fetched }}</td>
+        <td class="num">{{ r.listings_new }}</td>
+        <td class="num">{{ r.price_changes }}</td>
+        <td class="num">{{ r.deals_above_threshold }}</td>
+        <td class="num">{{ r.notifications_sent }}</td>
+        <td>
+          {% if r.errors %}
+          <ul class="problems">{% for e in r.errors[:2] %}{{ problem(e) }}{% endfor %}</ul>
+          {% if r.errors|length > 2 %}
+          <details><summary class="meta">{{ r.errors|length - 2 }} more</summary>
+            <ul class="problems">{% for e in r.errors[2:] %}{{ problem(e) }}{% endfor %}</ul>
+          </details>
+          {% endif %}
+          {% else %}<span class="muted">—</span>{% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
 {% else %}
-<p class="empty">No run logs yet.</p>
+<div class="empty">No run logs yet. Press Run Check to fetch listings now.</div>
 {% endif %}
 {% endblock %}

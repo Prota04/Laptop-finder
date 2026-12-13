@@ -2,24 +2,31 @@
 {% set active = 'settings' %}
 {% block title %}General Settings — Config Editor{% endblock %}
 {% block content %}
-<h1>General Settings</h1>
-
-<a href="/settings" class="btn btn-secondary" style="margin-bottom:1rem">← Back to Settings</a>
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/settings">Settings</a> / General</nav>
+<div class="page-head">
+  <div>
+    <h1>General Settings</h1>
+    <p class="meta sub">Saved to config.json; the new values apply from the next check.</p>
+  </div>
+</div>
 
 {% if errors %}
-<div class="alert alert-error">
-  <strong>Validation errors:</strong>
-  <ul>
-    {% for e in errors %}
-    <li>{{ e }}</li>
-    {% endfor %}
-  </ul>
+<div class="banner banner-err" role="alert">
+  <span class="icon" aria-hidden="true">!</span>
+  <div><strong>Validation errors:</strong> nothing was saved.
+    <ul>
+      {% for e in errors %}
+      <li>{{ e }}</li>
+      {% endfor %}
+    </ul>
+  </div>
 </div>
 {% endif %}
 
 <form method="post" action="/settings/general" class="config-form">
   <fieldset>
     <legend>Pipeline</legend>
+    <div class="fieldset-body">
     <div class="form-grid">
       <label>
         Check Interval (minutes)
@@ -27,10 +34,12 @@
                value="{{ form_data.get('check_interval_minutes', '') }}" required>
       </label>
     </div>
+    </div>
   </fieldset>
 
   <fieldset>
     <legend>Notification Thresholds</legend>
+    <div class="fieldset-body">
     <div class="form-grid">
       <label>
         Minimum Score (0–100)
@@ -53,10 +62,12 @@
                value="{{ form_data.get('cooldown_hours', '') }}">
       </label>
     </div>
+    </div>
   </fieldset>
 
   <fieldset>
     <legend>Location</legend>
+    <div class="fieldset-body">
     <p class="muted">Where you are. Leave the place empty to ignore location.
       Nearer ads earn more points through each profile's <em>Distance</em> weight.
       Distances are straight-line kilometres.</p>
@@ -84,11 +95,15 @@
                value="{{ form_data.get('location_radius_km', 50) }}">
       </label>
     </div>
+    </div>
   </fieldset>
 
-  <div class="form-actions">
-    <button type="submit" class="btn btn-primary">💾 Save Settings</button>
-    <a href="/settings" class="btn btn-secondary">Cancel</a>
+  <div class="form-footer">
+    <span class="meta">Nothing changes until you save.</span>
+    <div class="actions">
+      <a href="/settings" class="btn btn-secondary">Cancel</a>
+      <button type="submit" class="btn btn-primary">Save settings</button>
+    </div>
   </div>
 </form>
 {% endblock %}

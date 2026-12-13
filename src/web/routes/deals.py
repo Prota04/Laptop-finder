@@ -1,17 +1,77 @@
-"""GET /deals and GET /deals/{source}/{listing_id} (PRD §14 deal views)."""
+"""GET /deals, /deals/compare and /deals/{source}/{listing_id} (PRD §14 deal views)."""
 
 from __future__ import annotations
 
 import json
+import sqlite3
+from typing import Any
 
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import HTMLResponse
 
-from src.web.deal_queries import fetch_deals, fetch_profile_names, parse_specs
+from src.web.catalog import AGES, CatalogQuery, build_catalog
+from src.web.deal_queries import fetch_profile_names, humanize_age, parse_specs, storage_size
+from src.web.presenters import (
+    alert_score,
+    full_trust,
+    hardware_score,
+    price_chart,
+    query_url,
+    score_notes,
+    without_value,
+)
 
 router = APIRouter()
 
-_SORT_KEYS = {"score", "price", "age", "cpu_score", "gpu_score"}
+_SORT_KEYS = {"score", "price", "age", "cpu_score", "gpu_score", "performance", "ram", "confidence"}
+#: The direction a column sorts in when its header is first clicked.
+_FIRST_ORDER = {"price": "asc", "age": "asc"}
+#: How many listings the compare view puts side by side.
+MAX_COMPARE = 4
+
+
+def _sort_links(params: list[tuple[str, str]], sort_by: str, order: str) -> dict[str, dict]:
+    """For each sortable column: its link, and whether/how it is sorted now."""
+    links = {}
+    for key in _SORT_KEYS:
+        if key == sort_by:
+            next_order = "asc" if order == "desc" else "desc"
+        else:
+            next_order = _FIRST_ORDER.get(key, "desc")
+        links[key] = {
+            "url": query_url("/deals", params, sort_by=key, order=next_order),
+            "active": key == sort_by,
+            "order": order if key == sort_by else None,
+        }
+    return links
+
+
+def _chips(q: CatalogQuery, params: list[tuple[str, str]], facets: dict) -> list[dict[str, str]]:
+    """One removable chip per active filter."""
+    chips: list[dict[str, str]] = []
+
+    def add(label: str, *keys: str) -> None:
+        chips.append({"label": label, "url": query_url("/deals", params, **{k: None for k in keys})})
+
+    if q.confident_only:
+        add("Confident only", "confident")
+    if q.text:
+        add(f"“{q.text}”", "q")
+    if q.profile_name:
+        add(q.profile_name, "profile_name")
+    if q.min_score is not None:
+        add(f"Score ≥ {q.min_score:g}", "min_score")
+    if q.price_min is not None or q.price_max is not None:
+        lo = f"{q.price_min:g}" if q.price_min is not None else "0"
+        hi = f"{q.price_max:g}" if q.price_max is not None else "∞"
+        add(f"{lo}–{hi} BAM", "price_min", "price_max")
+    for facet in ("ram", "graphics", "condition"):
+        for opt in facets[facet]:
+            if opt["checked"]:
+                chips.append({"label": opt["label"], "url": without_value("/deals", params, facet, opt["value"])})
+    if q.max_age_days:
+        add(dict(AGES)[str(q.max_age_days)], "age")
+    return chips
 
 
 @router.get("/deals")
@@ -19,65 +79,44 @@ async def deals_page(
     request: Request,
     sort_by: str = Query("score"),
     order: str = Query("desc"),
-    profile_name: str | None = Query(None),
-    min_score: str = Query(""),
     limit: int = Query(100, ge=1, le=500),
 ):
     storage = request.app.state.storage
+    config = request.app.state.config
     if sort_by not in _SORT_KEYS:
         sort_by = "score"
     order = order.lower() if order.lower() in ("asc", "desc") else "desc"
-    try:  # the filter form submits an empty field as ""
-        minimum = float(min_score)
-    except ValueError:
-        minimum = None
+    params = [(k, v) for k, v in request.query_params.multi_items() if k != "limit"]
 
-    deals = fetch_deals(
-        storage,
-        sort_by=sort_by,
-        order=order,
-        profile_name=profile_name,
-        min_score=minimum,
-        limit=limit,
-    )
-    profiles = fetch_profile_names(storage)
+    q = CatalogQuery.from_params(params, sort_by=sort_by, order=order, limit=limit)
+    trust = full_trust(config)
+    catalog = build_catalog(storage, q, full_trust=trust)
 
     return request.app.state.templates.TemplateResponse(
         request,
         "deals.html",
         {
-                        "deals": deals,
-            "profiles": profiles,
+            **catalog,
+            "q": q,
+            "profiles": fetch_profile_names(storage),
+            "ages": AGES,
+            "sort": _sort_links(params, sort_by, order),
             "sort_by": sort_by,
             "order": order,
-            "profile_name": profile_name or "",
-            "min_score": "" if minimum is None else min_score,
+            "chips": _chips(q, params, catalog["facets"]),
+            "more_url": query_url("/deals", params, limit=min(limit + 100, 500)) if catalog["total"] > limit and limit < 500 else None,
+            "full_trust": trust,
+            "alert_score": alert_score(config),
             "format_price": request.app.state.format_price,
         },
     )
 
 
-@router.get("/deals/{source}/{listing_id}")
-async def deal_detail_page(request: Request, source: str, listing_id: str):
-    storage = request.app.state.storage
-    listing = storage.get_listing(listing_id, source=source)
-    if listing is None:
-        return HTMLResponse(
-            request.app.state.templates.get_template("404.html").render(
-                request=request, detail=f"Listing {source}/{listing_id} not found."
-            ),
-            status_code=404,
-        )
-
-    specs = parse_specs(listing.get("parsed_specs_json"))
-    cpu = specs.get("cpu") or {}
-    gpu = specs.get("gpu") or {}
-
-    # Latest score row per profile for this listing (read-only SQL on scores).
-    scores: list[dict] = []
+def _current_scores(storage: Any, source: str, listing_id: str) -> list[dict]:
+    """Latest score row per profile for a listing, best first."""
     try:
         conn = storage._require_conn()  # noqa: SLF001 — read-only reuse
-        conn.row_factory = __import__("sqlite3").Row
+        conn.row_factory = sqlite3.Row
         rows = conn.execute(
             """SELECT s.* FROM scores s
                JOIN (SELECT profile_name, MAX(id) AS max_id FROM scores
@@ -87,43 +126,142 @@ async def deal_detail_page(request: Request, source: str, listing_id: str):
                ORDER BY s.final_score DESC""",
             (source, listing_id),
         ).fetchall()
-        scores = [dict(r) for r in rows]
     except Exception:
-        scores = []
-
-    price_history = []
-    try:
-        price_history = [
-            {
-                "price_bam": p.price_bam,
-                "observed_at": p.observed_at.isoformat(timespec="seconds"),
-            }
-            for p in storage.get_price_history(listing_id, source=source)
-        ]
-    except Exception:
-        price_history = []
-
+        return []
+    scores = [dict(r) for r in rows]
     for s in scores:
         try:
             s["components"] = json.loads(s.get("components_json") or "[]")
         except ValueError:
             s["components"] = []
+        s["notes"] = score_notes(s.get("explanation"), s.get("confidence"))
+    return scores
 
-    from src.web.deal_queries import humanize_age
+
+def _price_history(storage: Any, source: str, listing_id: str) -> list[dict]:
+    try:
+        return [
+            {"price_bam": p.price_bam, "observed_at": p.observed_at.isoformat(timespec="seconds")}
+            for p in storage.get_price_history(listing_id, source=source)
+        ]
+    except Exception:
+        return []
+
+
+def _not_found(request: Request, detail: str) -> HTMLResponse:
+    return HTMLResponse(
+        request.app.state.templates.get_template("404.html").render(request=request, detail=detail),
+        status_code=404,
+    )
+
+
+def _compare_row(label: str, cells: list[str], values: list | None = None, *, lower_is_better: bool = False) -> dict:
+    """One matrix row; ``best`` holds the columns with the best known value."""
+    best: set[int] = set()
+    known = [v for v in (values or []) if v is not None]
+    if len(known) > 1 and max(known) != min(known):
+        target = min(known) if lower_is_better else max(known)
+        best = {i for i, v in enumerate(values or []) if v == target}
+    return {"label": label, "cells": cells, "best": best, "same": len(set(cells)) == 1}
+
+
+def _compare_rows(items: list[dict], format_price: Any, hardware_score: Any) -> list[dict]:
+    def name_and_score(part: dict, score: float | None, source: str | None) -> str:
+        return f"{part.get('normalized_name') or part.get('raw') or '—'} · {hardware_score(score, source)}"
+
+    def storage(specs: dict) -> str:
+        if not specs.get("storage_gb"):
+            return "—"
+        kind = specs.get("storage_type")
+        return f"{storage_size(specs['storage_gb'])} {kind if kind not in (None, 'unknown') else ''}".strip()
+
+    L = [it["listing"] for it in items]
+    S = [it["specs"] for it in items]
+    sc = [it["score"] for it in items]
+    src = [s.get("hardware_data_source") for s in sc]
+    return [
+        _compare_row("Price", [format_price(x.get("price_bam"), x.get("currency") or "BAM") for x in L],
+                     [x.get("price_bam") for x in L], lower_is_better=True),
+        _compare_row("Score", [f"{s['final_score']:.1f}" if s.get("final_score") is not None else "—" for s in sc],
+                     [s.get("final_score") for s in sc]),
+        _compare_row("CPU", [name_and_score(it["cpu"], s.get("nanoreview_cpu_score"), d) for it, s, d in zip(items, sc, src)],
+                     [s.get("nanoreview_cpu_score") for s in sc]),
+        _compare_row("Graphics", [name_and_score(it["gpu"], s.get("nanoreview_gpu_score"), d) for it, s, d in zip(items, sc, src)],
+                     [s.get("nanoreview_gpu_score") for s in sc]),
+        _compare_row("Memory", [f"{x['ram_gb']} GB {x.get('ram_type') or ''}".strip() if x.get("ram_gb") else "—" for x in S],
+                     [x.get("ram_gb") for x in S]),
+        _compare_row("Storage", [storage(x) for x in S], [x.get("storage_gb") for x in S]),
+        _compare_row("Screen", [f"{x['screen_size_inches']:g}″" if x.get("screen_size_inches") else "—" for x in S]),
+        _compare_row("Condition", [(x.get("condition") or "unknown").capitalize() for x in L]),
+        _compare_row("Location", [x.get("location") or "—" for x in L]),
+        _compare_row("Listed", [f"{it['age']} ago" if it["age"] else "—" for it in items]),
+        _compare_row("Confidence", [f"{(x.get('confidence') or 0) * 100:.0f}%" for x in L],
+                     [x.get("confidence") for x in L]),
+    ]
+
+
+@router.get("/deals/compare")
+async def compare_page(request: Request, ids: list[str] = Query(default=[], alias="id")):
+    """Up to four listings side by side, the best value in each row marked."""
+    storage = request.app.state.storage
+    items: list[dict] = []
+    for ref in dict.fromkeys(ids):  # keep order, drop repeats
+        source, _, listing_id = ref.partition("/")
+        listing = storage.get_listing(listing_id, source=source) if listing_id else None
+        if listing is None:
+            continue
+        specs = parse_specs(listing.get("parsed_specs_json"))
+        scores = _current_scores(storage, source, listing_id)
+        items.append({
+            "ref": ref, "listing": listing, "specs": specs,
+            "cpu": specs.get("cpu") or {}, "gpu": specs.get("gpu") or {},
+            "score": scores[0] if scores else {},
+            "age": humanize_age(listing.get("posted_at") or listing.get("first_seen_at")),
+        })
+        if len(items) == MAX_COMPARE:
+            break
+    return request.app.state.templates.TemplateResponse(
+        request,
+        "deal_compare.html",
+        {
+            "items": items,
+            "rows": _compare_rows(items, request.app.state.format_price, hardware_score),
+            "max_compare": MAX_COMPARE,
+            "asked": len(ids),
+            "format_price": request.app.state.format_price,
+        },
+    )
+
+
+@router.get("/deals/{source}/{listing_id}")
+async def deal_detail_page(request: Request, source: str, listing_id: str):
+    storage = request.app.state.storage
+    config = request.app.state.config
+    listing = storage.get_listing(listing_id, source=source)
+    if listing is None:
+        return _not_found(request, f"Listing {source}/{listing_id} not found.")
+
+    specs = parse_specs(listing.get("parsed_specs_json"))
+    price_history = _price_history(storage, source, listing_id)
+    highest = max((p["price_bam"] for p in price_history if p["price_bam"] is not None), default=None)
+    price = listing.get("price_bam")
 
     return request.app.state.templates.TemplateResponse(
         request,
         "deal_detail.html",
         {
-                        "listing": listing,
+            "listing": listing,
             "specs": specs,
-            "cpu": cpu,
-            "gpu": gpu,
-            "scores": scores,
+            "cpu": specs.get("cpu") or {},
+            "gpu": specs.get("gpu") or {},
+            "scores": _current_scores(storage, source, listing_id),
             "price_history": price_history,
-            "age_display": humanize_age(
-                listing.get("posted_at") or listing.get("first_seen_at")
-            ),
+            "chart": price_chart(price_history),
+            "price_drop": (highest - price) if highest and price is not None and price < highest else None,
+            "highest_price": highest,
+            "age_display": humanize_age(listing.get("posted_at") or listing.get("first_seen_at")),
+            "full_trust": full_trust(config),
+            "alert_score": alert_score(config),
             "format_price": request.app.state.format_price,
         },
     )
