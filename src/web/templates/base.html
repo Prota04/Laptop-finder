@@ -4,31 +4,48 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}OLX Laptop Deal Tracker{% endblock %}</title>
-  <link rel="stylesheet" href="{{ url_for('static', path='style.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', path='style.css') }}?v={{ static_version() }}">
 </head>
 <body>
-  <nav class="navbar">
-    <span class="brand">🖥️ Laptop Deal Tracker</span>
-    <a href="/" class="{% if active == 'dashboard' %}current{% endif %}">Dashboard</a>
-    <a href="/deals" class="{% if active == 'deals' %}current{% endif %}">Deals</a>
-    <a href="/profiles" class="{% if active == 'profiles' %}current{% endif %}">Profiles</a>
-    <a href="/logs" class="{% if active == 'logs' %}current{% endif %}">Logs</a>
-    <a href="/settings" class="{% if active == 'settings' %}current{% endif %}">Settings</a>
-    <form method="post" action="/pipeline/run" class="nav-run-form">
-      <button type="submit" class="btn btn-sm btn-run" onclick="this.disabled=true; this.innerText='Running check...'; this.form.submit();">⚡ Run Check</button>
+  <header class="topbar">
+    <a class="brand" href="/"><span class="mark" aria-hidden="true">LD</span>Laptop Deal Tracker</a>
+    <nav class="nav" aria-label="Main">
+      {% for key, href, label in [('dashboard', '/', 'Dashboard'), ('deals', '/deals', 'Deals'), ('profiles', '/profiles', 'Profiles'), ('logs', '/logs', 'Logs'), ('settings', '/settings', 'Settings')] %}
+      <a href="{{ href }}" class="{{ 'current' if active == key else '' }}"{% if active == key %} aria-current="page"{% endif %}>{{ label }}</a>
+      {% endfor %}
+    </nav>
+    <form method="post" action="/pipeline/run" class="run-form">
+      <button type="submit" class="btn btn-primary btn-sm" onclick="this.disabled=true; this.innerText='Running check…'; this.form.submit();">Run Check</button>
     </form>
-  </nav>
-  <main class="content">
+  </header>
+
+  {% set st = system_status() %}
+  <div class="statusbar" role="status">
+    <span class="item"><span class="dot {{ 'dot-ok' if st.monitor_on else 'dot-off' }}"></span>Monitoring: <strong>{{ st.monitor }}</strong>
+      {% if st.next_check %}<span>· next {{ st.next_check|local_time }}</span>{% endif %}</span>
+    {% if st.last_run %}
+    <span class="item"><span class="dot dot-{{ st.last_level }}"></span>Last run: <strong>{{ st.last_run.status }}</strong> {{ st.last_run.started_at|local_time }}
+      <span>· {{ st.last_run.listings_new }} new</span></span>
+    {% else %}
+    <span class="item"><span class="dot dot-off"></span>No runs yet</span>
+    {% endif %}
+    {% if st.active is not none %}
+    <span class="item"><strong class="num">{{ st.active }}</strong> active listings</span>
+    {% endif %}
+  </div>
+
+  <main class="page">
     {% set flash_msg = flash if flash is defined and flash else (request.query_params.get('flash') if request else '') %}
     {% set error_msg = error if error is defined and error else (request.query_params.get('error') if request else '') %}
     {% if flash_msg %}
-    <div class="alert alert-success">{{ flash_msg }}</div>
+    <div class="banner banner-ok" role="status"><span class="icon" aria-hidden="true">✓</span><div>{{ flash_msg }}</div></div>
     {% endif %}
     {% if error_msg %}
-    <div class="alert alert-error">{{ error_msg }}</div>
+    <div class="banner banner-err" role="alert"><span class="icon" aria-hidden="true">!</span><div>{{ error_msg }}</div></div>
     {% endif %}
     {% block content %}{% endblock %}
   </main>
-  <footer class="footer">OLX Laptop Deal Tracker</footer>
+  <footer class="footer">OLX Laptop Deal Tracker · scores are estimates from the ad text and benchmark tables; check the ad before buying.</footer>
+  {% block scripts %}{% endblock %}
 </body>
 </html>

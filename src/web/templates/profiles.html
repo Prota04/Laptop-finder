@@ -2,24 +2,50 @@
 {% set active = 'profiles' %}
 {% block title %}Profiles — Laptop Deal Tracker{% endblock %}
 {% block content %}
-<h1>Search profiles</h1>
+<div class="page-head">
+  <div>
+    <h1>Search profiles</h1>
+    <p class="meta sub">Each profile filters the listings and scores the rest by its own weights.</p>
+  </div>
+  <div class="head-actions"><a href="/settings/profiles" class="btn btn-secondary">Edit profiles</a></div>
+</div>
+
 {% if profiles %}
-<table>
-  <thead><tr><th>Name</th><th>Status</th><th>Description</th><th>Notify min score</th><th>Weights</th><th>Filters</th></tr></thead>
-  <tbody>
+<div class="sheet-grid">
   {% for p in profiles %}
-  <tr>
-    <td>{{ p.name }}</td>
-    <td>{{ 'active' if p.active else 'inactive' }}</td>
-    <td>{{ p.description or '—' }}</td>
-    <td>{{ p.notify_min_score if p.notify_min_score is not none else '—' }}</td>
-    <td>{% for k, v in p.weights.items() %}{{ k }}: {{ v }}{% if not loop.last %}, {% endif %}{% endfor %}</td>
-    <td>{% for k, v in p.filters.items() %}{{ k }}={{ v }}{% if not loop.last %}; {% endif %}{% endfor %}</td>
-  </tr>
+  <section class="panel" aria-labelledby="profile-{{ loop.index }}">
+    <div class="panel-head">
+      <h2 id="profile-{{ loop.index }}">{{ p.name }}</h2>
+      <span>
+        <span class="badge {{ 'badge-ok' if p.active else '' }}">{{ 'Active' if p.active else 'Inactive' }}</span>
+        <a href="/settings/profiles/{{ p.name|urlencode }}/edit" class="btn btn-ghost btn-sm">Edit</a>
+      </span>
+    </div>
+    {% if p.description %}<div class="panel-body meta" style="border-bottom:1px solid var(--border)">{{ p.description }}</div>{% endif %}
+    <table class="kv">
+      <tbody>
+        <tr><th>Best deal means</th><td>{{ mode_labels.get(p.mode, p.mode) if p.mode else '—' }}</td></tr>
+        <tr><th>Alert from score</th><td class="num" style="text-align:left">{{ '%g'|format(p.notify_min_score) if p.notify_min_score is not none else 'As in general settings' }}</td></tr>
+        <tr><th>Must have</th><td>
+          {% set parts = filter_summary(p.filters) %}
+          {% if parts %}<div class="chips">{% for x in parts %}<span class="chip">{{ x }}</span>{% endfor %}</div>{% else %}<span class="muted">No filters</span>{% endif %}
+        </td></tr>
+      </tbody>
+    </table>
+    <table class="data-table breakdown" style="border-top:1px solid var(--border)">
+      <thead><tr><th>Weight</th><th style="width:50%"><span class="sr-only">Bar</span></th><th class="num">Share</th></tr></thead>
+      <tbody>
+        {% for label, share in weight_shares(p.weights) %}
+        <tr><td>{{ label }}</td><td><div class="bar"><span style="width: {{ share }}%"></span></div></td><td class="num">{{ '%.0f'|format(share) }}%</td></tr>
+        {% else %}
+        <tr><td colspan="3" class="muted">No weights set.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
   {% endfor %}
-  </tbody>
-</table>
+</div>
 {% else %}
-<p class="empty">No profiles configured.</p>
+<div class="empty">No profiles configured. <a href="/settings/profiles/new">Create one</a>.</div>
 {% endif %}
 {% endblock %}
