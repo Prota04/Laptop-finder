@@ -1,52 +1,69 @@
 {% extends "base.html" %}
 {% set active = 'settings' %}
 {% block title %}Settings — Laptop Deal Tracker{% endblock %}
+{% macro secret(v) %}{% if 'masked' in v %}<span class="badge badge-ok">Set</span> <span class="meta">value masked</span>{% else %}<span class="badge badge-warn">Not set</span>{% endif %}{% endmacro %}
+{% macro yes_no(v) %}{% if v %}<span class="badge badge-ok">Yes</span>{% else %}<span class="badge">No</span>{% endif %}{% endmacro %}
 {% block content %}
-<h1>Settings</h1>
-
-<div class="toolbar">
-  <a href="/settings/profiles" class="btn btn-primary">📝 Edit Profiles</a>
-  <a href="/settings/general" class="btn btn-secondary">⚙ Edit General Settings</a>
+<div class="page-head">
+  <div>
+    <h1>Settings</h1>
+    <p class="meta sub">What the tracker runs with. Edit the profiles or the general settings to change it.</p>
+  </div>
+  <div class="head-actions">
+    <a href="/settings/profiles" class="btn btn-primary">Edit profiles</a>
+    <a href="/settings/general" class="btn btn-secondary">Edit general settings</a>
+  </div>
 </div>
 
 {% if summary %}
-<h2>General</h2>
-<table><tbody>
-<tr><th>App</th><td>{{ summary.app_name }} v{{ summary.version }}</td></tr>
-<tr><th>Check interval</th><td>every {{ summary.check_interval_minutes }} minutes</td></tr>
-<tr><th>Currency / timezone</th><td>{{ summary.currency }} / {{ summary.timezone }}</td></tr>
-<tr><th>Database path</th><td>{{ summary.database_path }}</td></tr>
-<tr><th>NanoReview enabled</th><td>{{ summary.nanoreview_enabled }}</td></tr>
-<tr><th>Default profile</th><td>{{ summary.default_profile }}</td></tr>
-<tr><th>Location</th><td>{{ summary.location }}</td></tr>
-</tbody></table>
+<div class="sheet-grid">
+  <section class="panel" aria-labelledby="general-h">
+    <div class="panel-head"><h2 id="general-h">General</h2><a href="/settings/general" class="meta">Edit</a></div>
+    <table class="kv"><tbody>
+      <tr><th>App</th><td>{{ summary.app_name }} v{{ summary.version }}</td></tr>
+      <tr><th>Check interval</th><td>Every {{ summary.check_interval_minutes }} minutes</td></tr>
+      <tr><th>Currency / timezone</th><td>{{ summary.currency }} / {{ summary.timezone }}</td></tr>
+      <tr><th>Location</th><td>{{ summary.location }}</td></tr>
+      <tr><th>Default profile</th><td>{{ summary.default_profile }}</td></tr>
+      <tr><th>NanoReview lookups</th><td>{{ yes_no(summary.nanoreview_enabled) }}</td></tr>
+      <tr><th>Database</th><td class="meta" style="word-break:break-all">{{ summary.database_path }}</td></tr>
+    </tbody></table>
+  </section>
 
-<h2>Config sources (enabled)</h2>
-{% if summary.enabled_sources %}
-<table><thead><tr><th>Name</th><th>Adapter</th><th>Category</th></tr></thead><tbody>
-{% for s in summary.enabled_sources %}<tr><td>{{ s.name }}</td><td>{{ s.adapter }}</td><td>{{ s.category }}</td></tr>{% endfor %}
-</tbody></table>
-{% else %}<p class="empty">No enabled sources configured.</p>{% endif %}
+  <section class="panel" aria-labelledby="notify-h">
+    <div class="panel-head"><h2 id="notify-h">Notification thresholds</h2><a href="/settings/general" class="meta">Edit</a></div>
+    <table class="kv"><tbody>
+      <tr><th>Enabled</th><td>{{ yes_no(summary.notification.enabled) }}</td></tr>
+      <tr><th>Minimum score</th><td class="num" style="text-align:left">{{ summary.notification.minimum_score }}</td></tr>
+      <tr><th>Min CPU / GPU benchmark</th><td class="num" style="text-align:left">{{ summary.notification.minimum_nanoreview_cpu_score if summary.notification.minimum_nanoreview_cpu_score is not none else '—' }} / {{ summary.notification.minimum_nanoreview_gpu_score if summary.notification.minimum_nanoreview_gpu_score is not none else '—' }}</td></tr>
+      <tr><th>Only new listings</th><td>{{ yes_no(summary.notification.notify_only_new_listings) }}</td></tr>
+      <tr><th>Price drops</th><td>{{ yes_no(summary.notification.notify_price_drops) }} <span class="meta">from {{ summary.notification.min_price_drop_percent }}%</span></td></tr>
+      <tr><th>Max per run / cooldown</th><td class="num" style="text-align:left">{{ summary.notification.max_notifications_per_run }} / {{ summary.notification.cooldown_hours }} h</td></tr>
+      <tr><th>Channels</th><td>{{ summary.notification.channels|join(', ') }}</td></tr>
+    </tbody></table>
+  </section>
 
-<h2>Notification thresholds</h2>
-<table><tbody>
-<tr><th>Enabled</th><td>{{ summary.notification.enabled }}</td></tr>
-<tr><th>Minimum score</th><td>{{ summary.notification.minimum_score }}</td></tr>
-<tr><th>Min NanoReview CPU / GPU score</th><td>{{ summary.notification.minimum_nanoreview_cpu_score if summary.notification.minimum_nanoreview_cpu_score is not none else '—' }} / {{ summary.notification.minimum_nanoreview_gpu_score if summary.notification.minimum_nanoreview_gpu_score is not none else '—' }}</td></tr>
-<tr><th>Only new listings</th><td>{{ summary.notification.notify_only_new_listings }}</td></tr>
-<tr><th>Price-drop notifications</th><td>{{ summary.notification.notify_price_drops }} (≥ {{ summary.notification.min_price_drop_percent }}%)</td></tr>
-<tr><th>Max per run / cooldown</th><td>{{ summary.notification.max_notifications_per_run }} / {{ summary.notification.cooldown_hours }} h</td></tr>
-<tr><th>Channels</th><td>{{ summary.notification.channels | join(', ') }}</td></tr>
-</tbody></table>
+  <section class="panel" aria-labelledby="sources-h">
+    <div class="panel-head"><h2 id="sources-h">Sources</h2><span class="meta">Enabled in config.json</span></div>
+    {% if summary.enabled_sources %}
+    <table class="data-table">
+      <thead><tr><th>Name</th><th>Adapter</th><th>Category</th></tr></thead>
+      <tbody>{% for s in summary.enabled_sources %}<tr><td>{{ s.name }}</td><td>{{ s.adapter }}</td><td>{{ s.category }}</td></tr>{% endfor %}</tbody>
+    </table>
+    {% else %}<div class="panel-body muted">No enabled sources configured.</div>{% endif %}
+  </section>
 
-<h2>Telegram credentials (masked)</h2>
-<table><tbody>
-<tr><th>Bot token env var</th><td>{{ summary.telegram.bot_token_env }}</td></tr>
-<tr><th>Chat id env var</th><td>{{ summary.telegram.chat_id_env }}</td></tr>
-<tr><th>Bot token</th><td>{{ summary.telegram.bot_token }}</td></tr>
-<tr><th>Chat id</th><td>{{ summary.telegram.chat_id }}</td></tr>
-</tbody></table>
+  <section class="panel" aria-labelledby="tg-h">
+    <div class="panel-head"><h2 id="tg-h">Telegram credentials</h2><span class="meta">Masked; read from the environment</span></div>
+    <table class="kv"><tbody>
+      <tr><th>Bot token variable</th><td><code>{{ summary.telegram.bot_token_env }}</code></td></tr>
+      <tr><th>Chat id variable</th><td><code>{{ summary.telegram.chat_id_env }}</code></td></tr>
+      <tr><th>Bot token</th><td>{{ secret(summary.telegram.bot_token) }}</td></tr>
+      <tr><th>Chat id</th><td>{{ secret(summary.telegram.chat_id) }}</td></tr>
+    </tbody></table>
+  </section>
+</div>
 {% else %}
-<p class="empty">No configuration loaded.</p>
+<div class="empty">No configuration loaded. Settings appear here once the tracker runs with a config.json.</div>
 {% endif %}
 {% endblock %}

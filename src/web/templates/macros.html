@@ -1,0 +1,49 @@
+{# One listing as a dense table row; turns into a card under 768px. #}
+{% macro deal_row(d, full_trust, alert_score, compare=false, explain=false) -%}
+{% set conf_level = confidence_level(d.confidence, full_trust) %}
+<tr>
+  {% if compare %}<td class="check">
+    <label><input type="checkbox" name="id" value="{{ d.source }}/{{ d.listing_id }}" form="compare" aria-label="Compare {{ d.title }}"></label>
+  </td>{% endif %}
+  <td class="num" data-label="Score">
+    <span class="score{{ ' score-deal' if d.final_score is not none and d.final_score >= alert_score else '' }}"
+          title="{{ d.explanation or '' }}">{{ "%.1f"|format(d.final_score) if d.final_score is not none else "—" }}</span>
+  </td>
+  <td class="title-cell">
+    <a href="/deals/{{ d.source }}/{{ d.listing_id }}" class="clamp-2">{{ d.title }}</a>
+    <div class="meta one-line">
+      {% if d.is_new %}<span class="badge badge-new">New</span> {% endif %}
+      {{ (d.condition or 'unknown')|capitalize }}{% if d.location %} · {{ d.location }}{% endif %}
+    </div>
+    {% if explain and d.explanation %}<div class="meta clamp-2" style="margin-top:2px">{{ d.explanation }}</div>{% endif %}
+  </td>
+  <td class="spec" data-label="CPU">
+    <div class="one-line" title="{{ d.cpu_name or '' }}">{{ d.cpu_name or "—" }}</div>
+    <div class="meta num" style="text-align:left">{{ hardware_score(d.nanoreview_cpu_score, d.hardware_data_source) }}</div>
+  </td>
+  <td class="spec" data-label="GPU">
+    <div class="one-line" title="{{ d.gpu_name or '' }}">{{ d.gpu_name or "—" }}</div>
+    <div class="meta num" style="text-align:left">{{ hardware_score(d.nanoreview_gpu_score, d.hardware_data_source) }}</div>
+  </td>
+  <td class="spec mem" data-label="RAM · Storage">
+    <div class="one-line">{{ d.ram_display or "— RAM" }}</div>
+    <div class="one-line">{{ d.storage_display or "— storage" }}</div>
+  </td>
+  <td class="num" data-label="Performance">{{ hardware_score(d.performance_score, d.hardware_data_source) }}</td>
+  <td class="num" data-label="Confidence">
+    {% if d.confidence is not none %}<span class="conf conf-{{ conf_level }}">{{ "%.0f"|format(d.confidence * 100) }}%</span>{% else %}—{% endif %}
+  </td>
+  <td class="num" data-label="Age">{{ d.age_display or "—" }}</td>
+  <td class="buy">
+    <div class="buy-inner">
+      <div class="price-col">
+        <div class="price num">{{ format_price(d.price_bam, d.currency or "BAM") }}</div>
+        {% if d.price_drop %}
+        <div class="drop" title="Was {{ format_price(d.price_drop.was, 'BAM') }}">↓ {{ "%.0f"|format(d.price_drop.amount) }} ({{ "%.0f"|format(d.price_drop.percent) }}%)</div>
+        {% endif %}
+      </div>
+      {% if d.url %}<a href="{{ d.url }}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">Open ↗</a>{% endif %}
+    </div>
+  </td>
+</tr>
+{%- endmacro %}

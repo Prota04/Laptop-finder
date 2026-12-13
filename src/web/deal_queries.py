@@ -24,6 +24,7 @@ __all__ = [
     "count_notifications_recent",
     "parse_specs",
     "humanize_age",
+    "storage_size",
 ]
 
 #: Columns exposed by every deal row (PRD §14 dashboard table + detail page).
@@ -52,7 +53,9 @@ SELECT
     s.hardware_data_source,
     s.explanation,
     s.components_json,
-    s.scored_at
+    s.scored_at,
+    (SELECT MAX(p.price_bam) FROM price_history p
+      WHERE p.source = l.source AND p.listing_id = l.listing_id) AS highest_price
 FROM listings l
 JOIN scores s ON s.id = (
     SELECT s2.id
@@ -76,6 +79,9 @@ _SORT_COLUMNS: dict[str, str] = {
     "age": "-julianday(COALESCE(l.posted_at, l.first_seen_at))",
     "cpu_score": "s.nanoreview_cpu_score",
     "gpu_score": "s.nanoreview_gpu_score",
+    "performance": "s.performance_score",
+    "ram": "json_extract(l.parsed_specs_json, '$.ram_gb')",
+    "confidence": "s.confidence",
 }
 
 
@@ -129,12 +135,12 @@ def fetch_deals(
     profile_name: str | None = None,
     min_score: float | None = None,
     include_inactive: bool = False,
-    limit: int = 100,
+    limit: int | None = 100,
 ) -> list[dict[str, Any]]:
     """Each listing with its current score, sorted server-side.
 
     Without ``profile_name``, a listing scored by several profiles is shown
-    with its best score.
+    with its best score. ``limit=None`` returns every match.
 
     Returns fully-materialised dicts (specs parsed, age humanized) ready for
     template rendering. Empty DB → empty list.
@@ -162,7 +168,7 @@ def fetch_deals(
     if not include_inactive:
         where_parts.append("l.is_active = 1")
     where = ("WHERE " + " AND ".join(where_parts)) if where_parts else ""
-    params.append(max(1, min(int(limit), 500)))
+    params.append(-1 if limit is None else max(1, min(int(limit), 500)))
 
     sql = _DEAL_SELECT.format(
         profile_filter=profile_filter, where=where, order=sort_col, direction=direction
@@ -188,8 +194,16 @@ def fetch_deals(
         d["storage_display"] = _storage_display(specs)
         d["age_display"] = humanize_age(d.get("posted_at") or d.get("first_seen_at"), now)
         d["is_new"] = str(d["first_seen_at"]) >= (now - timedelta(days=1)).isoformat()
+        d["price_drop"] = _price_drop(d.get("price_bam"), d.get("highest_price"))
         deals.append(d)
     return deals
+
+
+def _price_drop(price: float | None, highest: float | None) -> dict[str, float] | None:
+    """How far the price is below the highest one seen, or None."""
+    if price is None or highest is None or price >= highest or highest <= 0:
+        return None
+    return {"was": highest, "amount": highest - price, "percent": (highest - price) / highest * 100}
 
 
 def _ram_display(specs: dict[str, Any]) -> str | None:
@@ -204,7 +218,17 @@ def _storage_display(specs: dict[str, Any]) -> str | None:
     if gb is None:
         return None
     kind = specs.get("storage_type") or ""
-    return f"{gb} GB {kind}".strip()
+    if kind == "unknown":
+        kind = ""
+    return f"{storage_size(gb)} {kind}".strip()
+
+
+def storage_size(gb: int | float) -> str:
+    """'512 GB', '1 TB', '1.5 TB': ads give 1 TB as 1000 or 1024 GB."""
+    if gb < 1000:
+        return f"{gb:g} GB"
+    tb = gb / 1024 if gb % 256 == 0 else gb / 1000
+    return f"{round(tb, 1):g} TB"
 
 
 def parse_specs(raw: Any) -> dict[str, Any]:

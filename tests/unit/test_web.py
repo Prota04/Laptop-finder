@@ -690,3 +690,167 @@ async def test_settings_general_unknown_place(tmp_path, storage, base_config_dic
 async def test_profile_form_has_a_distance_weight(client):
     r = await client.get("/settings/profiles/new")
     assert 'name="weight_distance"' in r.text
+
+
+# --------------------------------------------------------------------------- #
+# Deals catalog: facets, sorting, compare, detail (DESIGN.md redesign)
+# --------------------------------------------------------------------------- #
+
+
+def _second_deal(storage: Storage, *, title: str = "ASUS TUF Gaming RTX 3050 16GB 1TB", score: float = 70.0) -> None:
+    """A gaming laptop scored lower than the seeded ThinkPad."""
+    now = datetime.now(timezone.utc)
+    storage.upsert_listing(Listing(
+        listing_id="L3", source="olx_ba", title=title, price=1400.0, currency="BAM", condition="new",
+        parsed_specs=ParsedSpecs(
+            cpu=CpuSpecs(normalized_name="Intel Core i5-12450H"),
+            gpu=GpuSpecs(normalized_name="NVIDIA GeForce RTX 3050 Laptop", gpu_type="dedicated", is_dedicated=True),
+            ram_gb=32, storage_gb=1024, storage_type="SSD",
+        ),
+        posted_at=now - timedelta(days=4), first_seen_at=now - timedelta(days=4), last_seen_at=now,
+        confidence=0.4,
+    ))
+    storage.save_score(ScoreResult(
+        listing_id="L3", profile_name=PROFILE, final_score=score, confidence=0.4,
+        filter_outcome=FilterOutcome(profile_name=PROFILE, passed=True),
+        nanoreview_cpu_score=70.0, nanoreview_gpu_score=45.0, hardware_data_source="offline_table",
+        explanation="GPU score is weak or missing. Score lowered from 80 to 70: confidence is only 40%.",
+        scored_at=now,
+    ), source="olx_ba")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "query, shown, hidden",
+    [
+        ({"graphics": "dedicated"}, ["ASUS TUF"], [TITLE]),
+        ({"graphics": "integrated"}, [TITLE], ["ASUS TUF"]),
+        ({"ram": "gt32"}, [], [TITLE, "ASUS TUF"]),
+        ({"ram": "24-32"}, ["ASUS TUF"], [TITLE]),
+        ({"condition": "used"}, [TITLE], ["ASUS TUF"]),
+        ({"price_max": "1000"}, [TITLE], ["ASUS TUF"]),
+        ({"price_min": "1000", "price_max": ""}, ["ASUS TUF"], [TITLE]),
+        ({"confident": "1"}, [TITLE], ["ASUS TUF"]),
+        ({"q": "thinkpad"}, [TITLE], ["ASUS TUF"]),
+        ({"q": "RTX 3050"}, ["ASUS TUF"], [TITLE]),  # matches the GPU name
+        ({"age": "1"}, [TITLE], ["ASUS TUF"]),
+    ],
+)
+async def test_deals_facets_narrow_the_results(client, storage, query, shown, hidden):
+    _second_deal(storage)
+    r = await client.get("/deals", params=query)
+    assert r.status_code == 200
+    for title in shown:
+        assert title in r.text
+    for title in hidden:
+        assert title not in r.text
+    if not shown:
+        assert "No deals found" in r.text
+
+
+@pytest.mark.asyncio
+async def test_facet_counts_ignore_their_own_choice(client, storage):
+    """Ticking 'Dedicated GPU' still shows how many integrated ones there are."""
+    from bs4 import BeautifulSoup
+
+    _second_deal(storage)
+    r = await client.get("/deals", params={"graphics": "dedicated", "condition": "used"})
+    page = BeautifulSoup(r.text, "lxml")
+
+    def count(name, value):
+        box = page.select_one(f'input[name="{name}"][value="{value}"]')
+        return int(box.find_parent("label").select_one(".count").text)
+
+    assert count("graphics", "integrated") == 1  # the used ThinkPad
+    assert count("graphics", "dedicated") == 0   # no used gaming laptop
+    assert count("condition", "new") == 1        # the new gaming laptop, dedicated GPU
+    assert "Hides 0 with confidence under 60%" in r.text  # the unsure laptop is not in this slice
+
+
+@pytest.mark.asyncio
+async def test_sort_headers_toggle_and_keep_the_filters(client):
+    from bs4 import BeautifulSoup
+
+    r = await client.get("/deals", params={"q": "thinkpad", "sort_by": "price", "order": "asc"})
+    links = {a.text.strip("▲▼↕ \n"): a["href"] for a in BeautifulSoup(r.text, "lxml").select("a.sort-link")}
+    assert "sort_by=price" in links["Price"] and "order=desc" in links["Price"]  # flips the active column
+    assert "order=desc" in links["Score"]  # a new column starts high to low
+    assert "order=asc" in links["Age"]     # ...except age and price, newest/cheapest first
+    assert all("q=thinkpad" in href for href in links.values())
+
+
+@pytest.mark.asyncio
+async def test_active_filters_show_as_removable_chips(client):
+    from bs4 import BeautifulSoup
+
+    r = await client.get("/deals", params=[("graphics", "integrated"), ("ram", "12-16"), ("confident", "1")])
+    chips = {a.text.replace("×", "").replace("remove", "").strip(): a["href"]
+             for a in BeautifulSoup(r.text, "lxml").select("a.chip")}
+    assert set(chips) == {"Confident only", "Integrated", "12–16 GB"}
+    assert "graphics=" not in chips["Integrated"] and "ram=12-16" in chips["Integrated"]
+    assert "Filters (Active: 3)" in r.text
+
+
+@pytest.mark.asyncio
+async def test_price_drop_is_shown_in_the_list_and_on_the_detail_page(client, storage):
+    conn = storage._require_conn()  # an earlier, higher price
+    conn.execute(
+        "INSERT INTO price_history(source, listing_id, price_bam, observed_at) VALUES (?, ?, ?, ?)",
+        ("olx_ba", "L1", 1000.0, "2020-01-01T00:00:00+00:00"),
+    )
+    conn.commit()
+    listing = await client.get("/deals")
+    assert "↓ 100 (10%)" in listing.text
+    detail = await client.get("/deals/olx_ba/L1")
+    assert "↓ 100 BAM from 1000 BAM" in detail.text
+    assert 'id="price-chart"' in detail.text and "1 change since" in detail.text
+
+
+@pytest.mark.asyncio
+async def test_detail_page_tags_each_reason_and_adds_up_the_points(client, storage):
+    _second_deal(storage)
+    r = await client.get("/deals/olx_ba/L3")
+    assert r.status_code == 200
+    assert "Warning</span><span>GPU score is weak or missing.</span>" in r.text.replace("\n", "")
+    assert "Unchanged at" in r.text  # one price: a sentence, not a chart
+    assert 'id="price-chart"' not in r.text
+
+
+@pytest.mark.asyncio
+async def test_compare_puts_listings_side_by_side(client, storage):
+    from bs4 import BeautifulSoup
+
+    _second_deal(storage)
+    r = await client.get("/deals/compare", params=[("id", "olx_ba/L1"), ("id", "olx_ba/L3"), ("id", "olx_ba/nope")])
+    assert r.status_code == 200
+    page = BeautifulSoup(r.text, "lxml")
+    assert [th.text.strip() for th in page.select("thead th")[1:]] == [TITLE, "ASUS TUF Gaming RTX 3050 16GB 1TB"]
+    rows = {tr.th.text.strip(): tr for tr in page.select("tbody tr")}
+    best = lambda label: [i for i, td in enumerate(rows[label].select("td")) if "best" in td.get("class", [])]
+    assert best("Price") == [0]    # cheaper ThinkPad
+    assert best("Score") == [0]
+    assert best("Memory") == [1]   # 32 GB beats 16 GB
+    assert "1 TB SSD" in rows["Storage"].text
+
+
+@pytest.mark.asyncio
+async def test_compare_needs_two_listings(client):
+    r = await client.get("/deals/compare", params={"id": "olx_ba/L1"})
+    assert r.status_code == 200
+    assert "Tick two to four listings" in r.text
+
+
+@pytest.mark.asyncio
+async def test_every_page_shows_the_status_strip(client):
+    for path in ["/", "/deals", "/profiles", "/logs", "/settings", "/deals/olx_ba/L1"]:
+        r = await client.get(path)
+        assert 'class="statusbar"' in r.text, path
+        assert "Last run:" in r.text and "active listings" in r.text, path
+
+
+@pytest.mark.asyncio
+async def test_dashboard_counts_deals_at_alert_level(client, storage):
+    _second_deal(storage, score=60.0)
+    r = await client.get("/")
+    assert "At alert level" in r.text
+    assert "Recent runs" in r.text and "Score ≥ 75" in r.text
