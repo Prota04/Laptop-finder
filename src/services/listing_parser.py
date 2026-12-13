@@ -47,6 +47,7 @@ __all__ = [
     "ParseResult",
     "ListingParser",
     "parse_raw_listings",
+    "parse_specs",
 ]
 
 #: Marketplace ids that ship domestically within Bosnia & Herzegovina.
@@ -326,16 +327,7 @@ class ListingParser:
             suspicious = True
 
         # ---- spec normalization (normalizer is single source of truth) ----- #
-        specs_text = " | ".join(
-            x for x in (title, description, *(f"{k}: {v}" for k, v in params.items())) if x
-        )
-        cpu = sn.normalize_cpu(specs_text)
-        gpu = sn.normalize_gpu(specs_text)
-        ram = sn.normalize_ram(specs_text)
-        stor = sn.normalize_storage(specs_text)
-        screen = sn.normalize_screen_inches(specs_text)
-        battery = sn.normalize_battery(specs_text)
-        os_name = sn.normalize_os(specs_text)
+        parsed_specs = parse_specs(title, description, params)
         condition, _cond_dirty = sn.normalize_condition(title, description)
         stated = data.get("condition")
         if stated in ("new", "used", "refurbished", "damaged") and condition not in (
@@ -344,32 +336,7 @@ class ListingParser:
             # What the seller ticked on the site beats guessing from the title,
             # except that text admitting damage or refurbishment always counts.
             condition = stated
-        is_accessory = bool(_ACCESSORY_RE.search(title)) and not (cpu.canonical and ram)
-
-        parsed_specs = ParsedSpecs(
-            cpu=CpuSpecs(
-                raw=cpu.canonical,
-                normalized_name=cpu.canonical,
-                brand=_cpu_brand(cpu.canonical),
-                family=cpu.family,
-                generation=cpu.generation,
-                model=cpu.model,
-            ),
-            gpu=GpuSpecs(
-                raw=gpu.canonical,
-                normalized_name=gpu.canonical,
-                brand=_gpu_brand(gpu.canonical),
-                gpu_type=_GPU_TYPES[gpu.is_dedicated],
-                vram_gb=gpu.vram_gb,
-                is_dedicated=gpu.is_dedicated,
-            ),
-            ram_gb=ram,
-            storage_gb=stor.capacity_gb,
-            storage_type=_storage_type(stor.type),
-            screen_size_inches=screen,
-            battery_health=battery,
-            operating_system=os_name,
-        )
+        is_accessory = _is_accessory(title, parsed_specs)
 
         # ---- currency normalization to EUR --------------------------------- #
         fx = self._app.exchange_rates
@@ -450,6 +417,26 @@ class ListingParser:
         )
         return listing, None
 
+    def refresh_specs(self, listing: Listing) -> Listing:
+        """``listing`` with its specs read again from its stored text.
+
+        Listings saved by earlier runs keep the specs they were parsed with;
+        this lets every improvement to spec reading reach them too. Only the
+        fields that come from the ad's text change.
+        """
+        params = {
+            k: v for k, v in listing.raw_attributes.items() if k not in _SOURCE_ATTRIBUTE_KEYS
+        }
+        specs = parse_specs(listing.title, listing.description, params)
+        if specs == listing.parsed_specs:
+            return listing
+        suspicious = any(w.startswith("suspicious price") for w in listing.parse_warnings)
+        return listing.model_copy(update={
+            "parsed_specs": specs,
+            "confidence": _confidence(specs, listing.price, suspicious),
+            "is_accessory_or_parts": _is_accessory(listing.title, specs),
+        })
+
     def _cost_components(
         self,
         data: dict[str, Any],
@@ -495,6 +482,62 @@ class ListingParser:
 # --------------------------------------------------------------------------- #
 # Small pure helpers (no parsing heuristics — those live in spec_normalizer)
 # --------------------------------------------------------------------------- #
+
+
+#: ``raw_attributes`` the adapter adds about the ad itself (where, how promoted),
+#: next to the ad's own spec tab; they say nothing about the hardware.
+_SOURCE_ATTRIBUTE_KEYS = frozenset({"city_id", "sponsored_level", "original_price", "badges"})
+
+
+def parse_specs(title: str, description: str | None, params: dict[str, str]) -> ParsedSpecs:
+    """Hardware specs read from an ad's title, description and spec tab."""
+    text = " | ".join(
+        x for x in (title, description, *(f"{k}: {v}" for k, v in params.items())) if x
+    )
+    cpu = sn.normalize_cpu(text)
+    gpu = sn.normalize_gpu(text)
+    gpu_type = _GPU_TYPES[gpu.is_dedicated]
+    from_cpu = False
+    if gpu.is_dedicated is not True and (gpu.canonical is None or gpu.canonical in sn.GENERIC_IGPU_NAMES):
+        # Unnamed integrated graphics: the CPU model says which.
+        built_in = sn.integrated_gpu(cpu)
+        if built_in is not None and _gpu_brand(gpu.canonical) in (None, _gpu_brand(built_in.canonical)):
+            gpu, gpu_type, from_cpu = built_in, "integrated", True
+    ram_type = sn.normalize_ram_type(text)
+    stor = sn.normalize_storage(text)
+    return ParsedSpecs(
+        cpu=CpuSpecs(
+            raw=cpu.canonical,
+            normalized_name=cpu.canonical,
+            brand=_cpu_brand(cpu.canonical),
+            family=cpu.family,
+            generation=cpu.generation,
+            model=cpu.model,
+        ),
+        gpu=GpuSpecs(
+            raw=None if from_cpu else gpu.canonical,
+            normalized_name=gpu.canonical,
+            brand=_gpu_brand(gpu.canonical),
+            gpu_type=gpu_type,
+            vram_gb=gpu.vram_gb,
+            is_dedicated=gpu.is_dedicated,
+            from_cpu=from_cpu,
+        ),
+        ram_gb=sn.normalize_ram(text),
+        ram_type=ram_type.type,
+        ram_speed_mts=ram_type.speed_mts,
+        storage_gb=stor.capacity_gb,
+        storage_type=_storage_type(stor.type),
+        screen_size_inches=sn.normalize_screen_inches(text),
+        battery_health=sn.normalize_battery(text),
+        operating_system=sn.normalize_os(text),
+    )
+
+
+def _is_accessory(title: str, specs: ParsedSpecs) -> bool:
+    return bool(_ACCESSORY_RE.search(title)) and not (
+        specs.cpu.normalized_name and specs.ram_gb
+    )
 
 
 def _looks_like_laptop(text: str) -> bool:

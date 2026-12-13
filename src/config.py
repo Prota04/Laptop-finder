@@ -429,6 +429,12 @@ class ScoringConfig(BaseModel):
     default_profile: str = Field(min_length=1)
     missing_spec_confidence_penalty: float = Field(default=0.15, ge=0, le=1)
     unknown_hardware_confidence_penalty: float = Field(default=0.30, ge=0, le=1)
+    #: A listing this confident or more keeps its whole score; below it the
+    #: score shrinks in step with confidence ...
+    full_trust_confidence: float = Field(default=0.6, gt=0, le=1)
+    #: ... down to this share of it at 0% confidence, so a listing nothing
+    #: is known about never ranks near the top.
+    zero_confidence_score_factor: float = Field(default=0.5, ge=0, le=1)
     explanation_language: Literal["en", "bs"] = "en"
 
 

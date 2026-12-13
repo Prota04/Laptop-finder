@@ -28,8 +28,8 @@
 <table>
   <tbody>
   <tr><th>CPU</th><td>{{ cpu.normalized_name or cpu.raw or '—' }}</td></tr>
-  <tr><th>GPU</th><td>{{ gpu.normalized_name or gpu.raw or '—' }}{% if gpu.gpu_type in ('dedicated', 'integrated') %} · {{ gpu.gpu_type }}{% endif %}{% if gpu.vram_gb %} · {{ gpu.vram_gb }} GB{% endif %}</td></tr>
-  <tr><th>RAM</th><td>{{ (specs.ram_gb ~ ' GB') if specs.ram_gb else '—' }}</td></tr>
+  <tr><th>GPU</th><td>{{ gpu.normalized_name or gpu.raw or '—' }}{% if gpu.gpu_type in ('dedicated', 'integrated') %} · {{ gpu.gpu_type }}{% endif %}{% if gpu.from_cpu %} (built into the CPU; the ad does not name it){% endif %}{% if gpu.vram_gb %} · {{ gpu.vram_gb }} GB{% endif %}</td></tr>
+  <tr><th>RAM</th><td>{{ (specs.ram_gb ~ ' GB') if specs.ram_gb else '—' }}{% if specs.ram_type %} · {{ specs.ram_type }}{% if specs.ram_speed_mts %}-{{ specs.ram_speed_mts }}{% endif %}{% endif %}</td></tr>
   <tr><th>Storage</th><td>{{ (specs.storage_gb ~ ' GB ' ~ (specs.storage_type or '')) | trim if specs.storage_gb else '—' }}</td></tr>
   <tr><th>Screen</th><td>{{ (specs.screen_size_inches ~ '"') if specs.screen_size_inches else '—' }}</td></tr>
   <tr><th>Battery</th><td>{{ specs.battery_health or '—' }}</td></tr>

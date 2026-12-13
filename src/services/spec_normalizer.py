@@ -51,6 +51,12 @@ class GpuNorm:
 
 
 @dataclass(frozen=True)
+class RamTypeNorm:
+    type: str | None               # "DDR4", "LPDDR5X", ... None if not stated
+    speed_mts: int | None = None   # "DDR4-3200" / "3200 MHz" → 3200
+
+
+@dataclass(frozen=True)
 class StorageNorm:
     capacity_gb: int | None
     type: str | None               # "SSD" | "HDD" | "hybrid" | "eMMC" | None
@@ -382,7 +388,7 @@ _RADEON_PRO_RE = re.compile(
 _RADEON_RM_RE = re.compile(r"\b(?:radeon[\s\-]+)?r([579])[\s\-]+(m\d{3}x?)\b", re.IGNORECASE)
 _RADEON_HD_M_RE = re.compile(r"\bradeon[\s\-]+hd[\s\-]*(\d{4}m)\b", re.IGNORECASE)
 _RADEON_DGPU_RE = re.compile(r"\bradeon[\s\-]+(520|530|535|540x?|550x?|620|625|630)\b", re.IGNORECASE)
-_RADEON_IGPU_M_RE = re.compile(r"\b(610|660|680|740|760|780|840|860|880|890)m\b", re.IGNORECASE)
+_RADEON_IGPU_M_RE = re.compile(r"\b(610|660|680|740|760|780|820|840|860|880|890)m\b", re.IGNORECASE)
 _RADEON_IGPU_R_RE = re.compile(r"\bradeon[\s\-]+r([2-7])\b", re.IGNORECASE)
 _RADEON_IGPU_NUM_RE = re.compile(r"\bradeon[\s\-]+(\d{3})[\s\-]+graphics\b", re.IGNORECASE)
 _VEGA_RE = re.compile(r"\bvega(?:[\s\-]*(\d{1,2}))?\b", re.IGNORECASE)
@@ -553,6 +559,219 @@ def _normalize_gpu_inner(text: str | None) -> GpuNorm:
         return GpuNorm(None, True, False)
 
     return GpuNorm(None, False, None)
+
+
+# --------------------------------------------------------------------------- #
+# Integrated graphics named by the CPU model
+#
+# A laptop CPU's built-in GPU is fixed by its model: an "i5-1235U" always has
+# Iris Xe, a "Ryzen 7 8845HS" a Radeon 780M. Ads rarely name it, so it is
+# read off the CPU instead of leaving the GPU unknown.
+# --------------------------------------------------------------------------- #
+
+#: Names an ad uses for integrated graphics without saying which one.
+GENERIC_IGPU_NAMES = frozenset({
+    "AMD Radeon Graphics", "Intel UHD Graphics", "Intel HD Graphics", "Intel Graphics",
+})
+
+_INTEL_HD_BY_GEN = {
+    # gen: (low-power U/Y parts, H/M parts)
+    1: ("Intel HD Graphics", "Intel HD Graphics"),
+    2: ("Intel HD Graphics 3000", "Intel HD Graphics 3000"),
+    3: ("Intel HD Graphics 4000", "Intel HD Graphics 4000"),
+    4: ("Intel HD Graphics 4400", "Intel HD Graphics 4600"),
+    5: ("Intel HD Graphics 5500", "Intel HD Graphics 5600"),
+    6: ("Intel HD Graphics 520", "Intel HD Graphics 530"),
+    7: ("Intel HD Graphics 620", "Intel HD Graphics 630"),
+    8: ("Intel UHD Graphics 620", "Intel UHD Graphics 630"),
+    9: ("Intel UHD Graphics 620", "Intel UHD Graphics 630"),
+    10: ("Intel UHD Graphics 620", "Intel UHD Graphics 630"),
+}
+
+_IRIS_XE = "Intel Iris Xe Graphics"
+_INTEL_UHD = "Intel UHD Graphics"
+#: Core Ultra U and HX parts: Xe graphics too small to carry the Arc name.
+_INTEL_GRAPHICS = "Intel Graphics"
+
+#: AMD Ryzen 2000-5000 and 7x30 parts: Radeon Vega, sized by tier (3/5/7/9).
+_VEGA_BY_SERIES = {
+    2: {"3": 3, "5": 8, "7": 10},
+    3: {"3": 3, "5": 8, "7": 10},
+    4: {"3": 5, "5": 6, "7": 7, "9": 8},
+    5: {"3": 6, "5": 7, "7": 8, "9": 8},
+    7: {"3": 6, "5": 7, "7": 8},
+}
+
+
+def _intel_core_igpu(cpu: CpuNorm, tier: str) -> str | None:
+    m = re.fullmatch(r"(\d{3,5})([a-z]*)(\d?)", (cpu.model or "").lower())
+    if not m or cpu.generation is None:
+        return None
+    digits, suffix, graphics_level = m.group(1), m.group(2), m.group(3)
+    gen = cpu.generation
+    if suffix == "g":  # Ice/Tiger Lake: G1/G4 basic graphics, G7 the big one
+        if gen == 10:
+            return _INTEL_UHD if graphics_level == "1" else "Intel Iris Plus Graphics"
+        if gen == 11:
+            return _IRIS_XE if graphics_level == "7" else _INTEL_UHD
+        return None  # 8th-gen "G" parts carry an AMD Radeon RX Vega M
+    if gen in _INTEL_HD_BY_GEN:
+        low_power, high_power = _INTEL_HD_BY_GEN[gen]
+        return low_power if suffix in ("u", "y", "") else high_power
+    if gen == 11:
+        return _INTEL_UHD  # Tiger Lake H
+    if gen in (12, 13, 14):
+        if suffix.startswith("hx") or tier == "3":
+            return _INTEL_UHD
+        # The cut-down H parts (12450H, 12650H, 13420H, 13620H) carry UHD.
+        if suffix.startswith("h") and digits[-2:] in ("50", "20"):
+            return _INTEL_UHD
+        return _IRIS_XE
+    return None
+
+
+def _intel_core_n_igpu(cpu: CpuNorm) -> str | None:
+    """"Core 5 120U" / "Core 7 240H" (2024-25 Raptor Lake refresh)."""
+    m = re.fullmatch(r"(\d)\d{2}([a-z]*)", (cpu.model or "").lower())
+    if not m:
+        return None
+    tier = (cpu.family or "")[-1:]
+    if m.group(2) == "u" and tier in ("5", "7"):
+        return _IRIS_XE
+    return _INTEL_UHD
+
+
+def _intel_ultra_igpu(cpu: CpuNorm) -> str | None:
+    m = re.fullmatch(r"(\d)\d{2}([a-z]*)", (cpu.model or "").lower())
+    if not m:
+        return None
+    series, suffix = m.group(1), m.group(2)
+    tier = (cpu.family or "")[-1:]
+    if suffix == "v":  # Lunar Lake
+        return "Intel Arc 130V" if tier == "5" else "Intel Arc 140V"
+    if suffix == "h":
+        if series == "1":
+            return "Intel Arc Graphics"
+        return "Intel Arc 130T" if tier == "5" else "Intel Arc 140T"
+    return _INTEL_GRAPHICS  # U and HX parts
+
+
+def _intel_small_igpu(cpu: CpuNorm) -> str | None:
+    """Celeron / Pentium / N-series."""
+    model = (cpu.model or "").upper()
+    if re.fullmatch(r"N4[01][0-2]0", model):  # Gemini Lake: N4000, N4020, N4100, N4120
+        return "Intel UHD Graphics 600"
+    if re.fullmatch(r"N50[03]0", model):
+        return "Intel UHD Graphics 605"
+    if re.fullmatch(r"N\d{3,4}", model):
+        return _INTEL_UHD
+    return None
+
+
+def _ryzen_igpu(cpu: CpuNorm, tier: str) -> str | None:
+    model = (cpu.model or "").lower()
+    m = re.fullmatch(r"(\d)(\d)(\d)(\d)([a-z]*)", model)
+    if m:
+        series, place, segment = int(m.group(1)), m.group(2), m.group(3) + m.group(4)
+        if m.group(5) not in ("u", "h", "hs", "hx"):
+            return None  # desktop parts: many have no graphics at all
+        if series == 7 and segment == "20":
+            return "AMD Radeon 610M"
+        if series == 7 and segment == "45":
+            return "AMD Radeon 610M"  # Dragon Range HX
+        if series == 7 and segment == "35":
+            if place in ("2", "4"):
+                return None  # 7235HS / 7435HS ship without graphics
+            return "AMD Radeon 660M" if tier == "5" else "AMD Radeon 680M"
+        if series == 6:
+            return "AMD Radeon 660M" if tier == "5" else "AMD Radeon 680M"
+        if series in (7, 8) and segment in ("40", "45"):
+            if place in ("3", "4", "5"):
+                return "AMD Radeon 740M"
+            return "AMD Radeon 760M" if place == "6" else "AMD Radeon 780M"
+        if series <= 5 or (series == 7 and segment == "30"):
+            vega = _VEGA_BY_SERIES.get(series, {}).get(tier)
+            return f"AMD Radeon Vega {vega} Graphics" if vega else None
+        return None
+    m = re.fullmatch(r"(\d)(\d)0", model)  # 2025 names: "Ryzen 7 250" = 8840HS
+    if m and m.group(1) == "2":
+        if tier in ("7", "9"):
+            return "AMD Radeon 780M"
+        if tier == "5" and m.group(2) in ("3", "4"):
+            return "AMD Radeon 760M"
+        return "AMD Radeon 740M"
+    return None
+
+
+#: Ryzen AI 300 parts by model number. Later series are left unknown until
+#: their graphics are known for sure.
+_RYZEN_AI_IGPU = {
+    "370": "AMD Radeon 890M", "375": "AMD Radeon 890M",
+    "360": "AMD Radeon 880M", "365": "AMD Radeon 880M",
+    "350": "AMD Radeon 860M",
+    "340": "AMD Radeon 840M",
+    "330": "AMD Radeon 820M",
+}
+
+
+def _ryzen_ai_igpu(cpu: CpuNorm) -> str | None:
+    if "max" in (cpu.canonical or "").lower():
+        return None  # Strix Halo: no figures for its Radeon 8050S/8060S yet
+    m = re.search(r"(\d{3})$", cpu.model or "")
+    return _RYZEN_AI_IGPU.get(m.group(1)) if m else None
+
+
+def integrated_gpu(cpu: CpuNorm) -> GpuNorm | None:
+    """The graphics built into ``cpu``, or None when its model does not say.
+
+    Needs a model number: "Intel Core i5 11th Gen" covers chips with Iris Xe
+    and chips with UHD, so it gives nothing. Never raises.
+    """
+    try:
+        name = _integrated_gpu_name(cpu)
+    except Exception:
+        return None
+    if name is None:
+        return None
+    return GpuNorm(name, True, False, _igpu_family(name))
+
+
+def _integrated_gpu_name(cpu: CpuNorm) -> str | None:
+    if not cpu.canonical or not cpu.model:
+        return None
+    family = cpu.family or ""
+    tier = family[-1:]
+    if cpu_is_apple_silicon(cpu):
+        return f"{cpu.canonical} GPU"
+    if family.startswith("Intel Core Ultra"):
+        return _intel_ultra_igpu(cpu)
+    if re.fullmatch(r"Intel Core i[3579]", family):
+        return _intel_core_igpu(cpu, tier)
+    if re.fullmatch(r"Intel Core [3579]", family):
+        return _intel_core_n_igpu(cpu)
+    if family in ("Intel Celeron", "Intel Pentium", "Intel N-series"):
+        return _intel_small_igpu(cpu)
+    if family.startswith("AMD Ryzen AI"):
+        return _ryzen_ai_igpu(cpu)
+    if re.fullmatch(r"AMD Ryzen [3579]", family):
+        return _ryzen_igpu(cpu, tier)
+    return None
+
+
+def _igpu_family(name: str) -> str:
+    if name.startswith("Apple"):
+        return "Apple GPU"
+    if "Vega" in name:
+        return "Radeon Vega"
+    if name.startswith("AMD"):
+        return "Radeon Graphics"
+    if "Arc" in name:
+        return "Intel Arc"
+    if "Iris" in name:
+        return name.removesuffix(" Graphics")
+    if name == _INTEL_GRAPHICS:
+        return _INTEL_GRAPHICS
+    return "Intel UHD Graphics" if "UHD" in name else "Intel HD Graphics"
 
 
 # --------------------------------------------------------------------------- #
@@ -765,6 +984,43 @@ def normalize_ram(text: str | None) -> int | None:
         if before_disk:
             return before_disk[-1].gb
     return loose[0].gb
+
+
+#: "DDR4", "LPDDR5X", "DDR3L", "16DDR5", "16GBDDR4"; never the "GDDR6" of a graphics card.
+_RAM_TYPE_RE = re.compile(r"(?:(?<![a-z])|(?<=gb))(lp[\s\-]?)?ddr[\s\-]?([2-5])(x)?(l)?(?![a-z0-9])", re.IGNORECASE)
+#: A speed right after the type: "DDR4-3200", "DDR5 5600MHz", "LPDDR5X @ 7500 MT/s".
+_RAM_SPEED_AFTER_RE = re.compile(r"^[\s\-@,:]*(\d{4,5})(?:\s*(?:mhz|mt\s*/\s*s))?(?![\d.,]|\s*gb)", re.IGNORECASE)
+#: A speed right before it: "3200MHz DDR4".
+_RAM_SPEED_BEFORE_RE = re.compile(r"(\d{4,5})\s*(?:mhz|mt\s*/\s*s)[\s,]*$", re.IGNORECASE)
+#: Speeds each memory generation is sold at; anything else is another number.
+_RAM_SPEED_RANGE = {2: (400, 1066), 3: (800, 2400), 4: (1600, 4800), 5: (3200, 10700)}
+
+
+def normalize_ram_type(text: str | None) -> RamTypeNorm:
+    """Memory type and speed as the ad states them; never raises."""
+    try:
+        t = clean_text(text)
+        m = _RAM_TYPE_RE.search(t)
+        if not m:
+            return RamTypeNorm(None)
+        gen = int(m.group(2))
+        kind = f"{'LP' if m.group(1) else ''}DDR{gen}{'X' if m.group(3) else ''}"
+        lo, hi = _RAM_SPEED_RANGE[gen]
+        for found in (
+            _RAM_SPEED_AFTER_RE.match(t[m.end():m.end() + 20]),
+            _RAM_SPEED_BEFORE_RE.search(t[max(0, m.start() - 20):m.start()]),
+        ):
+            if found and lo <= int(found.group(1)) <= hi:
+                return RamTypeNorm(kind, int(found.group(1)))
+        return RamTypeNorm(kind)
+    except Exception:
+        return RamTypeNorm(None)
+
+
+def ram_generation(ram_type: str | None) -> int | None:
+    """4 for "DDR4" / "LPDDR4X", 5 for "DDR5" / "LPDDR5X" ..."""
+    m = re.search(r"DDR(\d)", ram_type or "")
+    return int(m.group(1)) if m else None
 
 
 def normalize_storage(text: str | None) -> StorageNorm:
@@ -1064,12 +1320,16 @@ def parse_posted_datetime(text: str | None, *, now: datetime | None = None) -> d
 
 __all__ = [
     "CpuNorm",
+    "GENERIC_IGPU_NAMES",
     "GpuNorm",
     "PriceNorm",
+    "RamTypeNorm",
     "StorageNorm",
     "check_price",
     "clean_text",
     "cpu_is_apple_silicon",
+    "integrated_gpu",
+    "ram_generation",
     "normalize_battery",
     "normalize_condition",
     "normalize_cpu",
@@ -1077,6 +1337,7 @@ __all__ = [
     "normalize_os",
     "normalize_price",
     "normalize_ram",
+    "normalize_ram_type",
     "normalize_screen_inches",
     "normalize_storage",
     "parse_posted_datetime",

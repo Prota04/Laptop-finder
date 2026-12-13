@@ -150,6 +150,12 @@ CPU_EXACT_SCORES: dict[str, float] = {
 GPU_EXACT_SCORES: dict[str, float] = {
     # --- Intel integrated ---
     "hd": 4.0,
+    "hd-3000": 1.5,
+    "hd-4000": 2.5,
+    "hd-4400": 3.0,
+    "hd-4600": 3.5,
+    "hd-5500": 4.0,
+    "hd-5600": 4.5,
     "hd-520": 5.0,
     "hd-530": 5.0,
     "hd-620": 5.0,
@@ -163,7 +169,9 @@ GPU_EXACT_SCORES: dict[str, float] = {
     "iris-plus": 9.0,
     "iris-pro": 9.0,
     "iris-xe": 14.0,
+    "intel-graphics": 18.0,      # Core Ultra U/HX: 4 Xe cores
     "arc": 28.0,
+    "arc-130t": 30.0,
     "arc-130v": 30.0,
     "arc-140v": 33.0,
     "arc-140t": 33.0,
@@ -177,6 +185,7 @@ GPU_EXACT_SCORES: dict[str, float] = {
     "vega-10": 14.0,
     "vega-11": 14.0,
     "radeon-610m": 9.0,
+    "radeon-820m": 13.0,
     "radeon-660m": 20.0,
     "radeon-680m": 26.0,
     "radeon-740m": 19.0,
@@ -186,6 +195,22 @@ GPU_EXACT_SCORES: dict[str, float] = {
     "radeon-860m": 31.0,
     "radeon-880m": 36.0,
     "radeon-890m": 40.0,
+    # --- Apple silicon (integrated; base chips per their usual core count) ---
+    "apple-m1": 26.0,
+    "apple-m1-pro": 45.0,
+    "apple-m1-max": 60.0,
+    "apple-m2": 32.0,
+    "apple-m2-pro": 52.0,
+    "apple-m2-max": 66.0,
+    "apple-m3": 38.0,
+    "apple-m3-pro": 52.0,
+    "apple-m3-max": 74.0,
+    "apple-m4": 42.0,
+    "apple-m4-pro": 60.0,
+    "apple-m4-max": 80.0,
+    "apple-m5": 48.0,
+    "apple-m5-pro": 68.0,
+    "apple-m5-max": 86.0,
     # --- Intel Arc (dedicated) ---
     "arc-a350m": 34.0,
     "arc-a370m": 38.0,
@@ -398,6 +423,8 @@ def _estimate_cpu(low: str) -> tuple[float, str] | None:
 def _gpu_key(low: str) -> str | None:
     """Table key of a GPU name, e.g. "nvidia geforce rtx 3050 ti laptop" -> "rtx-3050-ti"."""
     patterns: tuple[tuple[str, str], ...] = (
+        (r"\bapple m([1-5])(?:[\s-](pro|max|ultra))? gpu\b", "apple-m{0}-{1}"),
+        (r"^intel graphics$", "intel-graphics"),
         (r"\brtx[\s-]?a(\d{3,4})\b", "rtx-a{0}"),
         (r"\brtx[\s-]?(\d{3,4})[\s-]ada\b", "rtx-{0}-ada"),
         (r"\bquadro rtx[\s-]?(\d{4})\b", "quadro-rtx-{0}"),

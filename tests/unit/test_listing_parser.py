@@ -380,3 +380,69 @@ class TestAccessories:
     )
     def test_laptops_mentioning_a_part_are_not(self, parser, olx_source, title):
         assert not parser.parse([raw(title=title)], olx_source).listings[0].is_accessory_or_parts
+
+
+# --------------------------------------------------------------------------- #
+# Integrated graphics and memory type
+# --------------------------------------------------------------------------- #
+class TestGraphicsAndMemory:
+    def test_unnamed_integrated_graphics_come_from_the_cpu(self, parser, olx_source):
+        l = parser.parse(
+            [raw(title="Lenovo IdeaPad 5 Ryzen 7 8845HS 16GB LPDDR5X 1TB")], olx_source
+        ).listings[0]
+        gpu = l.parsed_specs.gpu
+        assert gpu.normalized_name == "AMD Radeon 780M"
+        assert gpu.gpu_type == "integrated"
+        assert gpu.from_cpu is True
+        assert gpu.raw is None  # the ad itself never named it
+        assert l.parsed_specs.ram_type == "LPDDR5X"
+
+    def test_a_named_graphics_card_is_kept(self, parser, olx_source):
+        l = parser.parse([raw(title="Asus TUF i7-13620H RTX 4060 16GB DDR5")], olx_source).listings[0]
+        assert l.parsed_specs.gpu.normalized_name == "NVIDIA GeForce RTX 4060 Laptop"
+        assert l.parsed_specs.gpu.from_cpu is False
+
+    def test_an_unnamed_graphics_card_is_not_replaced(self, parser, olx_source):
+        listing = raw(
+            title="HP ZBook i7-11850H 32GB",
+            fields={"raw_attributes": {"Vrsta grafičke": "Zasebna"}},
+        )
+        gpu = parser.parse([listing], olx_source).listings[0].parsed_specs.gpu
+        assert gpu.normalized_name is None
+        assert gpu.is_dedicated is True
+
+    def test_a_vague_integrated_name_gets_the_exact_one(self, parser, olx_source):
+        listing = raw(title="Dell Latitude 7490 i5-8250U 8GB Intel UHD Graphics")
+        gpu = parser.parse([listing], olx_source).listings[0].parsed_specs.gpu
+        assert gpu.normalized_name == "Intel UHD Graphics 620"
+        assert gpu.from_cpu is True
+
+
+class TestRefreshSpecs:
+    def test_stored_specs_are_read_again(self, parser, olx_source):
+        listing = parser.parse([raw(title="Acer Aspire Core 7 150U 16GB DDR5 512GB")], olx_source).listings[0]
+        old = listing.model_copy(update={
+            "parsed_specs": listing.parsed_specs.model_copy(update={
+                "gpu": listing.parsed_specs.gpu.model_copy(
+                    update={"normalized_name": None, "from_cpu": False}
+                ),
+                "ram_type": None,
+            }),
+            "confidence": 0.1,
+        })
+        fresh = parser.refresh_specs(old)
+        assert fresh.parsed_specs == listing.parsed_specs
+        assert fresh.confidence == listing.confidence
+        assert fresh.last_seen_at == old.last_seen_at
+
+    def test_unchanged_specs_return_the_same_listing(self, parser, olx_source):
+        listing = parser.parse([raw()], olx_source).listings[0]
+        assert parser.refresh_specs(listing) is listing
+
+    def test_the_adapters_own_attributes_are_not_specs(self, parser, olx_source):
+        listing = parser.parse(
+            [raw(title="Laptop i5-8250U", fields={"source_attributes": {"original_price": "16/512"}})],
+            olx_source,
+        ).listings[0]
+        assert listing.parsed_specs.ram_gb is None
+        assert parser.refresh_specs(listing) is listing

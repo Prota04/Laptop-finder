@@ -484,6 +484,29 @@ class Storage:
                 logger.warning("stored listing unreadable; skipped: %s", exc)
         return out
 
+    def update_specs(self, listing: Listing) -> None:
+        """Store specs read again from a stored listing's text.
+
+        Only what comes from reading the text changes: not when the listing was
+        last seen, nor its price history.
+        """
+        conn = self._require_conn()
+        try:
+            with self._lock, conn:
+                conn.execute(
+                    "UPDATE listings SET parsed_specs_json=?, confidence=?, listing_json=? "
+                    "WHERE source=? AND listing_id=?",
+                    (
+                        listing.parsed_specs.model_dump_json(),
+                        listing.confidence,
+                        listing.model_dump_json(exclude={"raw_payload"}),
+                        listing.source,
+                        listing.listing_id,
+                    ),
+                )
+        except sqlite3.Error as exc:
+            raise StorageError(f"update_specs({listing.listing_id}) failed: {exc}") from exc
+
     def mark_missing_inactive(
         self,
         seen_ids: Iterable[str] | Iterable[tuple[str, str]],

@@ -276,3 +276,98 @@ def test_graphics_type_stated_in_the_ad_form(stated, dedicated):
 )
 def test_graphics_memory_is_not_mistaken_for_ram(title, ram):
     assert sn.normalize_ram(title) == ram
+
+
+@pytest.mark.parametrize(
+    ("cpu", "gpu"),
+    [
+        ("i5-8250U", "Intel UHD Graphics 620"),
+        ("i7-8750H", "Intel UHD Graphics 630"),
+        ("i7-4510U", "Intel HD Graphics 4400"),
+        ("i5-1035G1", "Intel UHD Graphics"),
+        ("i7-1065G7", "Intel Iris Plus Graphics"),
+        ("i3-1115G4", "Intel UHD Graphics"),
+        ("i5-1135G7", "Intel Iris Xe Graphics"),
+        ("i5-11400H", "Intel UHD Graphics"),
+        ("i5-1235U", "Intel Iris Xe Graphics"),
+        ("i3-1215U", "Intel UHD Graphics"),
+        ("i5-12500H", "Intel Iris Xe Graphics"),
+        ("i7-13620H", "Intel UHD Graphics"),  # the cut-down H parts
+        ("i7-14650HX", "Intel UHD Graphics"),
+        ("Core 7 150U", "Intel Iris Xe Graphics"),
+        ("Core Ultra 5 125H", "Intel Arc Graphics"),
+        ("Core Ultra 7 155U", "Intel Graphics"),
+        ("Core Ultra 5 225H", "Intel Arc 130T"),
+        ("Core Ultra 7 258V", "Intel Arc 140V"),
+        ("Celeron N4020", "Intel UHD Graphics 600"),
+        ("Ryzen 5 3500U", "AMD Radeon Vega 8 Graphics"),
+        ("Ryzen 5 5500U", "AMD Radeon Vega 7 Graphics"),
+        ("Ryzen 7 6800H", "AMD Radeon 680M"),
+        ("Ryzen 5 7520U", "AMD Radeon 610M"),
+        ("Ryzen 7 7730U", "AMD Radeon Vega 8 Graphics"),
+        ("Ryzen 5 7535HS", "AMD Radeon 660M"),
+        ("Ryzen 5 7640HS", "AMD Radeon 760M"),
+        ("Ryzen 7 8845HS", "AMD Radeon 780M"),
+        ("Ryzen 7 250", "AMD Radeon 780M"),
+        ("Ryzen AI 9 HX 370", "AMD Radeon 890M"),
+        ("Ryzen AI 5 340", "AMD Radeon 840M"),
+        ("MacBook Air M2", "Apple M2 GPU"),
+        ("M3 Pro", "Apple M3 Pro GPU"),
+        # The model does not settle it, or there is no built-in graphics.
+        ("Core i5 11th gen", None),
+        ("Intel Core i7", None),
+        ("Ryzen 7 7435HS", None),
+        ("Ryzen 5 5600X", None),
+        ("i7-8705G", None),
+        ("Ryzen AI 7 445", None),
+    ],
+)
+def test_integrated_graphics_are_named_by_the_cpu_model(cpu, gpu):
+    built_in = sn.integrated_gpu(sn.normalize_cpu(cpu))
+    assert (built_in.canonical if built_in else None) == gpu
+    if built_in is not None:
+        assert built_in.is_dedicated is False
+
+
+@pytest.mark.parametrize(
+    ("text", "kind", "speed"),
+    [
+        ("16GB DDR4", "DDR4", None),
+        ("16GB DDR4-3200", "DDR4", 3200),
+        ("RAM 16 GB DDR5 5600MHz", "DDR5", 5600),
+        ("LPDDR5X 7500 MT/s 32GB", "LPDDR5X", 7500),
+        ("8GB LPDDR4x", "LPDDR4X", None),
+        ("3200MHz DDR4 16GB", "DDR4", 3200),
+        ("Core i7 13620H 16DDR5 1T", "DDR5", None),
+        ("DDR3L 8GB", "DDR3", None),
+        ("RTX 4060 8GB GDDR6, 16GB DDR5", "DDR5", None),  # never the card's memory
+        ("RTX 4060 8GB GDDR6", None, None),
+        ("DDR4 99999", "DDR4", None),  # not a memory speed
+        ("i5 8250U 8GB 256 SSD", None, None),
+    ],
+)
+def test_ram_type_and_speed(text, kind, speed):
+    assert sn.normalize_ram_type(text) == sn.RamTypeNorm(kind, speed)
+
+
+@pytest.mark.parametrize(
+    ("kind", "gen"), [("DDR4", 4), ("LPDDR5X", 5), ("DDR3", 3), (None, None), ("SDRAM", None)]
+)
+def test_ram_generation(kind, gen):
+    assert sn.ram_generation(kind) == gen
+
+
+@pytest.mark.parametrize(
+    "cpu",
+    ["i7-4510U", "i5-6200U", "i5-8250U", "i5-1035G1", "i7-1065G7", "i5-1135G7", "i5-1235U",
+     "i7-13620H", "Core 7 150U", "Core Ultra 7 155U", "Core Ultra 5 125H", "Core Ultra 5 225H",
+     "Core Ultra 7 258V", "Celeron N4020", "Pentium Silver N5030", "Ryzen 5 3500U",
+     "Ryzen 7 4800H", "Ryzen 7 6800H", "Ryzen 5 7520U", "Ryzen 7 8845HS", "Ryzen AI 5 330",
+     "Ryzen AI 9 HX 370", "Apple M1", "M4 Max", "Apple M5"],
+)
+def test_every_named_integrated_gpu_has_a_benchmark(cpu):
+    from src.services.nanoreview_fallbacks import lookup_internal_score
+
+    built_in = sn.integrated_gpu(sn.normalize_cpu(cpu))
+    match = lookup_internal_score("gpu", built_in.canonical)
+    assert match is not None and match.tier == "exact", built_in.canonical

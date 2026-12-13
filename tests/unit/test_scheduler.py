@@ -1217,3 +1217,43 @@ async def test_a_source_that_blocked_the_app_is_left_alone(base_config_dict, db)
     sched._now_fn = lambda: NOW + BLOCK_PAUSE
     await sched.run_once()
     assert adapter.fetch_calls == 2
+
+
+@pytest.mark.asyncio
+async def test_earlier_listings_get_their_specs_read_again(base_config_dict, db):
+    import json
+
+    cfg = make_app_cfg(base_config_dict)
+    await sqlite_scheduler(cfg, db, two_raw()).run_once()
+    # As an older parser left it: no graphics named.
+    stored = next(l for l in db.active_listings() if l.listing_id == "L2")
+    db.update_specs(stored.model_copy(
+        update={"parsed_specs": stored.parsed_specs.model_copy(update={"gpu": GpuSpecs()})}
+    ))
+    seen = db.get_listing("L2", "olx_ba")["last_seen_at"]
+
+    # L2 is not on the pages fetched this time; a lost page keeps it active.
+    result = await sqlite_scheduler(
+        cfg, db, two_raw()[:1], errors=["page 2 lost"], now=NOW + timedelta(hours=1)
+    ).run_once()
+
+    row = db.get_listing("L2", "olx_ba")
+    assert json.loads(row["parsed_specs_json"])["gpu"]["normalized_name"] == "Intel UHD Graphics 620"
+    assert row["last_seen_at"] == seen
+    scored = {sl.listing.listing_id: sl for sl in result.profile_results[0].scored}
+    assert scored["L2"].listing.parsed_specs.gpu.from_cpu is True
+
+
+@pytest.mark.asyncio
+async def test_a_listing_whose_specs_cannot_be_reread_is_still_scored(base_config_dict, db):
+    class BrokenParser(ListingParser):
+        def refresh_specs(self, listing):
+            raise RuntimeError("boom")
+
+    cfg = make_app_cfg(base_config_dict)
+    await sqlite_scheduler(cfg, db, two_raw()).run_once()
+    sched = sqlite_scheduler(cfg, db, two_raw()[:1], errors=["page 2 lost"])
+    sched.parser = BrokenParser(cfg)
+    result = await sched.run_once()
+    assert {sl.listing.listing_id for sl in result.profile_results[0].scored} == {"L1", "L2"}
+    assert any("could not be re-read" in w for w in result.warnings)
