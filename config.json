@@ -128,14 +128,14 @@
         "max_listing_age_hours": 240
       },
       "weights": {
-        "distance": 9.09,
-        "condition": 6.36,
-        "freshness": 0.91,
-        "nanoreview_cpu_score": 13.64,
-        "nanoreview_gpu_score": 17.27,
-        "price_value": 29.09,
-        "ram": 14.55,
-        "storage": 9.09
+        "condition": 6.33,
+        "distance": 9.04,
+        "freshness": 0.0,
+        "nanoreview_cpu_score": 13.57,
+        "nanoreview_gpu_score": 17.18,
+        "price_value": 28.93,
+        "ram": 15.91,
+        "storage": 9.04
       },
       "mode": "best_value"
     },
