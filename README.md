@@ -85,6 +85,7 @@ Each source is an entry in the `sources` array. Only enabled sources run:
       "max_pages": 3,
       "older_pages_per_run": 2,
       "ad_pages_per_run": 30,
+      "ad_page_seconds_per_run": 60,
       "delay_between_requests_seconds": 5,
       "retry": { "max_retries": 3, "backoff_seconds": [10, 30, 60] }
     }
@@ -106,7 +107,9 @@ Each run then reads:
 2. **`older_pages_per_run` older pages**, continuing where the last run stopped.
    The scan starts over once it passes the last page, or once it reaches ads
    older than every active profile's `max_listing_age_hours`. `0` turns it off.
-3. **Up to `ad_pages_per_run` ad pages** (default 30), newest ads first. A
+3. **Ad pages**, newest ads first, at most `ad_pages_per_run` (default 30)
+   and at most `ad_page_seconds_per_run` seconds of them (default 60, about
+   12 pages at 5 seconds apart), whichever limit comes first. A
    search result often leaves the processor or graphics out, or names only
    "Core 7". The ad's own page has its characteristics ("Model procesora",
    "Grafička karta") and description, which name them in most ads. A page is
@@ -135,10 +138,21 @@ range or age limit are no longer read again, so they are marked expired a week
 after they were last seen. The scan position is kept in the database, so
 `--run-now` runs continue it too.
 
-Ad pages add up to 30 requests to a run, about 2.5 minutes, until the in-budget
-ads already stored have all been read. After that, a run reads only the pages
-of new ads. The CPU and GPU are taken from the most specific place that names
-them: the title, then the characteristic, then the description.
+A check reads the pages of the ads it sees for the first time before scoring,
+since an ad can only be alerted as new in that check. It sends its alerts, and
+only then spends what is left of the time on the pages of ads stored earlier.
+Those cannot make an alert in this check, so they no longer hold the alerts
+up. Their specs are saved, and the next check scores them. Until every
+in-budget ad stored earlier has been read, a check spends up to a minute on
+ad pages; after that it reads only the pages of new ads. The CPU and GPU are
+taken from the most specific place that names them: the title, then the
+characteristic, then the description.
+
+A source's search and ad pages share one connection and one pace for the
+whole check. Ads stored earlier are scored again on every check, but their
+specs are read again from their text only after an update to spec reading
+(a fingerprint of that code is kept in the database), which saves about 2.5
+seconds per check with 1,500 ads.
 
 ### Search profiles
 
@@ -307,8 +321,9 @@ on every page whether monitoring is on, how the last run ended and how many
 listings are active.
 
 While a check runs, a progress bar under the status strip shows its step
-(searching OLX, saving listings, reading ad pages, looking up benchmarks,
-scoring, sending alerts), how far that step is (for example "7 of 30" ad
+(searching OLX, saving listings, reading new ads' pages, looking up
+benchmarks, scoring, sending alerts, reading older ads' pages), how far that
+step is (for example "7 of 30" ad
 pages), the share of the whole check done and the time taken. The bar is
 weighted by time: steps that make paced requests count for the requests they
 can make times the delay between them, so reading ad pages fills most of it.

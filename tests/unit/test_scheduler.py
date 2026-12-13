@@ -1230,6 +1230,7 @@ async def test_earlier_listings_get_their_specs_read_again(base_config_dict, db)
     db.update_specs(stored.model_copy(
         update={"parsed_specs": stored.parsed_specs.model_copy(update={"gpu": GpuSpecs()})}
     ))
+    db.set_meta("parser_version", "older")
     seen = db.get_listing("L2", "olx_ba")["last_seen_at"]
 
     # L2 is not on the pages fetched this time; a lost page keeps it active.
@@ -1252,8 +1253,37 @@ async def test_a_listing_whose_specs_cannot_be_reread_is_still_scored(base_confi
 
     cfg = make_app_cfg(base_config_dict)
     await sqlite_scheduler(cfg, db, two_raw()).run_once()
+    db.set_meta("parser_version", "older")
     sched = sqlite_scheduler(cfg, db, two_raw()[:1], errors=["page 2 lost"])
     sched.parser = BrokenParser(cfg)
     result = await sched.run_once()
     assert {sl.listing.listing_id for sl in result.profile_results[0].scored} == {"L1", "L2"}
     assert any("could not be re-read" in w for w in result.warnings)
+    assert db.get_meta("parser_version") == "older"  # read again next check
+
+
+@pytest.mark.asyncio
+async def test_earlier_listings_are_read_again_only_after_the_parser_changed(base_config_dict, db):
+    from src.services.listing_parser import parser_version
+
+    calls = []
+
+    class CountingParser(ListingParser):
+        def refresh_specs(self, listing):
+            calls.append(listing.listing_id)
+            return super().refresh_specs(listing)
+
+    cfg = make_app_cfg(base_config_dict)
+    await sqlite_scheduler(cfg, db, two_raw()).run_once()
+    assert db.get_meta("parser_version") == parser_version()
+
+    sched = sqlite_scheduler(cfg, db, two_raw()[:1], errors=["page 2 lost"])
+    sched.parser = CountingParser(cfg)
+    result = await sched.run_once()
+    assert calls == []  # same parser: the stored specs are current
+    assert {sl.listing.listing_id for sl in result.profile_results[0].scored} == {"L1", "L2"}
+
+    db.set_meta("parser_version", "older")
+    await sched.run_once()
+    assert calls == ["L2"]
+    assert db.get_meta("parser_version") == parser_version()

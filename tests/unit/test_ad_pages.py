@@ -327,9 +327,11 @@ class PageAdapter(FakeAdapter):
                          description="Opis oglasa.", fetched_at=NOW)
 
 
-def pipeline(base_config_dict, storage, adapter, *, pages_per_run=30, price_max=2500):
+def pipeline(base_config_dict, storage, adapter, *, pages_per_run=30, price_max=2500, seconds_per_run=None):
     data = copy.deepcopy(base_config_dict)
     data["sources"][0]["ad_pages_per_run"] = pages_per_run
+    if seconds_per_run is not None:
+        data["sources"][0]["ad_page_seconds_per_run"] = seconds_per_run
     data["profiles"] = [{
         "name": "Best Value Laptop", "active": True,
         "filters": {"price_min": 1000, "price_max": price_max},
@@ -409,25 +411,95 @@ class TestAdPagePhase:
             st.close()
 
     @pytest.mark.asyncio
-    async def test_first_page_waits_a_full_interval_after_the_search(self, base_config_dict, tmp_path):
-        from src.utils.rate_limit import RateLimiter
-
+    async def test_search_and_ad_pages_share_one_adapter(self, base_config_dict, tmp_path):
         st = Storage(tmp_path / "p.db")
-        waits: list[float] = []
-        adapter = PageAdapter(listings=[raw("A1", "HP 250R G10 Core 7", 1500)], pages={"A1": {}})
-        adapter.rate_limiter = RateLimiter(min_interval_seconds=5.0, sleeper=waits.append)
+        made, closed = [], []
 
-        async def paced(listing_id, url, _read=adapter.fetch_ad_details):
-            await adapter.rate_limiter.acquire()
-            return await _read(listing_id, url)
+        class Closing(PageAdapter):
+            async def aclose(self):
+                closed.append(True)
 
-        adapter.fetch_ad_details = paced
+        adapter = Closing(listings=[raw("A1", "HP 250R G10 Core 7", 1500)], pages={"A1": {}})
+        sched = pipeline(base_config_dict, st, adapter)
+        sched.adapter_factory = lambda sc: made.append(sc.name) or adapter
         try:
-            await pipeline(base_config_dict, st, adapter).run_once()
-            assert adapter.page_requests == ["A1"]
-            assert len(waits) == 1 and waits[0] > 4.0
+            await sched.run_once()
         finally:
             st.close()
+        assert adapter.page_requests == ["A1"]
+        assert made == ["olx_ba"] and closed == [True]  # one connection, closed after the check
+
+    @staticmethod
+    async def _store_old_ad(base_config_dict, st):
+        """An ad stored by an earlier check that read no ad pages."""
+        await pipeline(
+            base_config_dict, st, PageAdapter(listings=[raw("OLD", "HP 250R G10 Core 7", 1500, hours_old=5)]),
+            pages_per_run=0,
+        ).run_once()
+
+    @pytest.mark.asyncio
+    async def test_new_ads_pages_come_before_alerts_and_older_ones_after(self, base_config_dict, tmp_path):
+        st = Storage(tmp_path / "p.db")
+        await self._store_old_ad(base_config_dict, st)
+        seen: list[tuple[str, str]] = []
+
+        class Recording(PageAdapter):
+            async def fetch_ad_details(self, listing_id, url):
+                seen.append((listing_id, sched.progress_snapshot()["step"]))
+                return await super().fetch_ad_details(listing_id, url)
+
+        adapter = Recording(
+            listings=[raw("OLD", "HP 250R G10 Core 7", 1500, hours_old=5), raw("NEW", "Dell Core 5", 1500)],
+            pages={"OLD": {"Model procesora": "Intel Core 7 150U"}, "NEW": {"Model procesora": "Intel Core 5 120U"}},
+        )
+        sched = pipeline(base_config_dict, st, adapter)
+        try:
+            result = await sched.run_once()
+            # The old ad's page is read after the alerts: this check scored it
+            # as it was; its specs are saved for the next one.
+            scored = {sl.listing.listing_id: sl.listing for sl in result.profile_results[0].scored}
+            stored = json.loads(st.get_listing("OLD", source="olx_ba")["parsed_specs_json"])
+        finally:
+            st.close()
+        assert seen == [("NEW", "ad_pages"), ("OLD", "older_ad_pages")]
+        assert scored["NEW"].parsed_specs.cpu.normalized_name == "Intel Core 5 120U"
+        assert scored["OLD"].parsed_specs.cpu.normalized_name == "Intel Core 7"
+        assert stored["cpu"]["normalized_name"] == "Intel Core 7 150U"
+
+    @pytest.mark.asyncio
+    async def test_older_ads_get_what_new_ones_leave_of_the_budget(self, base_config_dict, tmp_path):
+        st = Storage(tmp_path / "p.db")
+        await self._store_old_ad(base_config_dict, st)
+        adapter = PageAdapter(
+            listings=[raw("OLD", "HP 250R G10 Core 7", 1500, hours_old=5), raw("NEW", "Dell Core 5", 1500)],
+            pages={"OLD": {}, "NEW": {}},
+        )
+        try:
+            await pipeline(base_config_dict, st, adapter, pages_per_run=1).run_once()
+        finally:
+            st.close()
+        assert adapter.page_requests == ["NEW"]
+
+    @pytest.mark.asyncio
+    async def test_reading_stops_when_the_time_is_up(self, base_config_dict, tmp_path):
+        st = Storage(tmp_path / "p.db")
+        clock = [NOW]
+
+        class Slow(PageAdapter):
+            async def fetch_ad_details(self, listing_id, url):
+                clock[0] += timedelta(seconds=20)  # retries and backoff can make a page slow
+                return await super().fetch_ad_details(listing_id, url)
+
+        listings = [raw(f"A{i}", f"Laptop Core 5 model {i}", 1500, hours_old=i) for i in range(1, 6)]
+        adapter = Slow(listings=listings, pages={f"A{i}": {} for i in range(1, 6)})
+        sched = pipeline(base_config_dict, st, adapter, seconds_per_run=50)
+        sched._now_fn = lambda: clock[0]
+        try:
+            result = await sched.run_once()
+        finally:
+            st.close()
+        assert adapter.page_requests == ["A1", "A2", "A3"]  # 60 s spent by then
+        assert result.ad_pages_read == 3
 
     @pytest.mark.asyncio
     async def test_zero_turns_it_off(self, base_config_dict, tmp_path):

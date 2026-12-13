@@ -162,14 +162,6 @@ class RateLimiter:
         due = self._last_slot + self.min_interval_seconds
         return max(0.0, due - self._clock())
 
-    def hold(self) -> None:
-        """Count now as the last request: the next one waits a full interval.
-
-        For a new limiter on a target that another one has just paced.
-        """
-        with self._sync_lock:
-            self._last_slot = self._clock()
-
     def reset(self) -> None:
         """Clear timing history and the call budget (start of each run)."""
         with self._sync_lock:
