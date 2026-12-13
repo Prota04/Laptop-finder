@@ -1,52 +1,105 @@
 {% extends "base.html" %}
 {% set active = 'dashboard' %}
 {% block title %}Dashboard — Laptop Deal Tracker{% endblock %}
+{% from "macros.html" import deal_row %}
 {% block content %}
-<div class="header-action-row">
-  <h1>System Status</h1>
-  <form method="post" action="/pipeline/run" style="margin:0;">
-    <button type="submit" class="btn btn-primary" onclick="this.disabled=true; this.innerText='Running check...'; this.form.submit();">⚡ Run Check Now</button>
-  </form>
-</div>
-<div class="cards">
-  <div class="card"><h3>Monitoring</h3><p>{{ monitor_status }}{% if next_check %}, next at {{ next_check | local_time }}{% endif %}</p></div>
-  <div class="card"><h3>Active listings</h3><p class="big">{{ total_active if total_active is not none else '—' }}</p></div>
-  <div class="card"><h3>Search profiles</h3><p class="big">{{ profile_count if profile_count is not none else '—' }}</p>
-    <p class="muted">Active: {{ active_profiles | join(', ') or 'none' }}</p></div>
-  <div class="card"><h3>Last successful run</h3>
-    <p>{% if last_success %}{{ (last_success.finished_at or last_success.started_at) | local_time }} ({{ last_success.status }}){% else %}No successful runs yet.{% endif %}</p></div>
-  <div class="card"><h3>Last run with problems</h3>
-    <p>{% if last_failure %}{{ (last_failure.finished_at or last_failure.started_at) | local_time }} ({{ last_failure.status }}){% else %}None.{% endif %}</p></div>
-  <div class="card"><h3>Notifications (7d)</h3>
-    <p class="big">{% if recent_notifications is not none %}{{ recent_notifications }}{% else %}n/a{% endif %}</p></div>
+<div class="page-head">
+  <div>
+    <h1>Dashboard</h1>
+    <p class="meta sub">Monitoring status and the best listings right now.</p>
+  </div>
+  <div class="head-actions"><a href="/deals" class="btn btn-secondary">Browse all deals</a></div>
 </div>
 
-<h2>Top deals right now</h2>
-{% if top_deals %}
-<table>
-  <thead><tr><th>Score</th><th>Price</th><th>Title</th><th>CPU</th><th>CPU NR</th><th>GPU</th><th>GPU NR</th><th>Performance</th><th>Age</th><th>Confidence</th><th>Link</th></tr></thead>
-  <tbody>
-  {% for d in top_deals %}
-    <tr>
-      <td>{{ '%.1f'|format(d.final_score) }}</td>
-      <td>{{ format_price(d.price_bam, d.currency) }}</td>
-      <td><a href="/deals/{{ d.source }}/{{ d.listing_id }}">{{ d.title }}</a>
-        {% if d.is_new %}<span class="badge badge-ok">New</span>{% endif %}
-        <br><span class="muted">{{ d.explanation }}</span></td>
-      <td>{{ d.cpu_name or '—' }}</td>
-      <td>{{ hardware_score(d.nanoreview_cpu_score, d.hardware_data_source) }}</td>
-      <td>{{ d.gpu_name or '—' }}</td>
-      <td>{{ hardware_score(d.nanoreview_gpu_score, d.hardware_data_source) }}</td>
-      <td>{{ hardware_score(d.performance_score, d.hardware_data_source) }}</td>
-      <td>{{ d.age_display or '—' }}</td>
-      <td>{{ '%.0f'|format((d.confidence or 0) * 100) }}%</td>
-      <td>{% if d.url %}<a href="{{ d.url }}" rel="noopener nofollow" target="_blank">Open</a>{% else %}—{% endif %}</td>
-    </tr>
-  {% endfor %}
-  </tbody>
-</table>
-<p class="muted">NR = NanoReview score (0–100); ~ marks an offline estimate.</p>
-{% else %}
-<p class="empty">No deals found.</p>
+{% if last_failure and (not last_success or last_failure.started_at > last_success.started_at) %}
+<div class="banner banner-{{ run_level(last_failure.status) }}" role="note">
+  <span class="icon" aria-hidden="true">!</span>
+  <div><strong>The last run ended “{{ last_failure.status }}”</strong> at {{ (last_failure.finished_at or last_failure.started_at)|local_time }}.
+    {% if last_failure.errors_json and last_failure.errors_json != '[]' %}Some sources reported problems. {% endif %}<a href="/logs">See the run log</a>.</div>
+</div>
 {% endif %}
+
+<div class="kpis" role="group" aria-label="Status figures">
+  <div class="kpi">
+    <div class="micro">Monitoring</div>
+    <div class="value small">{{ monitor_status }}</div>
+    {% if next_check %}<div class="meta">Next check {{ next_check|local_time }}</div>{% endif %}
+  </div>
+  <div class="kpi">
+    <div class="micro">Active listings</div>
+    <div class="value">{{ total_active if total_active is not none else '—' }}</div>
+  </div>
+  <div class="kpi">
+    <div class="micro">At alert level</div>
+    <div class="value">{{ alert_level }}</div>
+    <div class="meta">Score ≥ {{ '%g'|format(alert_score) }}</div>
+  </div>
+  <div class="kpi">
+    <div class="micro">Search profiles</div>
+    <div class="value">{{ profile_count if profile_count is not none else '—' }}</div>
+    <div class="meta one-line" title="{{ active_profiles|join(', ') }}">Active: {{ active_profiles|join(', ') or 'none' }}</div>
+  </div>
+  <div class="kpi">
+    <div class="micro">Last successful run</div>
+    <div class="value small">{% if last_success %}{{ (last_success.finished_at or last_success.started_at)|local_time }}{% else %}None yet{% endif %}</div>
+    <div class="meta">Last with problems: {% if last_failure %}{{ (last_failure.finished_at or last_failure.started_at)|local_time }}{% else %}none{% endif %}</div>
+  </div>
+  <div class="kpi">
+    <div class="micro">Notifications (7 days)</div>
+    <div class="value">{% if recent_notifications is not none %}{{ recent_notifications }}{% else %}n/a{% endif %}</div>
+  </div>
+</div>
+
+<section class="section" aria-labelledby="top-h">
+  <div class="section-head">
+    <h2 id="top-h">Top deals right now</h2>
+    <a href="/deals" class="meta">All deals →</a>
+  </div>
+  {% if top_deals %}
+  <div class="table-wrap">
+    <table class="data-table cards-on-mobile">
+      <thead>
+        <tr>
+          <th class="num">Score</th><th>Listing</th><th>CPU</th><th>GPU</th><th>RAM · Storage</th>
+          <th class="num">Perf</th><th class="num">Conf</th><th class="num">Age</th><th class="num buy">Price</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for d in top_deals %}{{ deal_row(d, full_trust, alert_score, explain=true) }}{% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="meta" style="margin-top:6px">CPU and GPU scores are benchmark scores out of 100; ~ marks an offline estimate. Green scores reach the alert level.</p>
+  {% else %}
+  <div class="empty">No deals found. Scored listings appear here after the first check.</div>
+  {% endif %}
+</section>
+
+<section class="section" aria-labelledby="runs-h">
+  <div class="section-head">
+    <h2 id="runs-h">Recent runs</h2>
+    <a href="/logs" class="meta">Full log →</a>
+  </div>
+  {% if recent_runs %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Started</th><th>Status</th><th class="num">Fetched</th><th class="num">New</th><th class="num">Price changes</th><th class="num">Alerts sent</th></tr></thead>
+      <tbody>
+        {% for r in recent_runs %}
+        <tr>
+          <td class="num" style="text-align:left">{{ r.started_at|local_time }}</td>
+          <td><span class="badge badge-{{ run_level(r.status) }}">{{ r.status }}</span></td>
+          <td class="num">{{ r.listings_fetched }}</td>
+          <td class="num">{{ r.listings_new }}</td>
+          <td class="num">{{ r.price_changes }}</td>
+          <td class="num">{{ r.notifications_sent }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="empty">No runs yet. Press Run Check to fetch listings now.</div>
+  {% endif %}
+</section>
 {% endblock %}

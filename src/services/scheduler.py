@@ -51,9 +51,10 @@ from typing import Any, Callable, Literal, Mapping, Sequence
 from pydantic import ValidationError
 
 from ..config import AppConfig, SearchProfile, SourceConfig, load_config
-from ..models.domain import CpuSpecs, GpuSpecs, Listing, RunLogEntry, ScoreResult
+from ..models.domain import AdDetails, CpuSpecs, GpuSpecs, Listing, RunLogEntry, ScoreResult
 from ..sources.base import BaseSourceAdapter, FetchPlan, FetchResult
 from ..sources.olx_adapter import OlxAdapter
+from ..utils.rate_limit import BlockedError, RateLimitExceeded
 from .listing_parser import ListingParser, ParseError, ParseResult
 from .nanoreview_service import HardwareScore
 from .scoring_engine import (
@@ -162,6 +163,7 @@ class RunResult:
     updated_listings: int = 0
     unchanged_listings: int = 0
     inactive_marked: int = 0
+    ad_pages_read: int = 0
     profiles_executed: list[str] = field(default_factory=list)
     profile_results: list[ProfileScores] = field(default_factory=list)
     scored_count: int = 0
@@ -409,6 +411,7 @@ class PipelineScheduler:
 
         # 3) Parse ----------------------------------------------------------- #
         listings = self._parse_phase(r, {name: b.items for name, b in batches.items()})
+        listings = self._with_stored_details(r, listings)
 
         # 4) Store + 5/6) new & price-drop detection -------------------------- #
         new_keys, drops = self._store_phase(r, listings)
@@ -416,6 +419,7 @@ class PipelineScheduler:
         self._save_scan_positions(r, batches)
         fetched_keys = {_key(l) for l in listings}
         listings = listings + self._stored_listings(r, fetched_keys)
+        listings = await self._ad_page_phase(r, listings)
 
         # 7) NanoReview (cache-first, best-effort) ---------------------------- #
         resolved = await self._nanoreview_phase(r, listings)
@@ -640,6 +644,124 @@ class PipelineScheduler:
                 r.inactive_marked += int(sweep(seen, source_name, not_seen_since=cutoff) or 0)
             except Exception as exc:  # defensive
                 r.warnings.append(f"inactive sweep failed for '{source_name}': {exc}")
+
+    # -- ad pages ------------------------------------------------------------------- #
+
+    def _with_stored_details(self, r: RunResult, listings: Sequence[Listing]) -> list[Listing]:
+        """Freshly parsed ads with what their own pages said when read earlier.
+
+        A search result carries only some characteristics; without this, the
+        next run would forget the CPU an ad page named.
+        """
+        read = self._read_ad_pages(r, {l.source for l in listings})
+        return [self.parser.with_details(l, read.get(l.source, {}).get(l.listing_id)) for l in listings]
+
+    def _read_ad_pages(self, r: RunResult, sources: set[str]) -> dict[str, dict[str, AdDetails]]:
+        getter = getattr(self.storage, "ad_details", None)
+        out: dict[str, dict[str, AdDetails]] = {}
+        for source in sources:
+            try:
+                out[source] = getter(source) if callable(getter) else {}
+            except Exception as exc:  # defensive: specs then come from the search result alone
+                r.warnings.append(f"{source}: stored ad pages could not be read: {exc}")
+                out[source] = {}
+        return out
+
+    async def _ad_page_phase(self, r: RunResult, listings: Sequence[Listing]) -> list[Listing]:
+        """Read the pages of in-budget ads whose CPU or GPU is unknown or vague.
+
+        The page names them far more often than the search result does. Each
+        ad's page is read once, newest ads first, at most
+        ``ad_pages_per_run`` per source, paced like the search requests.
+        """
+        out = list(listings)
+        position = {_key(l): i for i, l in enumerate(out)}
+        read = self._read_ad_pages(r, {sc.name for sc in self.config.sources})
+        for sc in self.config.sources:
+            if (
+                not sc.enabled
+                or sc.ad_pages_per_run == 0
+                or sc.name in r.failed_sources
+                or self._paused_until.get(sc.name, self._now_fn()) > self._now_fn()
+            ):
+                continue
+            done = read.get(sc.name, {})
+            wanted = sorted(
+                (l for l in out if l.source == sc.name and self._needs_ad_page(l, done)),
+                key=lambda l: l.posted_at or l.first_seen_at,
+                reverse=True,
+            )[: sc.ad_pages_per_run]
+            if not wanted:
+                continue
+            try:
+                adapter = self.adapter_factory(sc)
+            except Exception as exc:
+                r.warnings.append(f"{sc.name}: ad pages not read: {exc}")
+                continue
+            try:
+                if getattr(adapter, "reads_ad_pages", False):
+                    for listing in await self._read_pages(r, sc, adapter, wanted):
+                        out[position[_key(listing)]] = listing
+            finally:
+                await self._close_adapter(adapter)
+        return out
+
+    async def _read_pages(
+        self, r: RunResult, sc: SourceConfig, adapter: Any, wanted: Sequence[Listing]
+    ) -> list[Listing]:
+        """Read each ad's page; return the listings whose specs it changed."""
+        changed: list[Listing] = []
+        failed = in_a_row = read = 0
+        limiter = getattr(adapter, "rate_limiter", None)
+        if limiter is not None:
+            limiter.hold()  # the search requests went out just before, from another adapter
+        for listing in wanted:
+            try:
+                details = await adapter.fetch_ad_details(listing.listing_id, listing.url)
+            except BlockedError as exc:
+                self._paused_until[sc.name] = self._now_fn() + BLOCK_PAUSE
+                r.warnings.append(f"{sc.name}: blocked while reading ad pages; stopped: {exc}")
+                break
+            except RateLimitExceeded:
+                break
+            except Exception as exc:
+                failed += 1
+                in_a_row += 1
+                log.warning("%s: ad page of %s not read: %s", sc.name, listing.listing_id, exc)
+                if in_a_row == 3:  # the page format probably changed: stop asking
+                    break
+                continue
+            in_a_row = 0
+            read += 1
+            r.ad_pages_read += 1
+            try:
+                self.storage.save_ad_details(details)
+                fresh = self.parser.with_details(listing, details)
+                if fresh is not listing:
+                    self.storage.update_specs(fresh)
+                    changed.append(fresh)
+            except Exception as exc:  # defensive: the listing keeps its earlier specs
+                r.warnings.append(f"{sc.name}: ad page of {listing.listing_id} not saved: {exc}")
+        if failed:
+            r.warnings.append(f"{sc.name}: {failed} ad page(s) could not be read")
+        log.info("%s: read %d ad page(s), %d changed specs", sc.name, read, len(changed))
+        return changed
+
+    def _needs_ad_page(self, listing: Listing, done: Mapping[str, AdDetails]) -> bool:
+        """In some active profile's budget, page not read yet, CPU or GPU unclear."""
+        if listing.listing_id in done or not listing.url or listing.is_accessory_or_parts:
+            return False
+        specs = listing.parsed_specs
+        if specs.cpu.model and specs.gpu.normalized_name:
+            return False
+        price = listing.price_bam
+        if price is None:
+            return False
+        return any(
+            (p.filters.price_min is None or price >= p.filters.price_min)
+            and (p.filters.price_max is None or price <= p.filters.price_max)
+            for p in self.config.active_profiles
+        )
 
     def _stored_listings(self, r: RunResult, fetched_keys: set[ListingKey]) -> list[Listing]:
         """Active listings from earlier runs, to be scored again (PRD §15).

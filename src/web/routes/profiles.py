@@ -20,6 +20,7 @@ async def profiles_page(request: Request):
                     "active": p.active,
                     "description": p.description,
                     "notify_min_score": p.notify_min_score,
+                    "mode": p.mode,
                     "weights": {k: round(v, 1) for k, v in p.weights.items()},
                     "filters": filters,
                 }

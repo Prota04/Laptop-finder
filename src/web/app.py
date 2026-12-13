@@ -31,7 +31,17 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from src.utils.formatters import format_price
-from src.web.deal_queries import humanize_age
+from src.web.deal_queries import humanize_age, storage_size
+from src.web.presenters import (
+    MODE_LABELS,
+    component_label,
+    confidence_level,
+    filter_summary,
+    hardware_score,
+    run_level,
+    system_status,
+    weight_shares,
+)
 from src.web.routes import dashboard, deals, logs, pipeline, profiles, settings
 from src.web.routes import settings_editor
 from src.web.routes.settings_editor import reload_config
@@ -55,14 +65,6 @@ def _local_time(app: FastAPI, iso: str | None) -> str:
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=timezone.utc)
     return moment.astimezone(zone).strftime("%Y-%m-%d %H:%M")
-
-
-def _hardware_score(value: float | None, data_source: str | None) -> str:
-    """A CPU/GPU score for display; "~" marks offline estimates."""
-    if value is None:
-        return "—"
-    estimated = data_source in ("offline_table", "heuristic")
-    return f"{'~' if estimated else ''}{value:.0f}"
 
 
 async def _reject_cross_site_posts(request: Request, call_next: Any) -> Any:
@@ -116,7 +118,19 @@ def create_app(
     env = app.state.templates.env
     env.globals["humanize_age"] = humanize_age
     env.globals["format_price"] = format_price
-    env.globals["hardware_score"] = _hardware_score
+    env.globals["hardware_score"] = hardware_score
+    env.globals["confidence_level"] = confidence_level
+    # Changes with the stylesheet, so browsers never keep a stale copy.
+    env.globals["static_version"] = lambda: int((STATIC_DIR / "style.css").stat().st_mtime)
+    env.globals["run_level"] = run_level
+    env.globals["filter_summary"] = filter_summary
+    env.globals["component_label"] = component_label
+    env.globals["weight_shares"] = weight_shares
+    env.globals["mode_labels"] = MODE_LABELS
+    env.globals["storage_size"] = storage_size
+    env.globals["system_status"] = lambda: system_status(
+        app.state.storage, app.state.scheduler, app.state.config
+    )
     env.filters["local_time"] = lambda iso: _local_time(app, iso)
 
     app.middleware("http")(_reject_cross_site_posts)

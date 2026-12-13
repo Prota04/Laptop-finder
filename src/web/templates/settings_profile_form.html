@@ -2,18 +2,24 @@
 {% set active = 'settings' %}
 {% block title %}{{ "New Profile" if is_new else "Edit: " ~ (form_data.get("name", "") or "") }} — Config Editor{% endblock %}
 {% block content %}
-<h1>{{ "Create New Profile" if is_new else "Edit Profile" }}</h1>
-
-<a href="/settings/profiles" class="btn btn-secondary" style="margin-bottom:1rem">← Back to Profiles</a>
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/settings">Settings</a> / <a href="/settings/profiles">Profiles</a> / {{ "New" if is_new else form_data.get("name", "") }}</nav>
+<div class="page-head">
+  <div>
+    <h1>{{ "Create New Profile" if is_new else "Edit Profile" }}</h1>
+    <p class="meta sub">Filters decide which listings a profile sees; weights decide how it scores them.</p>
+  </div>
+</div>
 
 {% if errors %}
-<div class="alert alert-error">
-  <strong>Validation errors:</strong>
-  <ul>
-    {% for e in errors %}
-    <li>{{ e }}</li>
-    {% endfor %}
-  </ul>
+<div class="banner banner-err" role="alert">
+  <span class="icon" aria-hidden="true">!</span>
+  <div><strong>Validation errors:</strong> nothing was saved.
+    <ul>
+      {% for e in errors %}
+      <li>{{ e }}</li>
+      {% endfor %}
+    </ul>
+  </div>
 </div>
 {% endif %}
 
@@ -26,9 +32,10 @@
   {# ---- Section 1: Basics ---- #}
   <fieldset>
     <legend>Basics</legend>
+    <div class="fieldset-body">
     <div class="form-grid">
       <label>
-        Name <span class="required">*</span>
+        <span>Name <span class="required" aria-label="required">*</span></span>
         <input type="text" name="name" value="{{ form_data.get('name', '') }}" required
                placeholder="e.g. Best Value Laptop">
       </label>
@@ -58,11 +65,13 @@
                placeholder="Optional description for this profile">
       </label>
     </div>
+    </div>
   </fieldset>
 
   {# ---- Section 2: Mandatory Filters ---- #}
   <fieldset>
     <legend>Mandatory Filters</legend>
+    <div class="fieldset-body">
     <div class="form-grid">
       <label>
         Price Min (BAM)
@@ -119,8 +128,8 @@
       </label>
     </div>
 
-    <div class="form-group" style="margin-top:0.8rem">
-      <span class="form-label">Condition Allowed:</span>
+    <div class="form-group">
+      <span class="form-label">Condition allowed</span>
       <div class="checkbox-group">
         {% set allowed = form_data.get('condition_allowed', []) or [] %}
         {% for cond in ['new', 'used', 'refurbished', 'damaged', 'unknown'] %}
@@ -134,7 +143,7 @@
     </div>
 
     <div class="form-group">
-      <span class="form-label">Seller Type Allowed:</span>
+      <span class="form-label">Seller type allowed</span>
       <div class="checkbox-group">
         {% set sellers = form_data.get('seller_type_allowed', []) or [] %}
         {% for seller in ['private', 'business'] %}
@@ -146,17 +155,19 @@
         {% endfor %}
       </div>
     </div>
+    </div>
   </fieldset>
 
   {# ---- Section 3: Scoring Weights ---- #}
   <fieldset>
     <legend>Scoring Weights</legend>
+    <div class="fieldset-body">
     <p class="muted">Weights are auto-normalized to sum to 100. Enter relative importance values ≥ 0.
       <em>Distance</em> counts only while a location is set in General Settings.</p>
     <div class="form-grid">
       {% for wk in weight_components %}
       <label>
-        {{ wk.replace("_", " ").title() }}
+        {{ component_label(wk) }}
         <input type="number" name="weight_{{ wk }}" step="any" min="0"
                value="{{ form_data.get('weights', {}).get(wk, '') }}"
                class="weight-input"
@@ -164,16 +175,19 @@
       </label>
       {% endfor %}
     </div>
-    <div class="weight-sum-display">
-      Weight sum: <strong id="weight-sum">0</strong>
-      <span id="weight-warning" class="status-bad" style="display:none"> ⚠ Weights should ideally sum to 100 (they will be auto-normalized)</span>
-      <span id="weight-ok" class="status-ok" style="display:none"> ✓</span>
     </div>
   </fieldset>
 
-  <div class="form-actions">
-    <button type="submit" class="btn btn-primary">💾 Save Profile</button>
-    <a href="/settings/profiles" class="btn btn-secondary">Cancel</a>
+  <div class="form-footer">
+    <div class="weight-sum-display" aria-live="polite">
+      <span class="micro">Weight sum</span> <strong id="weight-sum" class="num">0</strong>
+      <span id="weight-warning" class="status-bad" style="display:none">! Not 100; weights are scaled to 100 when saved</span>
+      <span id="weight-ok" class="status-ok" style="display:none">✓ 100</span>
+    </div>
+    <div class="actions">
+      <a href="/settings/profiles" class="btn btn-secondary">Cancel</a>
+      <button type="submit" class="btn btn-primary">Save profile</button>
+    </div>
   </div>
 </form>
 

@@ -84,6 +84,7 @@ Each source is an entry in the `sources` array. Only enabled sources run:
       "currency": "BAM",
       "max_pages": 3,
       "older_pages_per_run": 2,
+      "ad_pages_per_run": 30,
       "delay_between_requests_seconds": 5,
       "retry": { "max_retries": 3, "backoff_seconds": [10, 30, 60] }
     }
@@ -105,8 +106,16 @@ Each run then reads:
 2. **`older_pages_per_run` older pages**, continuing where the last run stopped.
    The scan starts over once it passes the last page, or once it reaches ads
    older than every active profile's `max_listing_age_hours`. `0` turns it off.
+3. **Up to `ad_pages_per_run` ad pages** (default 30), newest ads first. A
+   search result often leaves the processor or graphics out, or names only
+   "Core 7". The ad's own page has its characteristics ("Model procesora",
+   "Grafička karta") and description, which name them in most ads. A page is
+   read only for an ad within some active profile's price range whose CPU
+   has no model number or whose GPU is unknown, and only once per ad: what
+   it said is kept in the database and added to the ad on every later run.
+   `0` turns it off.
 
-With the defaults, a run makes about three requests, 5 seconds apart. OLX
+With the defaults, a run makes about three search requests, 5 seconds apart. OLX
 serves only the first 50 pages (2,400 ads) of a search, so the price range has
 to keep the search small enough. In December 2026, 1500–2500 KM ads reached
 240 hours old around page 36, and page 50 was about three weeks back. So the
@@ -115,6 +124,11 @@ prices and "still listed" up to date. Ads outside every active profile's price
 range or age limit are no longer read again, so they are marked expired a week
 after they were last seen. The scan position is kept in the database, so
 `--run-now` runs continue it too.
+
+Ad pages add up to 30 requests to a run, about 2.5 minutes, until the in-budget
+ads already stored have all been read. After that, a run reads only the pages
+of new ads. The CPU and GPU are taken from the most specific place that names
+them: the title, then the characteristic, then the description.
 
 ### Search profiles
 
@@ -275,13 +289,21 @@ Server-rendered, no login (binds to `127.0.0.1` by default). It can change
 `config.json`, so do not expose it beyond your own machine. Form submissions
 from other websites are refused.
 
+The layout follows `DESIGN.md`: dense sortable tables, a filter sidebar,
+hairline borders, colour only for meaning (green good, orange warning, red
+error), light and dark themes from the system setting, and cards plus a
+filter drawer on screens under 768px. A status strip under the top bar shows
+on every page whether monitoring is on, how the last run ended and how many
+listings are active.
+
 | Route | Description |
 |---|---|
-| `/` | **Overview** — total active listings, profile count, last successful/failed run, recent notification count, top deals preview. |
-| `/deals` | **Filterable deals table** — query params `sort_by` (`score`, `price`, `age`, `cpu_score`, `gpu_score`), `order` (`asc`/`desc`), `profile_name`, `min_score`. Columns include score, price, CPU/GPU with NanoReview scores, RAM, storage, condition, age, confidence and source link. |
-| `/deals/{source}/{listing_id}` | **Deal detail** — full listing info, parsed specs, per-profile scores with recommendation reasons, price history, direct source link. Returns 404 for unknown listings. |
-| `/profiles` | Active and inactive search profiles with their filters and weights. |
-| `/logs` | Recent fetch/run logs including statuses (`success`, `partial`, `failed`, …) and errors. |
+| `/` | **Overview** — monitoring state, active listings, how many are at alert level, profiles, last good and last failed run, notifications in 7 days, the top 8 deals with their reasons, and the last 5 runs. |
+| `/deals` | **Deals catalog** — a filter sidebar with counts beside each option, and a table you sort by clicking its headers. Query params: `sort_by` (`score`, `price`, `age`, `cpu_score`, `gpu_score`, `performance`, `ram`, `confidence`), `order` (`asc`/`desc`), `profile_name`, `min_score`, `price_min`, `price_max`, `ram` (`le8`, `12-16`, `24-32`, `gt32`, `unknown`; repeatable), `graphics` (`dedicated`, `integrated`, `unknown`; repeatable), `condition` (repeatable), `age` (days: `1`, `3`, `7`), `confident=1` (hide listings whose confidence is under `scoring.full_trust_confidence`), `q` (text in the title, CPU or GPU), `limit`. A price below the highest price seen is shown as a drop. Tick up to four rows to compare them. |
+| `/deals/compare?id=source/id&id=…` | **Compare** — two to four listings side by side; the best value in each row is green. |
+| `/deals/{source}/{listing_id}` | **Deal detail** — spec sheet with benchmark bars, each profile's score with its reasons tagged Good / Note / Warning / Error and a points breakdown, a price-history chart (with a table view), listing facts and the source link. Returns 404 for unknown listings. |
+| `/profiles` | Active and inactive search profiles: mode, alert score, filters and each weight's share. |
+| `/logs` | Recent runs with their status (`success`, `partial`, `failed`, …) and the warnings and errors each one reported. |
 | `/settings` | Summary of sources and notification thresholds. Secrets (Telegram token/chat id) are always masked. |
 | `/settings/profiles`, `/settings/general` | Editors for search profiles and general settings. Saved changes reach the running scheduler without a restart. |
 | `/pipeline/run` (POST) | The **Run Check** button: one pipeline run now. |
@@ -406,8 +428,10 @@ storage uses `tmp_path` SQLite databases, and schedulers use fake clocks.
 │   └── web/                    # FastAPI dashboard (Module 10)
 │       ├── app.py              # create_app(storage, config) factory
 │       ├── deal_queries.py     # Dashboard SQL
+│       ├── catalog.py          # Deals filters and their counts
+│       ├── presenters.py       # Status strip, score notes, links, price chart
 │       ├── routes/             # dashboard, deals, profiles, logs, settings, editors, run check
-│       ├── templates/          # Jinja2 pages (base + 7 views + 404)
+│       ├── templates/          # Jinja2 pages (base + 8 views + 404, shared macros)
 │       └── static/style.css
 └── tests/
     ├── conftest.py

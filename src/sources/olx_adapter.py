@@ -41,8 +41,9 @@ from typing import Any
 from urllib.parse import urlencode
 
 from src.config import SourceConfig
-from src.sources.base import BaseSourceAdapter, FetchPlan, FetchResult, RawListing
-from src.sources.nuxt_payload import PayloadError, SearchPage, extract_search_page
+from src.models.domain import AdDetails
+from src.sources.base import BaseSourceAdapter, FetchPlan, FetchResult, PermanentHTTPError, RawListing
+from src.sources.nuxt_payload import PayloadError, SearchPage, extract_ad_page, extract_search_page
 from src.utils.places import city_by_olx_id
 from src.utils.rate_limit import BlockedError, RateLimitExceeded
 
@@ -375,6 +376,43 @@ class OlxAdapter(BaseSourceAdapter):
         walk.read.add(page)
         result.listings.extend(fresh)
         return "ok", fresh
+
+    reads_ad_pages = True
+
+    async def fetch_ad_details(self, listing_id: str, url: str) -> AdDetails:
+        """Read the ad's own page: its description and characteristics.
+
+        Search results carry only a few characteristics; the CPU and GPU model
+        are on this page. Paced like every other request.
+
+        Raises:
+            BlockedError: OLX refused the request or served a bot check.
+            RateLimitExceeded: the per-run request budget is spent.
+            PayloadError: the page was served but could not be read.
+            Exception: transport failures once the retries are spent.
+        """
+        now = datetime.now(timezone.utc)
+        try:
+            resp = await self.retry_get(url, max_retries=self._retry_budget())
+        except PermanentHTTPError as exc:
+            if exc.status_code in (404, 410):  # the ad was removed
+                return AdDetails(source=self.get_source_name(), listing_id=listing_id,
+                                 fetched_at=now, found=False)
+            raise
+        page = extract_ad_page(resp.text)
+        if page is None:
+            if _is_challenge_page(resp):
+                self.block_detector.blocked = True
+                self.block_detector.blocked_reason = "bot-check page"
+                raise BlockedError(f"{self.get_source_name()}: OLX returned a bot-check page")
+            raise PayloadError("no ad data on the page")
+        return AdDetails(
+            source=self.get_source_name(),
+            listing_id=listing_id,
+            attributes=page.attributes,
+            description=page.description or None,
+            fetched_at=now,
+        )
 
     def _retry_budget(self) -> int:
         return self.source_config.retry.max_retries if self.source_config else 3

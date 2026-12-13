@@ -23,6 +23,7 @@ It never executes code.
 
 from __future__ import annotations
 
+import html as html_lib
 import json
 import logging
 import re
@@ -31,7 +32,7 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["PayloadError", "SearchPage", "extract_search_page"]
+__all__ = ["AdPage", "PayloadError", "SearchPage", "extract_ad_page", "extract_search_page"]
 
 _NUXT_DATA_RE = re.compile(r'<script\b[^>]*\bid="__NUXT_DATA__"[^>]*>(.*?)</script>', re.DOTALL)
 _MARKER = "window.__NUXT__="
@@ -88,6 +89,61 @@ def extract_search_page(html: str | None) -> SearchPage | None:
     except (PayloadError, IndexError, RecursionError) as exc:
         raise PayloadError(f"could not decode search results: {exc}") from exc
     return SearchPage(_dicts(results))
+
+
+@dataclass(frozen=True)
+class AdPage:
+    """One ad as its own page describes it."""
+
+    #: Characteristic name -> value, e.g. {"Model procesora": "Intel Core 5-120U"}.
+    attributes: dict[str, str]
+    #: Plain text, markup removed; "" when the seller wrote none.
+    description: str
+
+
+_TAG_RE = re.compile(r"<[^>]+>")
+_BLOCK_END_RE = re.compile(r"(?i)</(?:p|div|li|h\d)>|<br\s*/?>")
+
+
+def extract_ad_page(html: str | None) -> AdPage | None:
+    """The characteristics and description of the ad on an ``/artikal/…`` page.
+
+    Returns ``None`` when the page carries no ad payload (a challenge page,
+    a removed ad, the previous site format); raises :class:`PayloadError` when
+    a payload exists but holds no ad.
+    """
+    table = _NUXT_DATA_RE.search(html or "")
+    if table is None:
+        return None
+    try:
+        data = _resolve(json.loads(table.group(1)), 0, {})["data"]
+        article = next(
+            v["article"] for k, v in data.items()
+            if k.startswith("article:") and isinstance(v, dict) and isinstance(v.get("article"), dict)
+        )
+    except StopIteration:
+        raise PayloadError("payload contains no ad") from None
+    except (ValueError, TypeError, LookupError, AttributeError, RecursionError) as exc:
+        raise PayloadError(f"could not decode the ad: {exc!r}") from exc
+
+    attributes: dict[str, str] = {}
+    for item in article.get("attributes") or []:
+        if not isinstance(item, dict):
+            continue
+        name, value = item.get("name"), item.get("value")
+        if isinstance(name, str) and name.strip() and value not in (None, ""):
+            attributes[name.strip()] = str(value).strip()
+    return AdPage(attributes, _plain_text(article.get("description")))
+
+
+def _plain_text(markup: Any) -> str:
+    """Text of the HTML description, one line per paragraph."""
+    if not isinstance(markup, str):
+        return ""
+    text = _TAG_RE.sub(" ", _BLOCK_END_RE.sub("\n", markup))
+    text = html_lib.unescape(text).replace("\xa0", " ")
+    lines = (re.sub(r"[ \t]+", " ", line).strip() for line in text.splitlines())
+    return "\n".join(line for line in lines if line)
 
 
 def _read_nuxt_data(text: str) -> SearchPage:

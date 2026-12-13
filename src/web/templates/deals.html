@@ -1,63 +1,245 @@
 {% extends "base.html" %}
 {% set active = 'deals' %}
 {% block title %}Deals — Laptop Deal Tracker{% endblock %}
-{% block content %}
-<h1>Latest scored deals</h1>
-<form class="filters" method="get" action="/deals">
-  <label>Sort by
-    <select name="sort_by">
-      {% for key, label in [('score','Score'),('price','Price'),('age','Age'),('cpu_score','NanoReview CPU'),('gpu_score','NanoReview GPU')] %}
-      <option value="{{ key }}" {% if sort_by == key %}selected{% endif %}>{{ label }}</option>
-      {% endfor %}
-    </select>
-  </label>
-  <label>Order
-    <select name="order">
-      <option value="desc" {% if order == 'desc' %}selected{% endif %}>desc</option>
-      <option value="asc" {% if order == 'asc' %}selected{% endif %}>asc</option>
-    </select>
-  </label>
-  <label>Profile
-    <select name="profile_name">
-      <option value="">(all)</option>
-      {% for p in profiles %}<option value="{{ p }}" {% if profile_name == p %}selected{% endif %}>{{ p }}</option>{% endfor %}
-    </select>
-  </label>
-  <label>Min score <input type="number" name="min_score" min="0" max="100" step="1" value="{{ min_score }}"></label>
-  <button type="submit">Apply</button>
-</form>
+{% from "macros.html" import deal_row %}
 
-{% if deals %}
-<table>
-  <thead><tr>
-    <th>Score</th><th>Price</th><th>Title</th><th>CPU</th><th>GPU</th>
-    <th>CPU NR</th><th>GPU NR</th><th>Performance</th><th>RAM</th><th>Storage</th><th>Condition</th>
-    <th>Age</th><th>Confidence</th><th>Source</th>
-  </tr></thead>
-  <tbody>
-  {% for d in deals %}
-    <tr>
-      <td>{{ '%.1f'|format(d.final_score) }}</td>
-      <td>{{ format_price(d.price_bam, d.currency) }}</td>
-      <td><a href="/deals/{{ d.source }}/{{ d.listing_id }}">{{ d.title }}</a>
-        {% if d.is_new %}<span class="badge badge-ok">New</span>{% endif %}</td>
-      <td>{{ d.cpu_name or '—' }}</td>
-      <td>{{ d.gpu_name or '—' }}</td>
-      <td>{{ hardware_score(d.nanoreview_cpu_score, d.hardware_data_source) }}</td>
-      <td>{{ hardware_score(d.nanoreview_gpu_score, d.hardware_data_source) }}</td>
-      <td>{{ hardware_score(d.performance_score, d.hardware_data_source) }}</td>
-      <td>{{ d.ram_display or '—' }}</td>
-      <td>{{ d.storage_display or '—' }}</td>
-      <td>{{ d.condition }}</td>
-      <td>{{ d.age_display or '—' }}</td>
-      <td>{% if d.confidence is not none %}{{ '%.0f'|format(d.confidence * 100) }}%{% else %}—{% endif %}</td>
-      <td>{% if d.url %}<a href="{{ d.url }}" rel="noopener nofollow" target="_blank">Open</a>{% else %}—{% endif %}</td>
-    </tr>
-  {% endfor %}
-  </tbody>
-</table>
-<p class="muted">NR = NanoReview score (0–100); ~ marks an offline estimate.</p>
-{% else %}
-<p class="empty">No deals found.</p>
-{% endif %}
+{% macro sort_th(key, label, cls='', title='') -%}
+  {%- set s = sort[key] -%}
+  <th class="{{ cls }}" {% if s.active %}aria-sort="{{ 'ascending' if s.order == 'asc' else 'descending' }}"{% endif %}{% if title %} title="{{ title }}"{% endif %}>
+    <a class="sort-link{{ ' active' if s.active else '' }}" href="{{ s.url }}">{{ label }}<span class="chev" aria-hidden="true">{{ ('▲' if s.order == 'asc' else '▼') if s.active else '↕' }}</span></a>
+  </th>
+{%- endmacro %}
+
+{% block content %}
+<input type="checkbox" id="filters-toggle" class="filters-toggle" aria-hidden="true">
+
+<div class="catalog">
+  {# ---------------- Filter sidebar (off-canvas drawer on mobile) ---------------- #}
+  <form method="get" action="/deals" class="facets" id="facets" aria-label="Filters">
+    <input type="hidden" name="sort_by" value="{{ sort_by }}">
+    <input type="hidden" name="order" value="{{ order }}">
+    <div class="facets-head">
+      <span class="micro">Filters</span>
+      <span>
+        {% if q.active_filters %}<a href="/deals?sort_by={{ sort_by }}&amp;order={{ order }}" class="meta">Clear all</a>{% endif %}
+        <label for="filters-toggle" class="btn btn-secondary btn-sm facets-close">Close</label>
+      </span>
+    </div>
+
+    <label class="switch">
+      <input type="checkbox" name="confident" value="1" {{ 'checked' if q.confident_only else '' }}>
+      <span class="track" aria-hidden="true"></span>
+      <span class="label">Confident listings only <span class="state micro"></span>
+        <span class="meta" style="display:block;font-weight:400">
+          {%- if q.confident_only %}{{ low_confidence }} hidden: specs too uncertain{% else %}Hides {{ low_confidence }} with confidence under {{ (full_trust * 100)|round|int }}%{% endif -%}
+        </span>
+      </span>
+    </label>
+
+    <details class="facet" open>
+      <summary><span class="micro">Search</span></summary>
+      <div class="facet-body">
+        <input type="search" name="q" value="{{ q.text }}" placeholder="Title, CPU or GPU" aria-label="Search title, CPU or GPU">
+      </div>
+    </details>
+
+    <details class="facet" open>
+      <summary><span class="micro">Price (BAM)</span></summary>
+      <div class="facet-body">
+        <div class="range-row">
+          <input type="number" name="price_min" min="0" step="10" inputmode="numeric" aria-label="Minimum price"
+                 placeholder="{{ price_bounds[0]|int if price_bounds else 'Min' }}" value="{{ q.price_min|int if q.price_min is not none else '' }}">
+          <span>–</span>
+          <input type="number" name="price_max" min="0" step="10" inputmode="numeric" aria-label="Maximum price"
+                 placeholder="{{ price_bounds[1]|int if price_bounds else 'Max' }}" value="{{ q.price_max|int if q.price_max is not none else '' }}">
+        </div>
+      </div>
+    </details>
+
+    <details class="facet" open>
+      <summary><span class="micro">Minimum score</span></summary>
+      <div class="facet-body">
+        <div class="range-row" style="grid-template-columns: 1fr 64px">
+          <input type="range" min="0" max="100" step="5" value="{{ q.min_score|int if q.min_score is not none else 0 }}"
+                 aria-label="Minimum score slider" data-mirror="min_score">
+          <input type="number" name="min_score" min="0" max="100" step="any" aria-label="Minimum score"
+                 value="{{ '%g'|format(q.min_score) if q.min_score is not none else '' }}" placeholder="0">
+        </div>
+      </div>
+    </details>
+
+    {% for key, title in [('ram', 'Memory'), ('graphics', 'Graphics'), ('condition', 'Condition')] %}
+    <details class="facet" open>
+      <summary><span class="micro">{{ title }}</span></summary>
+      <div class="facet-body">
+        {% for opt in facets[key] %}
+        <label class="facet-option{{ ' zero' if not opt.count and not opt.checked else '' }}">
+          <input type="checkbox" name="{{ key }}" value="{{ opt.value }}" {{ 'checked' if opt.checked else '' }}>
+          {{ opt.label }}<span class="count">{{ opt.count }}</span>
+        </label>
+        {% endfor %}
+      </div>
+    </details>
+    {% endfor %}
+
+    <details class="facet" {{ 'open' if q.max_age_days else '' }}>
+      <summary><span class="micro">Listed</span></summary>
+      <div class="facet-body">
+        {% for value, label in ages %}
+        <label class="facet-option">
+          <input type="radio" name="age" value="{{ value }}" {{ 'checked' if (q.max_age_days|string if q.max_age_days else '') == value else '' }}>
+          {{ label }}
+        </label>
+        {% endfor %}
+      </div>
+    </details>
+
+    <details class="facet" {{ 'open' if q.profile_name else '' }}>
+      <summary><span class="micro">Scored by profile</span></summary>
+      <div class="facet-body">
+        <select name="profile_name" aria-label="Profile">
+          <option value="">Best score of any profile</option>
+          {% for p in profiles %}
+          <option value="{{ p }}" {{ 'selected' if p == q.profile_name else '' }}>{{ p }}</option>
+          {% endfor %}
+        </select>
+      </div>
+    </details>
+
+    <div class="facet-actions">
+      <button type="submit" class="btn btn-primary btn-block">Show {{ total }} result{{ '' if total == 1 else 's' }}</button>
+    </div>
+  </form>
+
+  {# ---------------- Results ---------------- #}
+  <section aria-label="Results" style="min-width:0">
+    <div class="results-head">
+      <div>
+        <h1>Deals</h1>
+        <p class="meta" style="margin:2px 0 0">
+          <span class="num">{{ total }}</span> of <span class="num">{{ scanned }}</span> scored listings
+          {%- if total > deals|length %} · showing the first {{ deals|length }}{% endif %}
+        </p>
+      </div>
+      <form method="get" action="/deals" class="head-actions" aria-label="Sort">
+        {% for k, v in request.query_params.multi_items() if k not in ('sort_by', 'order') %}
+        <input type="hidden" name="{{ k }}" value="{{ v }}">
+        {% endfor %}
+        <label class="micro" for="sort-select" style="align-self:center">Sort</label>
+        <select id="sort-select" name="sort_by" style="width:auto" data-autosubmit>
+          {% for key, label in [('score', 'Score'), ('price', 'Price'), ('age', 'Age'), ('cpu_score', 'CPU score'), ('gpu_score', 'GPU score'), ('performance', 'Performance'), ('ram', 'RAM'), ('confidence', 'Confidence')] %}
+          <option value="{{ key }}" {{ 'selected' if key == sort_by else '' }}>{{ label }}</option>
+          {% endfor %}
+        </select>
+        <select name="order" style="width:auto" aria-label="Order" data-autosubmit>
+          <option value="desc" {{ 'selected' if order == 'desc' else '' }}>High → low</option>
+          <option value="asc" {{ 'selected' if order == 'asc' else '' }}>Low → high</option>
+        </select>
+        <noscript><button class="btn btn-secondary" type="submit">Sort</button></noscript>
+      </form>
+    </div>
+
+    {% if chips %}
+    <div class="chips" style="margin-bottom:10px" aria-label="Active filters">
+      {% for c in chips %}<a class="chip" href="{{ c.url }}" title="Remove this filter">{{ c.label }}<span class="x" aria-hidden="true">×</span><span class="sr-only">remove</span></a>{% endfor %}
+    </div>
+    {% endif %}
+
+    {% if deals %}
+    <form method="get" action="/deals/compare" id="compare"></form>
+    <div class="table-wrap tall">
+      <table class="data-table cards-on-mobile">
+        <thead>
+          <tr>
+            <th class="check"><span class="sr-only">Compare</span></th>
+            {{ sort_th('score', 'Score', 'num') }}
+            <th>Listing</th>
+            {{ sort_th('cpu_score', 'CPU', '', 'Sorted by benchmark score; ~ marks an offline estimate') }}
+            {{ sort_th('gpu_score', 'GPU', '', 'Sorted by benchmark score; ~ marks an offline estimate') }}
+            {{ sort_th('ram', 'RAM · Storage', '', 'Sorted by RAM size') }}
+            {{ sort_th('performance', 'Perf', 'num', 'CPU and GPU benchmark combined') }}
+            {{ sort_th('confidence', 'Conf', 'num', 'How sure the parser is of the specs') }}
+            {{ sort_th('age', 'Age', 'num') }}
+            {{ sort_th('price', 'Price', 'num buy') }}
+          </tr>
+        </thead>
+        <tbody>
+          {% for d in deals %}
+          {{ deal_row(d, full_trust, alert_score, compare=true) }}
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+
+    <div class="compare-bar" id="compare-bar" hidden>
+      <span><strong id="compare-count">0</strong> selected <span class="meta">(up to 4)</span></span>
+      <span class="head-actions">
+        <button type="button" class="btn btn-secondary btn-sm" id="compare-clear">Clear</button>
+        <button type="submit" form="compare" class="btn btn-primary btn-sm">Compare</button>
+      </span>
+    </div>
+
+    {% if more_url %}
+    <p style="text-align:center;margin-top:12px"><a href="{{ more_url }}" class="btn btn-secondary">Show 100 more</a></p>
+    {% endif %}
+    {% else %}
+    <div class="empty">
+      No deals found{% if q.active_filters %} for these filters. <a href="/deals">Clear all filters</a>{% else %}. Scored listings appear here after the first check.{% endif %}
+    </div>
+    {% endif %}
+  </section>
+</div>
+
+<label for="filters-toggle" class="btn btn-primary filters-fab">Filters{% if q.active_filters %} (Active: {{ q.active_filters }}){% endif %}</label>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  // Checkboxes, radios and selects apply at once; typed numbers apply on Enter or "Show results".
+  var facets = document.getElementById('facets');
+  function apply() {
+    // Leave empty fields out of the address, so links stay short and shareable.
+    facets.querySelectorAll('input[name], select[name]').forEach(function (el) {
+      if (el.value === '' && el.type !== 'checkbox' && el.type !== 'radio') el.disabled = true;
+      if (el.type === 'radio' && el.checked && el.value === '') el.disabled = true;
+    });
+    facets.submit();
+  }
+  facets.addEventListener('submit', function (e) { e.preventDefault(); apply(); });
+  window.addEventListener('pageshow', function () {  // coming Back: fields usable again
+    facets.querySelectorAll('[disabled]').forEach(function (el) { el.disabled = false; });
+  });
+  facets.addEventListener('change', function (e) {
+    var t = e.target;
+    if (t.type === 'checkbox' || t.type === 'radio' || t.tagName === 'SELECT' || t.type === 'range') apply();
+  });
+  facets.querySelectorAll('[data-mirror]').forEach(function (slider) {
+    var box = facets.querySelector('[name="' + slider.dataset.mirror + '"]');
+    slider.addEventListener('input', function () { box.value = slider.value === '0' ? '' : slider.value; });
+  });
+  document.querySelectorAll('[data-autosubmit]').forEach(function (el) {
+    el.addEventListener('change', function () { el.form.submit(); });
+  });
+
+  // Compare: at most four, counted in a sticky bar.
+  var boxes = document.querySelectorAll('input[form="compare"]');
+  var bar = document.getElementById('compare-bar');
+  if (!bar) return;
+  var count = document.getElementById('compare-count');
+  function update() {
+    var n = 0;
+    boxes.forEach(function (b) { if (b.checked) n++; });
+    boxes.forEach(function (b) { b.disabled = !b.checked && n >= 4; });
+    count.textContent = n;
+    bar.hidden = n === 0;
+  }
+  boxes.forEach(function (b) { b.addEventListener('change', update); });
+  document.getElementById('compare-clear').addEventListener('click', function () {
+    boxes.forEach(function (b) { b.checked = false; });
+    update();
+  });
+  update();
+})();
+</script>
 {% endblock %}

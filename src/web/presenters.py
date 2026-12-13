@@ -1,0 +1,321 @@
+"""Presentation helpers shared by the dashboard pages.
+
+Pure functions that turn stored data into what the templates show: the
+status strip, colour-coded score notes, query-string links and the price
+history chart. No I/O except the read calls ``system_status`` makes.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from datetime import datetime, timezone
+from typing import Any, Iterable, Mapping
+from urllib.parse import urlencode
+
+from src.services.scheduler import LOOP_JOB_ID
+
+__all__ = [
+    "alert_score",
+    "component_label",
+    "full_trust",
+    "confidence_level",
+    "filter_summary",
+    "hardware_score",
+    "last_runs",
+    "monitor_status",
+    "query_url",
+    "price_chart",
+    "run_level",
+    "score_notes",
+    "system_status",
+    "weight_shares",
+    "without_value",
+]
+
+#: Run statuses the scheduler writes, by how they should be shown.
+_RUN_LEVELS = {
+    "success": "ok", "running": "note", "partial": "warn", "skipped": "warn",
+    "failed": "err", "blocked": "err",
+}
+
+
+def run_level(status: str | None) -> str:
+    return _RUN_LEVELS.get(str(status or "").lower(), "warn")
+
+
+def last_runs(storage: Any) -> tuple[dict | None, dict | None]:
+    """(last successful run, last run with problems), newest first."""
+    try:
+        runs = storage.recent_runs(limit=50)
+    except Exception:
+        runs = []
+    last_success = next((r for r in runs if str(r.get("status", "")).lower() == "success"), None)
+    last_failure = next(
+        (r for r in runs if str(r.get("status", "")).lower() not in ("success", "running")), None
+    )
+    return last_success, last_failure
+
+
+def monitor_status(scheduler: Any, config: Any) -> tuple[str, str | None]:
+    """Whether checks run on their own, and when the next one is due."""
+    if scheduler is not None and getattr(scheduler, "is_running", False):
+        return "Checking now", None
+    loop = getattr(scheduler, "loop", None)
+    job = loop.get_job(LOOP_JOB_ID) if loop is not None else None
+    if job is None:
+        return "Off: checks run only on demand", None
+    return f"On: every {config.check_interval_minutes} min", job.next_run_time.isoformat()
+
+
+def system_status(storage: Any, scheduler: Any, config: Any) -> dict[str, Any]:
+    """What the status strip under the top bar shows on every page."""
+    monitor, next_check = monitor_status(scheduler, config)
+    try:
+        runs = storage.recent_runs(limit=1)
+    except Exception:
+        runs = []
+    try:
+        active = storage.count_active_listings()
+    except Exception:
+        active = None
+    last = runs[0] if runs else None
+    return {
+        "monitor": monitor,
+        "monitor_on": monitor.startswith(("On", "Checking")),
+        "next_check": next_check,
+        "last_run": last,
+        "last_level": run_level(last.get("status")) if last else "off",
+        "active": active,
+    }
+
+
+def hardware_score(value: float | None, data_source: str | None) -> str:
+    """A CPU/GPU score for display; "~" marks offline estimates."""
+    if value is None:
+        return "—"
+    estimated = data_source in ("offline_table", "heuristic")
+    return f"{'~' if estimated else ''}{value:.0f}"
+
+
+def full_trust(config: Any) -> float:
+    """Confidence from which a score is kept whole (scoring.full_trust_confidence)."""
+    return float(getattr(getattr(config, "scoring", None), "full_trust_confidence", 0.6))
+
+
+def alert_score(config: Any) -> float:
+    """The score from which a listing is worth an alert (notification.minimum_score)."""
+    return float(getattr(getattr(config, "notification", None), "minimum_score", 75.0))
+
+
+def confidence_level(confidence: float | None, full_trust: float = 0.6) -> str:
+    """ok at full trust, warn below it, err when little is known."""
+    if confidence is None:
+        return "err"
+    if confidence >= full_trust:
+        return "ok"
+    return "warn" if confidence >= full_trust / 2 else "err"
+
+
+# --------------------------------------------------------------------------- #
+# Profiles
+# --------------------------------------------------------------------------- #
+
+MODE_LABELS = {
+    "best_value": "Best value score",
+    "cheapest_acceptable": "Cheapest acceptable",
+    "performance_per_price": "Performance per price",
+}
+
+
+def filter_summary(filters: Any) -> list[str]:
+    """A profile's mandatory filters as short phrases, in a fixed order."""
+    f = filters.model_dump(exclude_none=True) if hasattr(filters, "model_dump") else dict(filters or {})
+    parts: list[str] = []
+    lo, hi = f.get("price_min"), f.get("price_max")
+    if lo is not None and hi is not None:
+        parts.append(f"{lo:g}–{hi:g} BAM")
+    elif lo is not None:
+        parts.append(f"From {lo:g} BAM")
+    elif hi is not None:
+        parts.append(f"Up to {hi:g} BAM")
+    if f.get("ram_min_gb"):
+        parts.append(f"RAM ≥ {f['ram_min_gb']} GB")
+    if f.get("storage_min_gb"):
+        parts.append(f"Storage ≥ {f['storage_min_gb']} GB")
+    if f.get("storage_type_required") not in (None, "any"):
+        parts.append(f"{f['storage_type_required']} only")
+    if f.get("dedicated_gpu_required"):
+        parts.append("Dedicated GPU")
+    if f.get("condition_allowed"):
+        parts.append("Condition: " + ", ".join(f["condition_allowed"]))
+    if f.get("exclude_damaged"):
+        parts.append("Not damaged")
+    if f.get("max_listing_age_hours"):
+        parts.append(f"Listed ≤ {f['max_listing_age_hours']} h ago")
+    if f.get("seller_type_allowed"):
+        parts.append(", ".join(f["seller_type_allowed"]).capitalize() + " sellers")
+    if f.get("required_os"):
+        parts.append("OS: " + ", ".join(f["required_os"]))
+    if f.get("excluded_keywords"):
+        parts.append("Without: " + ", ".join(f["excluded_keywords"]))
+    return parts
+
+
+#: Display names of the scoring components (config.WEIGHT_COMPONENTS).
+COMPONENT_LABELS = {
+    "price_value": "Price value",
+    "nanoreview_cpu_score": "CPU benchmark",
+    "nanoreview_gpu_score": "GPU benchmark",
+    "ram": "Memory",
+    "storage": "Storage",
+    "condition": "Condition",
+    "freshness": "Freshness",
+    "distance": "Distance",
+}
+
+
+def component_label(key: str) -> str:
+    return COMPONENT_LABELS.get(key, key.replace("_", " ").capitalize())
+
+
+def weight_shares(weights: Mapping[str, float]) -> list[tuple[str, float]]:
+    """``[(label, percent)]``, largest first, zero weights left out."""
+    total = sum(v for v in weights.values() if v > 0)
+    if total <= 0:
+        return []
+    shares = [(component_label(k), v * 100 / total) for k, v in weights.items() if v > 0]
+    return sorted(shares, key=lambda kv: -kv[1])
+
+
+# --------------------------------------------------------------------------- #
+# Score notes: the engine's reasons, each tagged Note / Good / Warning / Error
+# --------------------------------------------------------------------------- #
+
+_SENTENCE_END = re.compile(r"(?<=[.!])\s+(?=[A-Z0-9])")
+_WARN_WORDS = (
+    "unknown", "missing", "weak", "old ", "reduced", "lowered", "no numeric price",
+    "not scored", "neutral",
+)
+_GOOD_WORDS = ("strong", "meets", "improves", "recent", "fast ", "at your location")
+
+
+def score_notes(explanation: str | None, confidence: float | None = None) -> list[tuple[str, str]]:
+    """``[(level, sentence)]`` from a stored explanation.
+
+    The engine joins its reasons with spaces; each ends with a full stop.
+    A score cut by low confidence is an error when little is known at all.
+    """
+    notes: list[tuple[str, str]] = []
+    for sentence in _SENTENCE_END.split((explanation or "").strip()):
+        if not sentence:
+            continue
+        low = sentence.lower()
+        if low.startswith("score lowered"):
+            level = "err" if confidence_level(confidence) == "err" else "warn"
+        elif any(w in low for w in _WARN_WORDS):
+            level = "warn"
+        elif any(w in low for w in _GOOD_WORDS):
+            level = "ok"
+        else:
+            level = "note"
+        notes.append((level, sentence))
+    return notes
+
+
+# --------------------------------------------------------------------------- #
+# Links that keep the current filters
+# --------------------------------------------------------------------------- #
+
+
+def query_url(path: str, params: Iterable[tuple[str, str]], **changes: Any) -> str:
+    """``path`` with ``params``, each key in ``changes`` replaced (None drops it).
+
+    A list value repeats the key; empty values are left out.
+    """
+    kept = [(k, v) for k, v in params if k not in changes and v not in ("", None)]
+    for key, value in changes.items():
+        values = value if isinstance(value, (list, tuple, set)) else [value]
+        kept.extend((key, str(v)) for v in values if v not in ("", None))
+    return f"{path}?{urlencode(kept)}" if kept else path
+
+
+def without_value(path: str, params: Iterable[tuple[str, str]], key: str, value: str) -> str:
+    """``path`` with one ``key=value`` pair removed (for filter chips)."""
+    return query_url(path, [(k, v) for k, v in params if not (k == key and v == value)])
+
+
+# --------------------------------------------------------------------------- #
+# Price history chart
+# --------------------------------------------------------------------------- #
+
+
+def _nice_ticks(lo: float, hi: float, count: int = 4) -> list[float]:
+    """Round tick values (1, 2, 2.5 or 5 x 10^n apart) covering lo..hi."""
+    span = max(hi - lo, 1.0)
+    raw = span / max(count - 1, 1)
+    magnitude = 10 ** math.floor(math.log10(raw))
+    step = next(m * magnitude for m in (1, 2, 2.5, 5, 10) if m * magnitude >= raw)
+    first = math.floor(lo / step) * step
+    ticks = [first]
+    while ticks[-1] < hi:
+        ticks.append(ticks[-1] + step)
+    return ticks
+
+
+def price_chart(points: Iterable[Mapping[str, Any]], *, now: datetime | None = None) -> dict | None:
+    """Geometry for a stepped price line, or None with nothing to draw.
+
+    Each point is ``{"observed_at": iso, "price_bam": float}``. A price holds
+    until the next one is seen, so the line steps and runs on to ``now``.
+    """
+    series: list[tuple[datetime, float]] = []
+    for p in points:
+        try:
+            at = datetime.fromisoformat(str(p["observed_at"]))
+            price = float(p["price_bam"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        series.append((at if at.tzinfo else at.replace(tzinfo=timezone.utc), price))
+    if not series:
+        return None
+    series.sort()
+    end = max(now or datetime.now(timezone.utc), series[-1][0])
+
+    width, height = 720, 220
+    left, right, top, bottom = 56, 118, 14, 28
+    lo, hi = min(p for _, p in series), max(p for _, p in series)
+    ticks = _nice_ticks(lo * 0.97, hi * 1.02 if hi > lo else hi * 1.03)
+    y_lo, y_hi = ticks[0], ticks[-1]
+    t0, t1 = series[0][0].timestamp(), end.timestamp()
+    t_span = max(t1 - t0, 3600.0)
+
+    def x(ts: float) -> float:
+        return round(left + (ts - t0) / t_span * (width - left - right), 1)
+
+    def y(price: float) -> float:
+        return round(top + (y_hi - price) / max(y_hi - y_lo, 1e-9) * (height - top - bottom), 1)
+
+    marks = [
+        {"x": x(at.timestamp()), "y": y(price), "price": price, "at": at.isoformat(timespec="minutes")}
+        for at, price in series
+    ]
+    line = f"M{marks[0]['x']} {marks[0]['y']}"
+    for m in marks[1:]:
+        line += f" H{m['x']} V{m['y']}"
+    line += f" H{x(t1)}"
+    base = height - bottom
+    low = min(marks, key=lambda m: (m["price"], m["x"]))
+    return {
+        "width": width, "height": height, "left": left, "right": right, "top": top, "base": base,
+        "end_x": x(t1),
+        "line": line,
+        "area": f"{line} V{base} H{marks[0]['x']} Z",
+        "marks": marks,
+        "current": marks[-1],
+        "low": low if lo < hi and low is not marks[-1] else None,
+        "ticks": [{"y": y(v), "price": v} for v in ticks],
+        "start": series[0][0].isoformat(timespec="minutes"),
+        "end": end.isoformat(timespec="minutes"),
+        "changes": sum(1 for a, b in zip(series, series[1:]) if a[1] != b[1]),
+    }
