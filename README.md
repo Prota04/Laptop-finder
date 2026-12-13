@@ -115,6 +115,16 @@ Each run then reads:
    it said is kept in the database and added to the ad on every later run.
    `0` turns it off.
 
+   An ad whose page could not make it a deal is skipped. The ad is scored
+   as if the page came out as well as possible: the CPU and GPU at the top
+   of the benchmark scale (an integrated GPU at most 50, Apple's uncapped),
+   unknown RAM and storage large and fast, and full confidence. What the ad
+   does state stays: its price, the RAM and storage it names, its condition
+   and age. If that best case still fails every active profile's filters,
+   or stays under each profile's alert score, the page is not read. On
+   December 2026 data this skipped 40% of the page reads. The ad is checked
+   again on every run, so a price drop can make its page worth reading.
+
 With the defaults, a run makes about three search requests, 5 seconds apart. OLX
 serves only the first 50 pages (2,400 ads) of a search, so the price range has
 to keep the search small enough. In December 2026, 1500–2500 KM ads reached
@@ -427,6 +437,7 @@ storage uses `tmp_path` SQLite databases, and schedulers use fake clocks.
 │   ├── services/
 │   │   ├── scheduler.py        # PipelineScheduler, ADAPTER_REGISTRY, APScheduler loop
 │   │   ├── run_progress.py     # How far the check in progress is (the progress bar)
+│   │   ├── best_case.py        # Whether reading an ad's page could make it a deal
 │   │   ├── listing_parser.py   # Raw listing → structured specs
 │   │   ├── spec_normalizer.py  # Unit/format normalization
 │   │   ├── nanoreview_service.py         # Cached benchmark lookups
