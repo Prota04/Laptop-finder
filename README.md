@@ -157,6 +157,24 @@ ignored and the other weights share the 100%.
 Inactive examples included in the default config: **Gaming Budget** (GPU-heavy,
 dedicated-GPU required) and **Student Basic** (cheap, RAM/storage-focused).
 
+### How a listing is scored
+
+- Each weighted part gets 0–100. A part that can't be judged (unknown CPU or
+  GPU, RAM not stated) is left out and its weight goes to the others.
+- **Confidence** drops for every unknown part (CPU or GPU −30 points, other
+  specs −15, a benchmark that is only an estimate −5 or −10). Below 60% the
+  score shrinks with it, down to half at 0%, so a listing nothing is known
+  about can't top the list or reach the alert threshold. The two numbers are
+  `scoring.full_trust_confidence` (0.6) and
+  `scoring.zero_confidence_score_factor` (0.5).
+- **Integrated graphics** are named from the CPU model when the ad doesn't
+  name them (i5-1235U → Iris Xe, Ryzen 7 8845HS → Radeon 780M) and scored as
+  that GPU, not as one "integrated" class.
+- **RAM**: size first, then type (DDR5/LPDDR5 +6, DDR3 −10; an unstated type
+  counts as DDR4), then speed against that type's usual speed (±2.5 at most).
+- Each run reads the specs of listings saved by earlier runs again from their
+  stored text, so better spec reading reaches them too.
+
 ### Notifications
 
 ```json

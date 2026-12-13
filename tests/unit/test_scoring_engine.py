@@ -534,3 +534,111 @@ class TestExplanationsAndShape:
         r2 = score([make_listing("D1"), make_listing("D2", price_bam=500)], provider=provider)
         assert [s.final_score for s in r1.scored_listings] == \
                [s.final_score for s in r2.scored_listings]
+
+
+# --------------------------------------------------------------------------- #
+# m) Low confidence shrinks the score
+# --------------------------------------------------------------------------- #
+
+
+def with_specs(listing: Listing, **changes) -> Listing:
+    return listing.model_copy(
+        update={"parsed_specs": listing.parsed_specs.model_copy(update=changes)}
+    )
+
+
+class TestConfidenceScaledScore:
+    def test_a_zero_confidence_listing_keeps_half_its_score(self) -> None:
+        unknown = make_listing("UNK", cpu_name=None, confidence=0.6)
+        s = score([unknown]).scored_listings[0]
+        assert s.confidence == 0.0
+        assert s.final_score == pytest.approx(s.weighted_score * 0.5, abs=0.1)
+        assert any("Score lowered from" in r and "0%" in r for r in s.reasons)
+
+    def test_a_confident_listing_keeps_its_whole_score(self) -> None:
+        provider = FakeProvider(cpus={"intel core i5-8250u": 50.0},
+                                gpus={"intel uhd graphics 620": 5.0})
+        s = score([make_listing("OK", gpu_name="Intel UHD Graphics 620")],
+                  provider=provider).scored_listings[0]
+        assert s.confidence == 1.0
+        assert s.final_score == s.weighted_score
+        assert not any("Score lowered" in r for r in s.reasons)
+
+    def test_unknown_hardware_no_longer_tops_checked_hardware(self) -> None:
+        """The old failure: an ad with unknown CPU and GPU ranked first because
+        its missing weight went to its good price."""
+        provider = FakeProvider(cpus={"intel core i5-1235u": 52.0},
+                                gpus={"intel iris xe graphics": 14.0})
+        profile = make_profile(filters=ProfileFilters(price_min=300, price_max=1500))
+        unknown = make_listing("UNK", price_bam=600, cpu_name=None, confidence=0.6)
+        known = make_listing("KNOWN", price_bam=800, cpu_name="Intel Core i5-1235U",
+                             gpu_name="Intel Iris Xe Graphics", confidence=0.9)
+        res = score([unknown, known], profile, provider)
+        by_id = {s.listing.listing_id: s for s in res.scored_listings}
+        assert by_id["UNK"].weighted_score > by_id["KNOWN"].weighted_score
+        assert [s.listing.listing_id for s in res.scored_listings] == ["KNOWN", "UNK"]
+
+    @pytest.mark.parametrize(("conf", "factor"), [(1.0, 1.0), (0.6, 1.0), (0.3, 0.75), (0.0, 0.5)])
+    def test_trust_factor(self, conf, factor) -> None:
+        assert ScoringEngine(make_profile()).trust_factor(conf) == pytest.approx(factor)
+
+    def test_the_factor_is_configurable(self) -> None:
+        from types import SimpleNamespace
+
+        from src.config import ScoringConfig
+
+        cfg = SimpleNamespace(scoring=ScoringConfig(
+            default_profile="Test Profile", full_trust_confidence=0.8,
+            zero_confidence_score_factor=0.2,
+        ))
+        engine = ScoringEngine(make_profile(), app_config=cfg)
+        assert engine.trust_factor(0.0) == pytest.approx(0.2)
+        assert engine.trust_factor(0.4) == pytest.approx(0.6)
+        assert engine.trust_factor(0.8) == 1.0
+
+    def test_cheapest_acceptable_puts_unsure_listings_last(self) -> None:
+        provider = FakeProvider(cpus={"intel core i5-8250u": 50.0})
+        cheap_unknown = make_listing("UNK", price_bam=300, cpu_name=None, confidence=0.6)
+        dearer_known = make_listing("KNOWN", price_bam=600)
+        res = score([cheap_unknown, dearer_known], provider=provider, mode="cheapest_acceptable")
+        assert [s.listing.listing_id for s in res.scored_listings] == ["KNOWN", "UNK"]
+
+
+# --------------------------------------------------------------------------- #
+# n) RAM type and speed; graphics built into the CPU
+# --------------------------------------------------------------------------- #
+
+
+class TestRamTypeAndSpeed:
+    def test_type_moves_the_score(self) -> None:
+        assert _ram_score(16, "DDR5") > _ram_score(16, "DDR4") == _ram_score(16) > _ram_score(16, "DDR3")
+        assert _ram_score(16, "LPDDR5X") == _ram_score(16, "DDR5")
+
+    def test_speed_moves_it_less(self) -> None:
+        assert _ram_score(16, "DDR4", 2400) < _ram_score(16, "DDR4") < _ram_score(16, "DDR4", 3600)
+        # The fastest DDR4 does not catch up with ordinary DDR5.
+        assert _ram_score(16, "DDR4", 4800) < _ram_score(16, "DDR5", 4800)
+
+    def test_size_still_comes_first(self) -> None:
+        assert _ram_score(8, "DDR5", 6400) < _ram_score(16, "DDR3", 1600)
+
+    def test_reasons_name_the_memory(self) -> None:
+        fast = with_specs(make_listing("D5"), ram_type="DDR5", ram_speed_mts=5600)
+        old = with_specs(make_listing("D3", ram_gb=8), ram_type="DDR3")
+        res = score([fast, old])
+        reasons = {s.listing.listing_id: s.reasons for s in res.scored_listings}
+        assert "16 GB DDR5 RAM meets the requirement comfortably." in reasons["D5"]
+        assert any("Old DDR3 memory" in r for r in reasons["D3"])
+        by_id = {s.listing.listing_id: s for s in res.scored_listings}
+        assert by_id["D5"].component_scores["ram"] > _ram_score(16)
+
+
+def test_graphics_built_into_the_cpu_are_scored_and_named() -> None:
+    listing = make_listing("IG", cpu_name="AMD Ryzen 7 8845HS")
+    listing = with_specs(listing, gpu=GpuSpecs(
+        normalized_name="AMD Radeon 780M", gpu_type="integrated", is_dedicated=False, from_cpu=True,
+    ))
+    provider = FakeProvider(cpus={"amd ryzen 7 8845hs": 85.0}, gpus={"amd radeon 780m": 32.0})
+    s = score([listing], provider=provider).scored_listings[0]
+    assert s.component_scores["nanoreview_gpu_score"] == 32.0
+    assert "Graphics: AMD Radeon 780M, built into the CPU." in s.reasons

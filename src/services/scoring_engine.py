@@ -20,14 +20,19 @@ Pipeline per listing:
    condition, freshness, and distance when a location is configured.
    CPU/GPU come from the injected *provider* only (cache-only protocol; the
    engine itself never performs lookups).
-3. **Weighted final score** (§11.3) using profile weights. Missing components
-   have their weight redistributed proportionally across known components
-   (§11.4) and the listing's confidence is discounted.
-4. **Confidence** (§12.2): starts from the parser-supplied listing confidence
+3. **Weighted score** (§11.3) using profile weights. Missing components
+   have their weight redistributed proportionally across known components.
+4. **Confidence** (§11.7): starts from the parser-supplied listing confidence
    and is reduced for every missing component / unknown hardware, using the
    penalties configured in ``app_config.scoring``, and a little for hardware
    scores that are estimates rather than NanoReview figures (§6.6).
-5. **Explanation** (§11.5): short human-readable "why this deal" reasons.
+5. **Final score**: the weighted score, shrunk when confidence is low. At or
+   above ``scoring.full_trust_confidence`` it is kept whole; below, it falls in
+   step with confidence to ``scoring.zero_confidence_score_factor`` of itself
+   at 0%. Redistributing missing weight assumes the unknown parts are as good
+   as the known ones; this keeps a listing nothing is known about from
+   outranking ones whose hardware was checked.
+6. **Explanation** (§11.5): short human-readable "why this deal" reasons.
 
 Modes
 -----
@@ -65,6 +70,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from src.config import ExchangeRatesConfig, LocationConfig, ProfileFilters, SearchProfile
 from src.models.domain import Listing
+from src.services.spec_normalizer import ram_generation
 from src.utils.places import Place, find_place, place_distance_km
 
 # --------------------------------------------------------------------------- #
@@ -112,6 +118,8 @@ MODES = ("best_value", "cheapest_acceptable", "performance_per_price")
 #: Confidence penalties (task §3/§4); overridden by app_config.scoring.
 _MISSING_SPEC_PENALTY_DEFAULT = 0.15
 _UNKNOWN_HW_PENALTY_DEFAULT = 0.30
+_FULL_TRUST_CONFIDENCE_DEFAULT = 0.6
+_ZERO_CONFIDENCE_FACTOR_DEFAULT = 0.5
 
 _LOCAL_CURRENCIES = {"BAM", "EUR"}
 
@@ -194,6 +202,8 @@ class ScoredListing(BaseModel):
     profile_name: str
     mode: str
     final_score: float = Field(ge=0.0, le=100.0)
+    #: The weighted score before low confidence shrank it into ``final_score``.
+    weighted_score: float | None = Field(default=None, ge=0.0, le=100.0)
     component_scores: dict[str, float | None]
     reasons: list[str] = Field(default_factory=list)
     confidence: float = Field(ge=0.0, le=1.0)
@@ -486,14 +496,35 @@ _RAM_LADDER: list[tuple[int, float]] = [
 ]
 
 
-def _ram_score(ram_gb: int | None) -> float | None:
+#: Points for the memory generation, on top of the size ladder; unstated
+#: types count as DDR4, the usual laptop memory.
+_RAM_GENERATION_POINTS = {5: 6.0, 4: 0.0, 3: -10.0, 2: -20.0}
+#: The usual speed of each generation; faster or slower memory moves the
+#: score a little: at most ``_RAM_SPEED_MAX_POINTS`` either way, under half
+#: the step between generations, so speed never outweighs the type.
+_RAM_BASE_SPEED = {5: 5600, 4: 3200, 3: 1600, 2: 800}
+_RAM_SPEED_MAX_POINTS = 2.5
+
+
+def _ram_score(
+    ram_gb: int | None, ram_type: str | None = None, speed_mts: int | None = None
+) -> float | None:
+    """Size first; then the memory type, and less so its speed."""
     if ram_gb is None:
         return None
     best = 10.0
     for cap, pts in _RAM_LADDER:
         if ram_gb >= cap:
             best = max(best, pts)
-    return best
+    gen = ram_generation(ram_type)
+    if gen is None:
+        return best
+    best += _RAM_GENERATION_POINTS.get(gen, -20.0)
+    base = _RAM_BASE_SPEED.get(gen)
+    if speed_mts and base:
+        step = (speed_mts / base - 1.0) * 10.0
+        best += max(-_RAM_SPEED_MAX_POINTS, min(step, _RAM_SPEED_MAX_POINTS))
+    return round(min(max(best, 0.0), 100.0), 1)
 
 
 _STORAGE_TYPE_POINTS = {"SSD": 78.0, "hybrid": 60.0, "HDD": 30.0}
@@ -578,6 +609,12 @@ class ScoringEngine:
         )
         self.unknown_hw_penalty = float(
             getattr(scoring_cfg, "unknown_hardware_confidence_penalty", _UNKNOWN_HW_PENALTY_DEFAULT)
+        )
+        self.full_trust_confidence = float(
+            getattr(scoring_cfg, "full_trust_confidence", _FULL_TRUST_CONFIDENCE_DEFAULT)
+        )
+        self.zero_confidence_factor = float(
+            getattr(scoring_cfg, "zero_confidence_score_factor", _ZERO_CONFIDENCE_FACTOR_DEFAULT)
         )
         self.location = LocationRule.from_config(getattr(app_config, "location", None))
         self.weights = self._resolve_weights(profile, located=self.location is not None)
@@ -700,7 +737,7 @@ class ScoringEngine:
                 )
                 continue
 
-            final, conf, why = self._combine(listing, components, price_eur, flags)
+            final, weighted, conf, why = self._combine(listing, components, price_eur, flags)
             ppp = (perf / price_eur) if (perf is not None and price_eur and price_eur > 0) else None
 
             scored.append(
@@ -709,6 +746,7 @@ class ScoringEngine:
                     profile_name=self.profile.name,
                     mode=mode,
                     final_score=final,
+                    weighted_score=weighted,
                     component_scores=components,
                     reasons=why,
                     confidence=conf,
@@ -719,7 +757,7 @@ class ScoringEngine:
                 )
             )
 
-        self._sort(scored, mode)
+        self._sort(scored, mode, self.full_trust_confidence)
         return ScoringResult(
             profile_name=self.profile.name,
             mode=mode,
@@ -745,7 +783,7 @@ class ScoringEngine:
             "price_value": _price_score(price_eur, lo, hi),
             "nanoreview_cpu_score": cpu_s,
             "nanoreview_gpu_score": gpu_s,
-            "ram": _ram_score(specs.ram_gb),
+            "ram": _ram_score(specs.ram_gb, specs.ram_type, specs.ram_speed_mts),
             "storage": _storage_score(specs.storage_gb, specs.storage_type),
             "condition": _condition_score(listing.condition),
             # Unknown posting date → neutral 50 (confidence discounted via flag).
@@ -782,7 +820,8 @@ class ScoringEngine:
         comps: Mapping[str, float | None],
         price_eur: float | None,
         flags: Mapping[str, Any],
-    ) -> tuple[float, float, list[str]]:
+    ) -> tuple[float, float, float, list[str]]:
+        """Return (final score, weighted score, confidence, reasons)."""
         known_w = 0.0
         acc = 0.0
         missing: list[str] = []
@@ -793,8 +832,8 @@ class ScoringEngine:
             else:
                 acc += weight * val
                 known_w += weight
-        # §11.4: redistribute missing weight proportionally over known parts.
-        final = round(acc / known_w, 1) if known_w > 0 else 0.0
+        # Missing weight is redistributed proportionally over known parts.
+        weighted = round(acc / known_w, 1) if known_w > 0 else 0.0
 
         conf = float(listing.confidence)
         for key in missing:
@@ -810,9 +849,24 @@ class ScoringEngine:
             if f"nanoreview_{kind}_score" in self.weights:
                 conf -= flags.get(f"{kind}_estimated", 0.0)
         conf = round(min(max(conf, 0.0), 1.0), 3)
+        final = round(weighted * self.trust_factor(conf), 1)
 
-        reasons = self._explain(listing, comps, price_eur, conf, flags)
-        return final, conf, reasons
+        reasons = self._explain(listing, comps, price_eur, flags)
+        if final < weighted:
+            reasons.append(
+                f"Score lowered from {weighted:.0f} to {final:.0f}: confidence is only "
+                f"{conf:.0%} because data is missing or unconfirmed."
+            )
+        elif conf < 0.6:
+            reasons.append("Confidence reduced due to missing or ambiguous data.")
+        return final, weighted, conf, reasons
+
+    def trust_factor(self, confidence: float) -> float:
+        """Share of the weighted score a listing this confident keeps."""
+        if confidence >= self.full_trust_confidence:
+            return 1.0
+        floor = self.zero_confidence_factor
+        return floor + (1.0 - floor) * max(confidence, 0.0) / self.full_trust_confidence
 
     # -- explanations (§11.5) ---------------------------------------------------- #
 
@@ -821,7 +875,6 @@ class ScoringEngine:
         listing: Listing,
         comps: Mapping[str, float | None],
         price_eur: float | None,
-        conf: float,
         flags: Mapping[str, Any],
     ) -> list[str]:
         why: list[str] = []
@@ -848,6 +901,9 @@ class ScoringEngine:
             why.append(f"CPU score is acceptable according to {cpu_source}.")
 
         gpu = comps.get("nanoreview_gpu_score")
+        gpu_specs = listing.parsed_specs.gpu
+        if gpu_specs.from_cpu and gpu_specs.normalized_name:
+            why.append(f"Graphics: {gpu_specs.normalized_name}, built into the CPU.")
         if gpu is None:
             why.append("GPU score is weak or missing.")
         elif gpu >= 70:
@@ -855,11 +911,18 @@ class ScoringEngine:
         elif gpu < 40:
             why.append(f"GPU score is weak according to {gpu_source}.")
 
-        ram = comps.get("ram")
-        if ram is None:
+        specs = listing.parsed_specs
+        if comps.get("ram") is None:
             why.append("RAM unknown — confidence reduced.")
-        elif ram >= 80:
-            why.append("16 GB+ RAM meets the requirement comfortably.")
+        else:
+            kind = f" {specs.ram_type}" if specs.ram_type else ""
+            gen = ram_generation(specs.ram_type)
+            if specs.ram_gb is not None and specs.ram_gb >= 16:
+                why.append(f"{specs.ram_gb} GB{kind} RAM meets the requirement comfortably.")
+            elif gen is not None and gen >= 5:
+                why.append(f"Fast{kind} memory.")
+            if gen is not None and gen <= 3:
+                why.append(f"Old{kind} memory is slower than DDR4/DDR5.")
 
         st = comps.get("storage")
         if st is None:
@@ -881,17 +944,18 @@ class ScoringEngine:
             else:
                 why.append(f"Located in {where.name}, {km:.0f} km from {self.location.centre}.")
 
-        if conf < 0.6:
-            why.append("Confidence reduced due to missing or ambiguous data.")
         return why
 
     # -- sorting (§7) -------------------------------------------------------------- #
 
     @staticmethod
-    def _sort(scored: list[ScoredListing], mode: str) -> None:
+    def _sort(scored: list[ScoredListing], mode: str, full_trust: float) -> None:
         if mode == "cheapest_acceptable":
+            # A listing too unsure to judge is not "acceptable": the trusted
+            # ones come first, each group cheapest first.
             scored.sort(
                 key=lambda s: (
+                    s.confidence < full_trust,
                     s.effective_price_eur if s.effective_price_eur is not None else float("inf"),
                     -s.final_score,
                 )

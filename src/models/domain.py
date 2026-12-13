@@ -75,6 +75,8 @@ class GpuSpecs(BaseModel):
     gpu_type: Literal["integrated", "dedicated", "unknown"] = "unknown"
     vram_gb: int | None = Field(default=None, ge=0)
     is_dedicated: bool | None = None             # filled by the Spec Normalizer (§9)
+    #: The ad did not name the GPU: this is the graphics built into its CPU.
+    from_cpu: bool = False
     nanoreview_score: float | None = None
     nanoreview_source_url: str | None = None
 
@@ -93,6 +95,8 @@ class ParsedSpecs(BaseModel):
     cpu: CpuSpecs = Field(default_factory=CpuSpecs)
     gpu: GpuSpecs = Field(default_factory=GpuSpecs)
     ram_gb: int | None = None
+    ram_type: str | None = None                  # "DDR4", "DDR5", "LPDDR5X", ...
+    ram_speed_mts: int | None = None             # e.g. 3200 (MHz / MT/s as advertised)
     storage_gb: int | None = None
     storage_type: Literal["SSD", "HDD", "hybrid", "unknown"] | None = None
     screen_size_inches: float | None = None

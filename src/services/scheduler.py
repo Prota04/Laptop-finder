@@ -642,15 +642,35 @@ class PipelineScheduler:
                 r.warnings.append(f"inactive sweep failed for '{source_name}': {exc}")
 
     def _stored_listings(self, r: RunResult, fetched_keys: set[ListingKey]) -> list[Listing]:
-        """Active listings from earlier runs, to be scored again (PRD §15)."""
+        """Active listings from earlier runs, to be scored again (PRD §15).
+
+        Their specs are read again from their stored text, so better spec
+        reading reaches them too; changed specs are saved.
+        """
         getter = getattr(self.storage, "active_listings", None)
         if not callable(getter):
             return []
         try:
-            return [l for l in getter() if _key(l) not in fetched_keys]
+            stored = [l for l in getter() if _key(l) not in fetched_keys]
         except Exception as exc:  # defensive
             r.warnings.append(f"earlier listings could not be re-scored: {exc}")
             return []
+        save = getattr(self.storage, "update_specs", None)
+        out: list[Listing] = []
+        failed = 0
+        for listing in stored:
+            try:
+                fresh = self.parser.refresh_specs(listing)
+                if fresh is not listing and callable(save):
+                    save(fresh)
+                listing = fresh
+            except Exception as exc:  # a re-read must never cost the listing its score
+                failed += 1
+                log.warning("specs of %s not re-read: %s", listing.listing_id, exc)
+            out.append(listing)
+        if failed:
+            r.warnings.append(f"specs of {failed} earlier listing(s) could not be re-read")
+        return out
 
     def _previous_effective_eur(self, listing: Listing) -> float | None:
         """Best comparable EUR price stored from a previous run."""

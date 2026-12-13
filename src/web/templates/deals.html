@@ -46,7 +46,7 @@
       <td>{{ hardware_score(d.nanoreview_cpu_score, d.hardware_data_source) }}</td>
       <td>{{ hardware_score(d.nanoreview_gpu_score, d.hardware_data_source) }}</td>
       <td>{{ hardware_score(d.performance_score, d.hardware_data_source) }}</td>
-      <td>{{ (d.ram_gb ~ ' GB') if d.ram_gb else '—' }}</td>
+      <td>{{ d.ram_display or '—' }}</td>
       <td>{{ d.storage_display or '—' }}</td>
       <td>{{ d.condition }}</td>
       <td>{{ d.age_display or '—' }}</td>

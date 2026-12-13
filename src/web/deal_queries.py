@@ -184,11 +184,19 @@ def fetch_deals(
         d["cpu_name"] = cpu.get("normalized_name") or cpu.get("raw") or None
         d["gpu_name"] = gpu.get("normalized_name") or gpu.get("raw") or None
         d["ram_gb"] = specs.get("ram_gb")
+        d["ram_display"] = _ram_display(specs)
         d["storage_display"] = _storage_display(specs)
         d["age_display"] = humanize_age(d.get("posted_at") or d.get("first_seen_at"), now)
         d["is_new"] = str(d["first_seen_at"]) >= (now - timedelta(days=1)).isoformat()
         deals.append(d)
     return deals
+
+
+def _ram_display(specs: dict[str, Any]) -> str | None:
+    gb = specs.get("ram_gb")
+    if gb is None:
+        return None
+    return f"{gb} GB {specs.get('ram_type') or ''}".strip()
 
 
 def _storage_display(specs: dict[str, Any]) -> str | None:
