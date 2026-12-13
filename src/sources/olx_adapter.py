@@ -235,6 +235,8 @@ class OlxAdapter(BaseSourceAdapter):
         status, reached, page = "ok", None, 0
         for page in range(1, max_pages + 1):
             status, fresh = await self._read_page(walk, page)
+            if plan is not None:
+                plan.page_read()
             if status in ("stop", "end") or walk.at_last_page(page):
                 break
             if status == "ok" and plan is not None:
@@ -284,6 +286,7 @@ class OlxAdapter(BaseSourceAdapter):
                 page = FIRST_OLDER_PAGE
                 break
             status, fresh = await self._read_page(walk, page)
+            plan.page_read()
             if status == "stop":
                 break  # this page is tried again next run
             if status == "end":

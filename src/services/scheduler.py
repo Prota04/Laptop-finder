@@ -57,6 +57,7 @@ from ..sources.olx_adapter import OlxAdapter
 from ..utils.rate_limit import BlockedError, RateLimitExceeded
 from .listing_parser import ListingParser, ParseError, ParseResult
 from .nanoreview_service import HardwareScore
+from .run_progress import RunProgress
 from .scoring_engine import (
     ExcludedListing,
     ScoredListing,
@@ -329,12 +330,21 @@ class PipelineScheduler:
         self._run_lock = asyncio.Lock()
         self._paused_until: dict[str, datetime] = {}
         self.active_run_id: str | None = None
+        #: How far the check in progress is (None between checks).
+        self.progress: RunProgress | None = None
+        #: The outcome of the last check that ran to its end.
+        self.last_result: RunResult | None = None
 
     # -- public API ---------------------------------------------------------- #
 
     @property
     def is_running(self) -> bool:
         return self._run_lock.locked()
+
+    def progress_snapshot(self) -> dict[str, Any] | None:
+        """How far the check in progress is, as plain data; None between checks."""
+        progress = self.progress
+        return progress.snapshot(self._now_fn()) if progress is not None else None
 
     def update_config(self, config: AppConfig) -> None:
         """Apply edited settings; they take effect from the next run on."""
@@ -381,6 +391,7 @@ class PipelineScheduler:
             dry_run=dry_run,
         )
         self.active_run_id = result.run_id
+        self.progress = RunProgress(result.run_id, result.started_at, self._progress_plan())
         log.info("run %s started (dry_run=%s)", result.run_id, dry_run)
         try:
             await self._run_phases(result)
@@ -396,7 +407,38 @@ class PipelineScheduler:
             ):
                 result.status = "partial"
             self._finalize(result)
+            self.progress = None
+            self.last_result = result
         return result
+
+    # -- progress ----------------------------------------------------------------- #
+
+    def _progress_plan(self) -> dict[str, tuple[float, int]]:
+        """The most each paced step can take: (seconds, requests)."""
+        sources = [sc for sc in self.config.sources if sc.enabled]
+
+        def paced(per_source: Callable[[SourceConfig], int]) -> tuple[float, int]:
+            return (
+                sum(per_source(sc) * sc.delay_between_requests_seconds for sc in sources),
+                sum(per_source(sc) for sc in sources),
+            )
+
+        return {
+            "search": paced(lambda sc: sc.max_pages + sc.older_pages_per_run),
+            "ad_pages": paced(lambda sc: sc.ad_pages_per_run),
+        }
+
+    def _step(self, key: str, total: int | None = None, *, total_is_bound: bool = False) -> None:
+        if self.progress is not None:
+            self.progress.start(key, total, total_is_bound=total_is_bound)
+
+    def _step_done(self, n: int = 1) -> None:
+        if self.progress is not None:
+            self.progress.advance(n)
+
+    def _step_dropped(self, n: int) -> None:
+        if self.progress is not None and n > 0:
+            self.progress.drop(n)
 
     async def _run_phases(self, r: RunResult) -> None:
         # 1) Active search profiles ----------------------------------------- #
@@ -410,6 +452,7 @@ class PipelineScheduler:
         batches = await self._fetch_phase(r)
 
         # 3) Parse ----------------------------------------------------------- #
+        self._step("save")
         listings = self._parse_phase(r, {name: b.items for name, b in batches.items()})
         listings = self._with_stored_details(r, listings)
 
@@ -425,15 +468,18 @@ class PipelineScheduler:
         resolved = await self._nanoreview_phase(r, listings)
 
         # 8) Score per profile ------------------------------------------------- #
+        self._step("scoring")
         self._score_phase(r, listings, self._build_score_provider(resolved))
 
         # 9) Candidates + 11) send --------------------------------------------- #
+        self._step("alerts")
         await self._notification_phase(r, fetched_keys, new_keys, drops, dry_run=r.dry_run)
 
     # -- fetch ------------------------------------------------------------------ #
 
     async def _fetch_phase(self, r: RunResult) -> dict[str, _SourceBatch]:
         out: dict[str, _SourceBatch] = {}
+        self._step("search", self._progress_plan()["search"][1], total_is_bound=True)
         for sc in self.config.sources:
             if not sc.enabled:
                 r.skipped_sources.append(sc.name)
@@ -530,6 +576,7 @@ class PipelineScheduler:
             ),
             known_ids=frozenset(self._stored_ids(sc.name)),
             resume=self._scan_position(sc.name),
+            on_page=self._step_done,
         )
 
     def _stored_ids(self, source: str) -> set[str]:
@@ -677,6 +724,7 @@ class PipelineScheduler:
         out = list(listings)
         position = {_key(l): i for i, l in enumerate(out)}
         read = self._read_ad_pages(r, {sc.name for sc in self.config.sources})
+        plans: list[tuple[SourceConfig, list[Listing]]] = []
         for sc in self.config.sources:
             if (
                 not sc.enabled
@@ -691,17 +739,22 @@ class PipelineScheduler:
                 key=lambda l: l.posted_at or l.first_seen_at,
                 reverse=True,
             )[: sc.ad_pages_per_run]
-            if not wanted:
-                continue
+            if wanted:
+                plans.append((sc, wanted))
+        self._step("ad_pages", sum(len(wanted) for _, wanted in plans))
+        for sc, wanted in plans:
             try:
                 adapter = self.adapter_factory(sc)
             except Exception as exc:
                 r.warnings.append(f"{sc.name}: ad pages not read: {exc}")
+                self._step_dropped(len(wanted))
                 continue
             try:
                 if getattr(adapter, "reads_ad_pages", False):
                     for listing in await self._read_pages(r, sc, adapter, wanted):
                         out[position[_key(listing)]] = listing
+                else:
+                    self._step_dropped(len(wanted))
             finally:
                 await self._close_adapter(adapter)
         return out
@@ -711,11 +764,13 @@ class PipelineScheduler:
     ) -> list[Listing]:
         """Read each ad's page; return the listings whose specs it changed."""
         changed: list[Listing] = []
-        failed = in_a_row = read = 0
+        failed = in_a_row = read = asked = 0
         limiter = getattr(adapter, "rate_limiter", None)
         if limiter is not None:
             limiter.hold()  # the search requests went out just before, from another adapter
         for listing in wanted:
+            asked += 1
+            self._step_done()
             try:
                 details = await adapter.fetch_ad_details(listing.listing_id, listing.url)
             except BlockedError as exc:
@@ -742,6 +797,7 @@ class PipelineScheduler:
                     changed.append(fresh)
             except Exception as exc:  # defensive: the listing keeps its earlier specs
                 r.warnings.append(f"{sc.name}: ad page of {listing.listing_id} not saved: {exc}")
+        self._step_dropped(len(wanted) - asked)
         if failed:
             r.warnings.append(f"{sc.name}: {failed} ad page(s) could not be read")
         log.info("%s: read %d ad page(s), %d changed specs", sc.name, read, len(changed))
@@ -826,6 +882,7 @@ class PipelineScheduler:
         self, r: RunResult, listings: Sequence[Listing]
     ) -> dict[tuple[str, str], Any]:
         """Resolve every CPU/GPU name; returns ``{(kind, lowercase name): reply}``."""
+        self._step("benchmarks")
         svc = self.nanoreview_service
         if svc is None:
             return {}
@@ -847,7 +904,9 @@ class PipelineScheduler:
         failures: list[str] = []
         cache_put = getattr(self.storage, "cache_put", None)
         # Commonest hardware first: the live-lookup budget may not cover it all.
+        self._step("benchmarks", len(names))
         for (kind, name), _count in names.most_common():
+            self._step_done()
             resolver = getattr(svc, f"resolve_{kind}", None)
             if resolver is None:
                 continue

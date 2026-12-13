@@ -136,6 +136,33 @@ table, .num, input[type="number"] { font-variant-numeric: tabular-nums; }
 .dot-ok { background: var(--ok); } .dot-warn { background: var(--warn); }
 .dot-err { background: var(--err); } .dot-off { background: var(--border-strong); }
 
+/* Check progress: a strip under the status strip while a check runs */
+.checkbar {
+  padding: 6px 20px; font-size: 12px; color: var(--text-muted);
+  background: var(--surface); border-bottom: 1px solid var(--border);
+}
+.checkbar-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
+.checkbar .item { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.checkbar strong { color: var(--text); font-weight: 600; }
+.checkbar-step { color: var(--text); white-space: nowrap; }
+.checkbar-step .num { color: var(--text-muted); margin-left: 4px; }
+.checkbar-percent { min-width: 3.5ch; color: var(--text); font-weight: 600; }
+.checkbar .btn-sm { height: 24px; padding: 0 9px; font-size: 12px; }
+.meter {
+  flex: 1 1 160px; max-width: 360px; height: 6px; border-radius: 3px;
+  background: var(--border); overflow: hidden;
+}
+.meter-fill {
+  display: block; height: 100%; border-radius: 3px;
+  background: var(--series); transition: width 0.4s ease-out;
+}
+.dot-run { background: var(--series); animation: dot-pulse 1.4s ease-in-out infinite; }
+@keyframes dot-pulse { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) {
+  .meter-fill { transition: none; }
+  .dot-run { animation: none; }
+}
+
 .page { max-width: 1480px; margin: 0 auto; padding: 16px 20px 40px; }
 .page-head {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
@@ -505,6 +532,8 @@ details > summary.meta { cursor: pointer; margin-top: 3px; }
   .nav { order: 3; width: 100%; height: 38px; border-top: 1px solid var(--border); }
   .topbar .run-form { margin-left: auto; }
   .statusbar { padding: 5px 12px; }
+  .checkbar { padding: 6px 12px; }
+  .meter { order: 5; flex-basis: 100%; max-width: none; }
   .page { padding: 12px 12px 80px; }
 
   .catalog { grid-template-columns: minmax(0, 1fr); }

@@ -411,22 +411,25 @@ async def test_pipeline_run_success(storage, config):
     app = create_app(storage=storage, config=config, scheduler=fake_sched)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://x") as c:
-        r = await c.post("/pipeline/run", headers={"referer": "http://x/logs"}, follow_redirects=False)
+        r = await c.post("/pipeline/run", headers={"referer": "http://x/logs?flash=old"}, follow_redirects=False)
         assert r.status_code == 303
-        assert "/logs" in r.headers["location"]
-        assert "flash=" in r.headers["location"]
+        # Straight back to the page, which shows the progress; no stale message.
+        assert r.headers["location"] == "/logs"
+        await app.state.check_task
         assert fake_sched.called is True
 
 
 @pytest.mark.asyncio
 async def test_pipeline_run_skipped_when_busy(storage, config):
-    fake_sched = _FakeScheduler(status="skipped")
+    fake_sched = _FakeScheduler()
     app = create_app(storage=storage, config=config, scheduler=fake_sched)
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://x") as c:
-        r = await c.post("/pipeline/run", headers={"referer": "http://x/"}, follow_redirects=False)
-        assert r.status_code == 303
-        assert "error=" in r.headers["location"]
+    async with fake_sched._run_lock:  # a check is running
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://x") as c:
+            r = await c.post("/pipeline/run", headers={"referer": "http://x/"}, follow_redirects=False)
+    assert r.status_code == 303
+    assert "error=" in r.headers["location"] and "already+running" in r.headers["location"]
+    assert fake_sched.called is False
 
 
 @pytest.mark.asyncio
@@ -439,6 +442,8 @@ async def test_pipeline_status(storage, config):
         assert r.status_code == 200
         data = r.json()
         assert data["is_running"] is False
+        assert data["running"] is False and data["progress"] is None and data["last"] is None
+        assert r.headers["cache-control"] == "no-store"
 
 
 @pytest.mark.asyncio
@@ -590,7 +595,7 @@ async def test_run_check_never_redirects_off_site(storage, config):
     app = create_app(storage=storage, config=config, scheduler=_FakeScheduler())
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://x") as c:
         r = await c.post("/pipeline/run", headers={"referer": "http://x//evil.example/"})
-    assert r.headers["location"].startswith("/evil.example/?")
+    assert r.headers["location"] == "/evil.example/"
 
 
 @pytest.mark.asyncio

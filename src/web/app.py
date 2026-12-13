@@ -121,7 +121,7 @@ def create_app(
     env.globals["hardware_score"] = hardware_score
     env.globals["confidence_level"] = confidence_level
     # Changes with the stylesheet, so browsers never keep a stale copy.
-    env.globals["static_version"] = lambda: int((STATIC_DIR / "style.css").stat().st_mtime)
+    env.globals["static_version"] = lambda name="style.css": int((STATIC_DIR / name).stat().st_mtime)
     env.globals["run_level"] = run_level
     env.globals["filter_summary"] = filter_summary
     env.globals["component_label"] = component_label

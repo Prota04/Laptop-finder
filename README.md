@@ -296,6 +296,16 @@ filter drawer on screens under 768px. A status strip under the top bar shows
 on every page whether monitoring is on, how the last run ended and how many
 listings are active.
 
+While a check runs, a progress bar under the status strip shows its step
+(searching OLX, saving listings, reading ad pages, looking up benchmarks,
+scoring, sending alerts), how far that step is (for example "7 of 30" ad
+pages), the share of the whole check done and the time taken. The bar is
+weighted by time: steps that make paced requests count for the requests they
+can make times the delay between them, so reading ad pages fills most of it.
+Scheduled checks show it too, when the dashboard runs in the same process
+(`--with-web`). When the check ends, the bar says how it went and offers a
+reload, since the page's data is from before the check.
+
 | Route | Description |
 |---|---|
 | `/` | **Overview** — monitoring state, active listings, how many are at alert level, profiles, last good and last failed run, notifications in 7 days, the top 8 deals with their reasons, and the last 5 runs. |
@@ -306,7 +316,8 @@ listings are active.
 | `/logs` | Recent runs with their status (`success`, `partial`, `failed`, …) and the warnings and errors each one reported. |
 | `/settings` | Summary of sources and notification thresholds. Secrets (Telegram token/chat id) are always masked. |
 | `/settings/profiles`, `/settings/general` | Editors for search profiles and general settings. Saved changes reach the running scheduler without a restart. |
-| `/pipeline/run` (POST) | The **Run Check** button: one pipeline run now. |
+| `/pipeline/run` (POST) | The **Run Check** button: starts one pipeline run in the background and returns to the page, which shows its progress. Refused while a check runs. |
+| `/pipeline/status` | JSON: whether a check is running, its progress, how the last one ended and the status strip's values. The page asks every second during a check, every 15 seconds otherwise. |
 
 NanoReview scores marked `~` are offline estimates, not values read from the site.
 
@@ -415,6 +426,7 @@ storage uses `tmp_path` SQLite databases, and schedulers use fake clocks.
 │   ├── sources/                # BaseSourceAdapter ABC, OLX adapter + page decoder
 │   ├── services/
 │   │   ├── scheduler.py        # PipelineScheduler, ADAPTER_REGISTRY, APScheduler loop
+│   │   ├── run_progress.py     # How far the check in progress is (the progress bar)
 │   │   ├── listing_parser.py   # Raw listing → structured specs
 │   │   ├── spec_normalizer.py  # Unit/format normalization
 │   │   ├── nanoreview_service.py         # Cached benchmark lookups
@@ -432,7 +444,7 @@ storage uses `tmp_path` SQLite databases, and schedulers use fake clocks.
 │       ├── presenters.py       # Status strip, score notes, links, price chart
 │       ├── routes/             # dashboard, deals, profiles, logs, settings, editors, run check
 │       ├── templates/          # Jinja2 pages (base + 8 views + 404, shared macros)
-│       └── static/style.css
+│       └── static/             # style.css, check-progress.js (the progress bar)
 └── tests/
     ├── conftest.py
     ├── fakes/                  # Scheduler/notification test doubles
