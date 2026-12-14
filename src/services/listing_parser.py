@@ -544,7 +544,17 @@ _AD_PAGE_ATTRIBUTES = {
 _CPU_MODEL_KEY, _CPU_BRAND_KEY = "Model procesora", "Procesor"
 _GPU_MODEL_KEY, _GPU_VENDOR_KEY = "Grafička karta", "Proizvođač grafičke"
 _GPU_KIND_KEY, _VRAM_KEY = "Vrsta grafičke", "Memorija grafičke"
+_SSD_KEY, _HDD_KEY, _DISPLAY_KEY = "SSD kapacitet", "HDD kapacitet", "Display"
 _NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)?")
+
+#: A drive size many shop ads carry whatever the laptop has: no laptop drive
+#: is 100 GB.
+_PLACEHOLDER_DRIVE_GB = 100
+#: Smaller "drives" are RAM typed into the wrong field (8, 16 GB).
+_MIN_DRIVE_GB = 32
+#: The ends of OLX's screen-size list, "more than 19" and "less than 10.1":
+#: shops pick them as placeholders, and no laptop is either.
+_SCREEN_RANGE_RE = re.compile(r"^\s*(?:vi[šs]e|manje)\s+od\b", re.IGNORECASE)
 
 
 def ad_page_attributes(attributes: dict[str, str]) -> dict[str, str]:
@@ -563,6 +573,30 @@ def ad_page_attributes(attributes: dict[str, str]) -> dict[str, str]:
                 continue
             value = f'{value.replace(",", ".")}"'
         out[key] = value
+    return out
+
+
+def _without_placeholders(params: dict[str, str]) -> dict[str, str]:
+    """``params`` without the characteristics that say nothing about the laptop.
+
+    Drops a drive of exactly 100 GB or under 32 GB, an HDD no larger than the
+    SSD (the same drive given twice), and a screen size given as a range.
+    """
+    out = dict(params)
+    sizes: dict[str, float] = {}
+    for key in (_SSD_KEY, _HDD_KEY):
+        number = _NUMBER_RE.match(str(out.get(key) or "").strip())
+        if number is None:
+            continue
+        gb = float(number.group().replace(",", "."))
+        if gb == _PLACEHOLDER_DRIVE_GB or gb < _MIN_DRIVE_GB:
+            del out[key]
+        else:
+            sizes[key] = gb
+    if _HDD_KEY in sizes and _SSD_KEY in sizes and sizes[_HDD_KEY] <= sizes[_SSD_KEY]:
+        del out[_HDD_KEY]
+    if _SCREEN_RANGE_RE.match(str(out.get(_DISPLAY_KEY) or "")):
+        del out[_DISPLAY_KEY]
     return out
 
 
@@ -616,7 +650,9 @@ def parse_specs(title: str, description: str | None, params: dict[str, str]) -> 
     The CPU and GPU come from the most specific source, trusted in this order:
     the title, the characteristic naming the part, the description, the other
     characteristics. Everything else is read from all of them together.
+    Placeholder characteristics are left out first.
     """
+    params = _without_placeholders(params)
     param_text = " | ".join(f"{k}: {v}" for k, v in params.items() if k != _VRAM_KEY)
     text = " | ".join(x for x in (title, param_text, description) if x)
     cpu_named = _with_brand(params.get(_CPU_MODEL_KEY), params.get(_CPU_BRAND_KEY))
