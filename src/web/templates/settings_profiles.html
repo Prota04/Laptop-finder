@@ -9,6 +9,7 @@
     <p class="meta sub">Changes are saved to config.json and used from the next check.</p>
   </div>
   <div class="head-actions">
+    <a href="/profiles/premade" class="btn btn-secondary">Add premade profile</a>
     <a href="/settings/profiles/new" class="btn btn-primary">＋ Create New Profile</a>
   </div>
 </div>
@@ -50,6 +51,6 @@
   </table>
 </div>
 {% else %}
-<div class="empty">No profiles configured. Click "Create New Profile" to get started.</div>
+<div class="empty">No profiles configured. <a href="/profiles/choose">Answer three questions</a> to get one, or click "Create New Profile".</div>
 {% endif %}
 {% endblock %}

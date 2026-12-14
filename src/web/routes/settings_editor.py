@@ -23,6 +23,7 @@ from src.config import (
     load_config,
     save_config,
 )
+from src.services.profile_presets import get_preset, tailored, unique_name
 from src.utils.places import place_names
 
 logger = logging.getLogger(__name__)
@@ -231,11 +232,30 @@ async def profiles_list(request: Request):
 
 @router.get("/settings/profiles/new")
 async def profile_new_form(request: Request):
+    """An empty form, or one filled in from a premade profile (``?preset=``),
+    fitted to the survey's ``budget`` and ``priority`` when given."""
+    form_data: dict[str, Any] = {}
+    preset = get_preset(request.query_params.get("preset", ""))
+    if preset is not None:
+        try:
+            budget = float(request.query_params.get("budget") or "") or None
+        except ValueError:
+            budget = None
+        try:
+            profile = tailored(
+                preset, budget=budget, priority=request.query_params.get("priority")
+            )
+        except ValidationError:
+            profile = tailored(preset)
+        form_data = _profile_to_form_dict(profile)
+        config = _get_config(request)
+        taken = {p.name for p in config.profiles} if config else set()
+        form_data["name"] = unique_name(profile.name, taken)
     return request.app.state.templates.TemplateResponse(
         request,
         "settings_profile_form.html",
         {
-            "form_data": {},
+            "form_data": form_data,
             "errors": [],
             "is_new": True,
             "weight_components": sorted(WEIGHT_COMPONENTS),
