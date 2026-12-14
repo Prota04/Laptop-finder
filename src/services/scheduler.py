@@ -58,7 +58,7 @@ from ..utils.formatters import format_deal_digest
 from ..utils.rate_limit import BlockedError, RateLimitExceeded
 from . import digest
 from .listing_parser import ListingParser, ParseError, ParseResult, parser_version
-from .nanoreview_service import HardwareScore
+from .nanoreview_service import HardwareScore, NanoReviewService
 from .best_case import ProfileBar, could_be_a_deal
 from .run_progress import RunProgress
 from .scoring_engine import (
@@ -433,6 +433,34 @@ class PipelineScheduler:
 
         async with self._run_lock:
             return await self._run_guarded(dry_run=dry_run, run_id=run_id)
+
+    async def rescore(self) -> RunResult:
+        """Score the stored active ads again with the current settings, as after
+        a change of location. Nothing is fetched and no alert is sent; hardware
+        scores come from the cache and the offline table, as in a check that
+        may not ask NanoReview. A check in progress is waited for first.
+        """
+        async with self._run_lock:
+            r = RunResult(run_id=self._new_run_id(), started_at=self._now_fn())
+            try:
+                listings = self._stored_listings(r, set())
+                resolved: Mapping[tuple[str, str], Any] = {}
+                if self.nanoreview_service is not None:
+                    offline = NanoReviewService(
+                        self.config.nanoreview.model_copy(update={"enabled": False}), self.storage
+                    )
+                    resolved = await self._nanoreview_phase(r, listings, offline)
+                self._score_phase(r, listings, self._build_score_provider(resolved))
+            except Exception as exc:  # defensive: scoring records its own failures
+                log.exception("re-scoring stored ads failed")
+                r.errors.append(f"re-scoring failed: {exc}")
+            if r.errors:
+                r.status = "failed"
+            r.finished_at = self._now_fn()
+            log.info(
+                "re-scored stored ads: %d scores, %d left out", r.scored_count, r.excluded_count
+            )
+            return r
 
     # -- internals ------------------------------------------------------------ #
 
@@ -1014,11 +1042,11 @@ class PipelineScheduler:
     # -- nanoreview --------------------------------------------------------------------- #
 
     async def _nanoreview_phase(
-        self, r: RunResult, listings: Sequence[Listing]
+        self, r: RunResult, listings: Sequence[Listing], svc: Any | None = None
     ) -> dict[tuple[str, str], Any]:
         """Resolve every CPU/GPU name; returns ``{(kind, lowercase name): reply}``."""
         self._step("benchmarks")
-        svc = self.nanoreview_service
+        svc = svc if svc is not None else self.nanoreview_service
         if svc is None:
             return {}
         reset = getattr(svc, "reset_run_budget", None)

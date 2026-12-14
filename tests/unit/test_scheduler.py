@@ -1456,3 +1456,63 @@ async def test_earlier_listings_are_read_again_only_after_the_parser_changed(bas
     await sched.run_once()
     assert calls == ["L2"]
     assert db.get_meta("parser_version") == parser_version()
+
+
+@pytest.mark.asyncio
+async def test_rescore_scores_stored_ads_for_new_settings_without_a_check(base_config_dict, db):
+    cfg = make_app_cfg(base_config_dict, notification={"minimum_score": 0.0})
+    notifier = RecordingNotifier()
+    scheduler = sqlite_scheduler(cfg, db, two_raw(), notifier=notifier)
+    await scheduler.run_once()
+    adapter = scheduler.adapter_factory(cfg.sources[0])
+    fetched, sent, runs = adapter.fetch_calls, len(notifier.sent), len(db.recent_runs())
+
+    def scored() -> set[str]:
+        return {s["listing_id"] for s in db.top_scores("Best Value Laptop", limit=10)}
+
+    assert scored() == {"L1", "L2"}  # both ads are in Sarajevo
+    scheduler.update_config(AppConfig.model_validate(
+        {**cfg.model_dump(mode="json"), "location": {"place": "Tuzla", "mode": "strict"}}
+    ))
+    result = await scheduler.rescore()
+    assert result.status == "success" and result.excluded_count == 2
+    assert scored() == set()
+
+    scheduler.update_config(cfg)
+    result = await scheduler.rescore()
+    assert result.scored_count == 2 and scored() == {"L1", "L2"}
+    # Nothing was fetched or sent, and no check was logged.
+    assert (adapter.fetch_calls, len(notifier.sent), len(db.recent_runs())) == (fetched, sent, runs)
+
+
+@pytest.mark.asyncio
+async def test_rescore_waits_for_a_running_check(base_config_dict, db):
+    scheduler = sqlite_scheduler(make_app_cfg(base_config_dict), db, two_raw())
+    async with scheduler._run_lock:
+        task = asyncio.create_task(scheduler.rescore())
+        await asyncio.sleep(0)
+        assert not task.done()
+    assert (await task).status == "success"
+
+
+@pytest.mark.asyncio
+async def test_rescore_takes_hardware_scores_from_the_offline_table_not_the_network(base_config_dict, db):
+    import httpx
+
+    from src.services.nanoreview_service import NanoReviewService
+
+    def no_network(request):
+        raise AssertionError(f"network call: {request.url}")
+
+    cfg = make_app_cfg(base_config_dict)
+    scheduler = sqlite_scheduler(cfg, db, two_raw())
+    await scheduler.run_once()  # without a NanoReview service: no hardware scores
+    assert not any(s["nanoreview_cpu_score"] for s in db.top_scores("Best Value Laptop"))
+
+    scheduler.nanoreview_service = NanoReviewService(
+        cfg.nanoreview, db, client=httpx.AsyncClient(transport=httpx.MockTransport(no_network))
+    )
+    assert (await scheduler.rescore()).status == "success"
+    scores = db.top_scores("Best Value Laptop")
+    assert len(scores) == 2 and all(s["nanoreview_cpu_score"] for s in scores)
+    assert {s["hardware_data_source"] for s in scores} <= {"offline_table", "heuristic"}

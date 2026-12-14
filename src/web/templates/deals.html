@@ -2,6 +2,7 @@
 {% set active = 'deals' %}
 {% block title %}Deals — Laptop Deal Tracker{% endblock %}
 {% from "macros.html" import deal_row %}
+{% from "_location_picker.html" import location_picker %}
 
 {% macro sort_th(key, label, cls='', title='') -%}
   {%- set s = sort[key] -%}
@@ -11,7 +12,10 @@
 {%- endmacro %}
 
 {% block content %}
-<input type="checkbox" id="filters-toggle" class="filters-toggle" aria-hidden="true">
+<input type="checkbox" id="filters-toggle" class="filters-toggle" aria-hidden="true" {{ 'checked' if location_errors else '' }}>
+<form method="post" action="/deals/location" id="location">
+  <input type="hidden" name="back" value="{{ back }}">
+</form>
 
 <div class="catalog">
   {# ---------------- Filter sidebar (off-canvas drawer on mobile) ---------------- #}
@@ -68,6 +72,15 @@
       </div>
     </details>
 
+    <details class="facet" open>
+      <summary><span class="micro">Location</span></summary>
+      <div class="facet-body">
+        {{ location_picker(location, form_id='location', autosave=true) }}
+        {% for e in location_errors %}<p class="field-error" role="alert">{{ e }}</p>{% endfor %}
+        <p class="meta" style="margin:2px 0 0">Saved to your settings, so alerts and the digest use it too.</p>
+      </div>
+    </details>
+
     {% for key, title in [('ram', 'Memory'), ('graphics', 'Graphics'), ('condition', 'Condition')] %}
     <details class="facet" open>
       <summary><span class="micro">{{ title }}</span></summary>
@@ -118,11 +131,12 @@
         <h1>Deals</h1>
         <p class="meta" style="margin:2px 0 0">
           <span class="num">{{ total }}</span> of <span class="num">{{ scanned }}</span> scored listings
+          {%- if location_text %} · {{ location_text }}{% endif %}
           {%- if total > deals|length %} · showing the first {{ deals|length }}{% endif %}
         </p>
       </div>
       <form method="get" action="/deals" class="head-actions" aria-label="Sort">
-        {% for k, v in request.query_params.multi_items() if k not in ('sort_by', 'order') %}
+        {% for k, v in query if k not in ('sort_by', 'order') %}
         <input type="hidden" name="{{ k }}" value="{{ v }}">
         {% endfor %}
         <label class="micro" for="sort-select" style="align-self:center">Sort</label>
@@ -194,6 +208,7 @@
 {% endblock %}
 
 {% block scripts %}
+<script src="{{ url_for('static', path='location-picker.js') }}?v={{ static_version('location-picker.js') }}" defer></script>
 <script>
 (function () {
   // Checkboxes, radios and selects apply at once; typed numbers apply on Enter or "Show results".
@@ -201,6 +216,7 @@
   function apply() {
     // Leave empty fields out of the address, so links stay short and shareable.
     facets.querySelectorAll('input[name], select[name]').forEach(function (el) {
+      if (el.form !== facets) return;
       if (el.value === '' && el.type !== 'checkbox' && el.type !== 'radio') el.disabled = true;
       if (el.type === 'radio' && el.checked && el.value === '') el.disabled = true;
     });
@@ -208,10 +224,11 @@
   }
   facets.addEventListener('submit', function (e) { e.preventDefault(); apply(); });
   window.addEventListener('pageshow', function () {  // coming Back: fields usable again
-    facets.querySelectorAll('[disabled]').forEach(function (el) { el.disabled = false; });
+    facets.querySelectorAll('[disabled]').forEach(function (el) { if (el.form === facets) el.disabled = false; });
   });
   facets.addEventListener('change', function (e) {
     var t = e.target;
+    if (t.form !== facets) return;  // the location picker saves on its own
     if (t.type === 'checkbox' || t.type === 'radio' || t.tagName === 'SELECT' || t.type === 'range') apply();
   });
   facets.querySelectorAll('[data-mirror]').forEach(function (slider) {

@@ -655,24 +655,32 @@ async def test_settings_general_location_save(tmp_path, storage, base_config_dic
         storage=storage, config=AppConfig.model_validate(base_config_dict), config_path=cfg_file
     )
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://x") as c:
-        page = await c.get("/settings/general")
-        assert 'name="location_place"' in page.text
-        assert '<option value="Kanton Sarajevo">' in page.text
+        page = _soup((await c.get("/settings/general")).text)
+        picker = page.select_one("form.config-form .loc-picker")
+        assert picker["data-autosave"] == "false" and not picker.has_attr("data-form")
+        assert picker.select_one(".loc-label").text == "All of Bosnia and Herzegovina"
+        assert picker.select_one('[data-region="Kanton Sarajevo"] input[value="Sarajevo - Centar"]')
 
-        form = {"location_place": "tuzla", "location_mode": "strict", "location_radius_km": "30"}
+        form = {"location": "1", "location_places": ["tuzla", "Lukavac"], "location_radius_km": "30"}
         r = await c.post("/settings/general", data=form, follow_redirects=False)
         assert r.status_code == 303
         loc = app.state.config.location
-        assert (loc.place, loc.mode, loc.radius_km) == ("Tuzla", "strict", 30.0)
-        assert json.loads(cfg_file.read_text())["location"]["place"] == "Tuzla"
+        assert (loc.places, loc.mode, loc.radius_km) == (("Tuzla", "Lukavac"), "strict", 30.0)
+        assert json.loads(cfg_file.read_text())["location"]["places"] == ["Tuzla", "Lukavac"]
 
         summary = await c.get("/settings")
-        assert "Tuzla — only ads from this place" in summary.text
+        assert "Tuzla, Lukavac only" in summary.text
+        page = _soup((await c.get("/settings/general")).text)
+        assert page.select_one(".loc-label").text == "Tuzla, Lukavac"
+        assert [i["value"] for i in page.select('input[name="location_places"]')] == ["Tuzla", "Lukavac"]
+        assert page.select_one('[data-region="Tuzlanski kanton"] input[value="Lukavac"]').has_attr("checked")
+        assert not page.select_one('input[name="location_nearby"]').has_attr("checked")
 
-        # An empty place turns location off again.
-        form["location_place"] = ""
+        # No place turns location off again; the mode and distance are kept.
+        form = {"location": "1", "location_nearby": "1", "location_radius_km": "30"}
         await c.post("/settings/general", data=form, follow_redirects=False)
-        assert app.state.config.location.place is None
+        loc = app.state.config.location
+        assert (loc.places, loc.mode, loc.radius_km) == ((), "strict", 30.0)
 
 
 @pytest.mark.asyncio
@@ -684,11 +692,12 @@ async def test_settings_general_unknown_place(tmp_path, storage, base_config_dic
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://x") as c:
         r = await c.post(
             "/settings/general",
-            data={"location_place": "Zagreb", "location_mode": "area", "location_radius_km": "50"},
+            data={"location": "1", "location_places": "Zagreb", "location_nearby": "1", "location_radius_km": "50"},
         )
     assert r.status_code == 422
-    assert "unknown place" in r.text and "Zagreb" in r.text
-    assert app.state.config.location.place is None
+    assert "unknown place" in r.text
+    assert _soup(r.text).select_one(".loc-label").text == "Zagreb"  # as chosen
+    assert app.state.config.location.places == ()
 
 
 @pytest.mark.asyncio
@@ -1068,3 +1077,193 @@ async def test_digest_note_when_alerts_are_off(storage, base_config_dict, write_
         page = await c.get("/settings/general")
     assert "Alerts are switched off in config.json, so no digest is sent." in page.text
     assert "Next digest" not in page.text
+
+
+# --------------------------------------------------------------------------- #
+# Location in the deals sidebar
+# --------------------------------------------------------------------------- #
+
+
+def _ad_in(storage: Storage, listing_id: str, place: str) -> None:
+    now = datetime.now(timezone.utc)
+    storage.upsert_listing(Listing(
+        listing_id=listing_id, source="olx_ba", title=f"Laptop i5 16GB 512GB SSD {place}",
+        url=f"https://www.olx.ba/detail/{listing_id}", location=place,
+        price=800.0, currency="BAM", price_normalized=409.0, total_price_normalized=409.0,
+        parsed_specs=ParsedSpecs(ram_gb=16, storage_gb=512, storage_type="SSD"),
+        posted_at=now, first_seen_at=now, last_seen_at=now, confidence=0.9,
+    ))
+
+
+@pytest_asyncio.fixture()
+async def located(storage, base_config_dict, write_config):
+    """(client, app, path of its config.json): ads in Tuzla and Sarajevo, both
+    scored, and no location set."""
+    from src.services.scheduler import PipelineScheduler
+
+    _ad_in(storage, "T1", "Tuzla")
+    _ad_in(storage, "S1", "Sarajevo")
+    path = write_config(base_config_dict)
+    config = AppConfig.model_validate(base_config_dict)
+    scheduler = PipelineScheduler(config, storage)
+    await scheduler.rescore()
+    app = create_app(storage=storage, config=config, config_path=path, scheduler=scheduler)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://x") as c:
+        yield c, app, path
+
+
+def _listed(storage: Storage) -> set[str]:
+    from src.web.deal_queries import fetch_deals
+
+    return {d["listing_id"] for d in fetch_deals(storage, limit=None)}
+
+
+def _soup(html: str):
+    from bs4 import BeautifulSoup
+
+    return BeautifulSoup(html, "lxml")
+
+
+@pytest.mark.asyncio
+async def test_deals_sidebar_has_the_location_picker(located):
+    client, app, _ = located
+    page = _soup((await client.get("/deals?sort_by=price&order=asc&flash=old")).text)
+    form = page.select_one("form#location")
+    assert (form["method"], form["action"]) == ("post", "/deals/location")
+    assert form.select_one('input[name="back"]')["value"] == "sort_by=price&order=asc"
+    picker = page.select_one(".facets .loc-picker")
+    assert (picker["data-form"], picker["data-autosave"]) == ("location", "true")
+    assert picker.select_one(".loc-label").text == "All of Bosnia and Herzegovina"
+    assert "is-chosen" in picker.select_one('[data-choose=""]')["class"]
+    # OLX's menu: entity headings, then their cantons and regions.
+    top = picker.select_one(".loc-top")
+    assert [li.text for li in top.select(".loc-group")] == ["Federacija BiH", "Republika Srpska", "Brčko Distrikt"]
+    assert len(top.select("[data-open]")) == 17
+    region = picker.select_one('.loc-level[data-region="Regija Banja Luka"]')
+    assert region.select_one(".loc-back").text == "← All regions"
+    assert region.select_one('[data-choose="Regija Banja Luka"]').text == "All places in the region"
+    assert [b["value"] for b in region.select(".loc-city input")][:3] == ["Banja Luka", "Čelinac", "Gradiška"]
+    assert not region.select(".loc-city input[name]")  # ticks are not form fields
+    for name in ("location", "location_nearby", "location_radius_km"):
+        assert picker.select_one(f'[name="{name}"]')["form"] == "location"
+    assert picker.select_one('[name="location_radius_km"]').has_attr("disabled")  # no place chosen
+    assert _listed(app.state.storage) == {"T1", "S1"}
+
+
+@pytest.mark.asyncio
+async def test_location_saved_from_the_deals_page_scores_the_deals_again(located):
+    import json
+    from urllib.parse import unquote_plus
+
+    client, app, path = located
+    r = await client.post("/deals/location", data={
+        "location": "1", "location_places": "tuzla", "location_radius_km": "30",
+        "back": "sort_by=price&order=asc&q=laptop&flash=old",
+    })
+    assert r.status_code == 303
+    target = r.headers["location"]
+    assert target.startswith("/deals?sort_by=price&order=asc&q=laptop&flash=")
+    assert "flash=old" not in target
+    assert "Location saved: Tuzla only. The deals were scored again for it." in unquote_plus(target)
+    assert json.loads(path.read_text())["location"] == {"places": ["Tuzla"], "mode": "strict", "radius_km": 30.0}
+    assert app.state.scheduler.config.location.places == ("Tuzla",)
+    assert _listed(app.state.storage) == {"T1"}
+
+    page = await client.get(target)
+    assert "The deals were scored again for it." in page.text
+    soup = _soup(page.text)
+    assert "Tuzla only" in soup.select_one(".results-head").text
+    assert soup.select_one(".loc-label").text == "Tuzla"
+    chosen = soup.select_one('.loc-chosen input[name="location_places"]')
+    assert (chosen["value"], chosen["form"]) == ("Tuzla", "location")
+    assert soup.select_one('.loc-city input[value="Tuzla"]').has_attr("checked")
+    assert soup.select_one('input[name="location_radius_km"]').has_attr("disabled")  # "also within" is off
+    # The message is not carried into the sort links and the sort form.
+    assert all("flash" not in a["href"] for a in soup.select("a.sort-link"))
+    assert not soup.select('form.head-actions input[name="flash"]')
+
+
+@pytest.mark.asyncio
+async def test_widening_and_narrowing_the_location(located):
+    client, app, _ = located
+    for form, shown in [
+        ({"location_places": "Tuzla", "location_nearby": "1", "location_radius_km": "50"}, {"T1"}),
+        ({"location_places": "Tuzla", "location_nearby": "1", "location_radius_km": "150"}, {"T1", "S1"}),
+        ({"location_places": "Sarajevo"}, {"S1"}),  # only the place: no distance sent
+        ({"location_places": ["Tuzla", "Kanton Sarajevo"]}, {"T1", "S1"}),
+        ({"location_places": "Regija Banja Luka"}, set()),
+        ({}, {"T1", "S1"}),  # the whole country
+    ]:
+        r = await client.post("/deals/location", data={"location": "1", **form, "back": ""})
+        assert r.status_code == 303 and r.headers["location"].startswith("/deals?flash=")
+        assert _listed(app.state.storage) == shown, form
+    loc = app.state.config.location
+    assert (loc.places, loc.mode, loc.radius_km) == ((), "strict", 150)
+
+
+@pytest.mark.asyncio
+async def test_a_region_chosen_whole_is_marked(located):
+    client, _, _ = located
+    await client.post("/deals/location", data={"location": "1", "location_places": "Tuzlanski kanton"})
+    soup = _soup((await client.get("/deals")).text)
+    assert soup.select_one(".loc-label").text == "Tuzlanski kanton"
+    assert "is-chosen" in soup.select_one('[data-open="Tuzlanski kanton"]')["class"]
+    assert "is-chosen" in soup.select_one('[data-choose="Tuzlanski kanton"]')["class"]
+    assert not soup.select(".loc-city input[checked]")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("form, error", [
+    ({"location_places": "Zagreb", "location_radius_km": "40"}, "Unknown place 'Zagreb'; use a city"),
+    ({"location_places": "Tuzla", "location_radius_km": "5000"}, "Distance: Input should be less than or equal to 1000"),
+])
+async def test_a_bad_location_is_refused_on_the_deals_page(located, form, error):
+    client, app, path = located
+    saved = path.read_text()
+    r = await client.post("/deals/location", data={
+        "location": "1", "location_nearby": "1", **form, "back": "q=laptop",
+    })
+    assert r.status_code == 422
+    soup = _soup(r.text)
+    assert soup.select_one(".field-error").text.startswith(error)
+    assert soup.select_one(".loc-label").text == form["location_places"]  # as chosen
+    assert soup.select_one('input[name="location_radius_km"]')["value"] == form["location_radius_km"]
+    assert soup.select_one('input[name="q"]')["value"] == "laptop"  # the filters are kept
+    assert soup.select_one('form#location input[name="back"]')["value"] == "q=laptop"
+    assert soup.select_one("#filters-toggle").has_attr("checked")  # the drawer opens on phones
+    assert path.read_text() == saved and app.state.config.location.places == ()
+    assert _listed(app.state.storage) == {"T1", "S1"}
+
+
+@pytest.mark.asyncio
+async def test_a_location_change_waits_for_a_running_check(located):
+    from urllib.parse import unquote_plus
+
+    client, app, _ = located
+    async with app.state.scheduler._run_lock:  # a check is running
+        r = await client.post("/deals/location", data={"location": "1", "location_places": "Tuzla"})
+        assert "A check is running; the deals are scored for the new location when it ends." in unquote_plus(
+            r.headers["location"]
+        )
+        assert _listed(app.state.storage) == {"T1", "S1"}
+    await app.state.rescore_task
+    assert _listed(app.state.storage) == {"T1"}
+
+
+@pytest.mark.asyncio
+async def test_an_unchanged_location_is_not_scored_again(located):
+    from urllib.parse import unquote_plus
+
+    client, app, _ = located
+    conn = app.state.storage._require_conn()
+    scores = conn.execute("SELECT COUNT(*) FROM scores").fetchone()[0]
+    r = await client.post("/deals/location", data={"location": "1", "location_radius_km": "50", "back": "q=x"})
+    assert unquote_plus(r.headers["location"]) == "/deals?q=x&flash=Location unchanged: All of Bosnia and Herzegovina."
+    assert conn.execute("SELECT COUNT(*) FROM scores").fetchone()[0] == scores
+
+
+@pytest.mark.asyncio
+async def test_the_location_form_never_leaves_the_deals_page(located):
+    client, _, _ = located
+    r = await client.post("/deals/location", data={"location": "1", "back": "//evil.example/"})
+    assert r.headers["location"].startswith("/deals?")

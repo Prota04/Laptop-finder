@@ -14,6 +14,7 @@ from typing import Any, Iterable, Mapping
 from urllib.parse import urlencode
 
 from src.services.scheduler import LOOP_JOB_ID
+from src.utils.places import CITIES, find_place, location_tree, selection_label
 
 __all__ = [
     "alert_score",
@@ -24,6 +25,8 @@ __all__ = [
     "filter_summary",
     "hardware_score",
     "last_runs",
+    "location_picker",
+    "location_text",
     "monitor_status",
     "query_url",
     "price_chart",
@@ -194,6 +197,41 @@ def full_trust(config: Any) -> float:
 def alert_score(config: Any) -> float:
     """The score from which a listing is worth an alert (notification.minimum_score)."""
     return float(getattr(getattr(config, "notification", None), "minimum_score", 75.0))
+
+
+def location_text(location: Any) -> str | None:
+    """'Tuzla + 30 km around' or 'Tuzla, Lukavac only'; None when no place is set."""
+    places = list(getattr(location, "places", None) or ())
+    if not places:
+        return None
+    label = selection_label(places)
+    if getattr(location, "mode", "area") == "strict":
+        return f"{label} only"
+    return f"{label} + {getattr(location, 'radius_km', 50.0):g} km around"
+
+
+def location_picker(places: Iterable[str], *, nearby: bool, radius_km: Any) -> dict[str, Any]:
+    """What the location picker shows: the chosen places and their label, the
+    places ticked in each region's list, and the regions chosen whole."""
+    places = [str(p) for p in places if str(p).strip()]
+    found = [p for p in map(find_place, places) if p is not None]
+    ticked = [
+        c.name for c in CITIES
+        if any(p.kind in ("city", "town") and c.olx_id in p.city_ids for p in found)
+    ]
+    try:
+        radius = f"{float(radius_km):g}"
+    except (TypeError, ValueError):
+        radius = str(radius_km or "")
+    return {
+        "places": places,
+        "label": selection_label(places),
+        "ticked": ticked,
+        "regions": [p.name for p in found if p.kind == "region"],
+        "nearby": bool(nearby),
+        "radius_km": radius,
+        "tree": location_tree(),
+    }
 
 
 def confidence_level(confidence: float | None, full_trust: float = 0.6) -> str:
