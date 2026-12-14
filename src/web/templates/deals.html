@@ -11,7 +11,10 @@
 {%- endmacro %}
 
 {% block content %}
-<input type="checkbox" id="filters-toggle" class="filters-toggle" aria-hidden="true">
+<input type="checkbox" id="filters-toggle" class="filters-toggle" aria-hidden="true" {{ 'checked' if location_errors else '' }}>
+<form method="post" action="/deals/location" id="location">
+  <input type="hidden" name="back" value="{{ back }}">
+</form>
 
 <div class="catalog">
   {# ---------------- Filter sidebar (off-canvas drawer on mobile) ---------------- #}
@@ -68,6 +71,31 @@
       </div>
     </details>
 
+    <details class="facet" open>
+      <summary><span class="micro">Location</span></summary>
+      <div class="facet-body location-facet">
+        {% set mode = location.location_mode %}
+        <input type="text" name="location_place" form="location" list="place-names" aria-label="Place"
+               placeholder="Anywhere" value="{{ location.location_place }}">
+        <datalist id="place-names">
+          {% for name in place_names %}<option value="{{ name }}">{% endfor %}
+        </datalist>
+        <select name="location_mode" form="location" aria-label="Which ads">
+          <option value="area" {{ 'selected' if mode != 'strict' else '' }}>This place and nearby</option>
+          <option value="strict" {{ 'selected' if mode == 'strict' else '' }}>Only this place</option>
+        </select>
+        <div class="range-row" style="grid-template-columns: 1fr auto">
+          <input type="number" name="location_radius_km" form="location" min="1" max="1000" step="any"
+                 inputmode="decimal" aria-label="Distance in km" value="{{ location.location_radius_km }}"
+                 {{ 'disabled' if mode == 'strict' else '' }}>
+          <span>km around it</span>
+        </div>
+        {% for e in location_errors %}<p class="field-error" role="alert">{{ e }}</p>{% endfor %}
+        <p class="meta" style="margin:2px 0 4px">Saved to your settings, so alerts and the digest use it too. Leave the place empty for anywhere.</p>
+        <button type="submit" form="location" class="btn btn-secondary btn-sm btn-block">Save location</button>
+      </div>
+    </details>
+
     {% for key, title in [('ram', 'Memory'), ('graphics', 'Graphics'), ('condition', 'Condition')] %}
     <details class="facet" open>
       <summary><span class="micro">{{ title }}</span></summary>
@@ -118,11 +146,12 @@
         <h1>Deals</h1>
         <p class="meta" style="margin:2px 0 0">
           <span class="num">{{ total }}</span> of <span class="num">{{ scanned }}</span> scored listings
+          {%- if location_text %} · {{ location_text }}{% endif %}
           {%- if total > deals|length %} · showing the first {{ deals|length }}{% endif %}
         </p>
       </div>
       <form method="get" action="/deals" class="head-actions" aria-label="Sort">
-        {% for k, v in request.query_params.multi_items() if k not in ('sort_by', 'order') %}
+        {% for k, v in query if k not in ('sort_by', 'order') %}
         <input type="hidden" name="{{ k }}" value="{{ v }}">
         {% endfor %}
         <label class="micro" for="sort-select" style="align-self:center">Sort</label>
@@ -201,17 +230,25 @@
   function apply() {
     // Leave empty fields out of the address, so links stay short and shareable.
     facets.querySelectorAll('input[name], select[name]').forEach(function (el) {
+      if (el.form !== facets) return;
       if (el.value === '' && el.type !== 'checkbox' && el.type !== 'radio') el.disabled = true;
       if (el.type === 'radio' && el.checked && el.value === '') el.disabled = true;
     });
     facets.submit();
   }
+  // A distance means nothing for "Only this place".
+  var mode = facets.querySelector('[name="location_mode"]');
+  var radius = facets.querySelector('[name="location_radius_km"]');
+  function syncRadius() { radius.disabled = mode.value === 'strict'; }
+  mode.addEventListener('change', syncRadius);
   facets.addEventListener('submit', function (e) { e.preventDefault(); apply(); });
   window.addEventListener('pageshow', function () {  // coming Back: fields usable again
-    facets.querySelectorAll('[disabled]').forEach(function (el) { el.disabled = false; });
+    facets.querySelectorAll('[disabled]').forEach(function (el) { if (el.form === facets) el.disabled = false; });
+    syncRadius();
   });
   facets.addEventListener('change', function (e) {
     var t = e.target;
+    if (t.form !== facets) return;  // the location is saved with its own button
     if (t.type === 'checkbox' || t.type === 'radio' || t.tagName === 'SELECT' || t.type === 'range') apply();
   });
   facets.querySelectorAll('[data-mirror]').forEach(function (slider) {

@@ -2,24 +2,35 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 import sqlite3
 from typing import Any
+from urllib.parse import parse_qsl, urlencode
 
 from fastapi import APIRouter, Query, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 
+from src.config import LocationConfig
+from src.utils.places import place_names
 from src.web.catalog import AGES, CatalogQuery, build_catalog
 from src.web.deal_queries import fetch_profile_names, humanize_age, parse_specs, storage_size
 from src.web.presenters import (
     alert_score,
+    check_running,
     full_trust,
     hardware_score,
+    location_text,
     price_chart,
     query_url,
     score_notes,
     without_value,
 )
+from src.web.routes.pipeline import app_scheduler
+from src.web.routes.settings_editor import _extract_form_data, save_location
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -74,6 +85,10 @@ def _chips(q: CatalogQuery, params: list[tuple[str, str]], facets: dict) -> list
     return chips
 
 
+#: Query keys that are messages, not filters: links and forms leave them out.
+_MESSAGES = ("flash", "error")
+
+
 @router.get("/deals")
 async def deals_page(
     request: Request,
@@ -81,23 +96,40 @@ async def deals_page(
     order: str = Query("desc"),
     limit: int = Query(100, ge=1, le=500),
 ):
+    query = [(k, v) for k, v in request.query_params.multi_items() if k not in _MESSAGES]
+    return _deals_response(request, query, sort_by=sort_by, order=order, limit=limit)
+
+
+def _deals_response(
+    request: Request,
+    query: list[tuple[str, str]],
+    *,
+    sort_by: str,
+    order: str,
+    limit: int,
+    location: dict[str, Any] | None = None,
+    location_errors: list[str] | None = None,
+    status_code: int = 200,
+):
+    """The deals page for ``query``; ``location`` refills the location fields."""
     storage = request.app.state.storage
     config = request.app.state.config
     if sort_by not in _SORT_KEYS:
         sort_by = "score"
     order = order.lower() if order.lower() in ("asc", "desc") else "desc"
-    params = [(k, v) for k, v in request.query_params.multi_items() if k != "limit"]
+    params = [(k, v) for k, v in query if k != "limit"]
 
     q = CatalogQuery.from_params(params, sort_by=sort_by, order=order, limit=limit)
     trust = full_trust(config)
     catalog = build_catalog(storage, q, full_trust=trust)
-
+    saved = getattr(config, "location", None) or LocationConfig()
     return request.app.state.templates.TemplateResponse(
         request,
         "deals.html",
         {
             **catalog,
             "q": q,
+            "query": query,
             "profiles": fetch_profile_names(storage),
             "ages": AGES,
             "sort": _sort_links(params, sort_by, order),
@@ -108,8 +140,76 @@ async def deals_page(
             "full_trust": trust,
             "alert_score": alert_score(config),
             "format_price": request.app.state.format_price,
+            "location": {
+                "location_place": saved.place or "",
+                "location_mode": saved.mode,
+                "location_radius_km": f"{saved.radius_km:g}",
+                **(location or {}),
+            },
+            "location_errors": location_errors or [],
+            "location_text": location_text(saved),
+            "place_names": place_names(),
+            "back": urlencode(query),
         },
+        status_code=status_code,
     )
+
+
+def _limit(value: str | None) -> int:
+    try:
+        return max(1, min(int(value or 100), 500))
+    except ValueError:
+        return 100
+
+
+@router.post("/deals/location")
+async def save_deals_location(request: Request):
+    """Save the location from the deals sidebar, score the stored ads again
+    for it, and go back to the same filters."""
+    form = await _extract_form_data(request)
+    query = [
+        (k, v) for k, v in parse_qsl(str(form.get("back") or ""), keep_blank_values=True)
+        if k not in _MESSAGES
+    ]
+    before = getattr(request.app.state.config, "location", None)
+    errors = save_location(request, form)
+    if errors:
+        values = dict(query)
+        return _deals_response(
+            request, query,
+            sort_by=values.get("sort_by", "score"), order=values.get("order", "desc"),
+            limit=_limit(values.get("limit")),
+            location={k: str(v) for k, v in form.items() if k.startswith("location_")},
+            location_errors=errors, status_code=422,
+        )
+
+    after = request.app.state.config.location
+    where = location_text(after) or "anywhere"
+    if after == before:
+        message = ("flash", f"Location unchanged: {where}.")
+    else:
+        message = await _rescore(request, where)
+    return RedirectResponse(f"/deals?{urlencode([*query, message])}", status_code=303)
+
+
+async def _rescore(request: Request, where: str) -> tuple[str, str]:
+    """Score the stored ads again for the new location: at once, or once the
+    check in progress ends. The message to show, as (kind, text)."""
+    scheduler = app_scheduler(request)
+    rescore = getattr(scheduler, "rescore", None)
+    if not callable(rescore):
+        return ("flash", f"Location saved: {where}. The next check scores the deals for it.")
+    if check_running(scheduler):
+        # Kept on the app so the task is not garbage-collected while it waits.
+        request.app.state.rescore_task = asyncio.create_task(rescore())
+        return ("flash", f"Location saved: {where}. A check is running; "
+                         "the deals are scored for the new location when it ends.")
+    result = await rescore()
+    if result.errors:
+        logger.warning("re-scoring after a location change: %s", "; ".join(result.errors))
+        return ("error", f"Location saved: {where}, but the deals could not be scored "
+                         "again; the next check does it.")
+    return ("flash", f"Location saved: {where}. The deals were scored again for it.")
 
 
 def _current_scores(storage: Any, source: str, listing_id: str) -> list[dict]:

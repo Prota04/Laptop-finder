@@ -24,6 +24,7 @@ __all__ = [
     "filter_summary",
     "hardware_score",
     "last_runs",
+    "location_text",
     "monitor_status",
     "query_url",
     "price_chart",
@@ -194,6 +195,16 @@ def full_trust(config: Any) -> float:
 def alert_score(config: Any) -> float:
     """The score from which a listing is worth an alert (notification.minimum_score)."""
     return float(getattr(getattr(config, "notification", None), "minimum_score", 75.0))
+
+
+def location_text(location: Any) -> str | None:
+    """'Tuzla and 30 km around it' or 'Tuzla only'; None when no place is set."""
+    place = getattr(location, "place", None)
+    if not place:
+        return None
+    if getattr(location, "mode", "area") == "strict":
+        return f"{place} only"
+    return f"{place} and {getattr(location, 'radius_km', 50.0):g} km around it"
 
 
 def confidence_level(confidence: float | None, full_trust: float = 0.6) -> str:

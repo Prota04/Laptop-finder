@@ -40,7 +40,7 @@ def _redirect_back(request: Request, msg: str | None = None, is_error: bool = Fa
     return RedirectResponse(f"{path}?{query_str}" if query_str else path, status_code=303)
 
 
-def _scheduler(request: Request) -> Any | None:
+def app_scheduler(request: Request) -> Any | None:
     """The app's scheduler, made on first use when the app was started without one."""
     scheduler = getattr(request.app.state, "scheduler", None)
     if scheduler is not None:
@@ -74,7 +74,7 @@ async def _run_check(scheduler: Any) -> None:
 @router.post("/run-check")
 async def trigger_pipeline_run(request: Request):
     """Start a check and go straight back: the page shows its progress."""
-    scheduler = _scheduler(request)
+    scheduler = app_scheduler(request)
     if scheduler is None:
         return _redirect_back(
             request, "Cannot run check: configuration or storage not initialized.", is_error=True

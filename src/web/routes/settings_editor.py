@@ -194,6 +194,42 @@ def _rebuild_config(
     return AppConfig.model_validate(data)
 
 
+def location_update(form: FormData, errors: list[str]) -> dict[str, Any]:
+    """The location section from the place, mode and radius fields; an empty
+    place turns location off."""
+    location: dict[str, Any] = {
+        "place": str(form.get("location_place") or "").strip() or None,
+        "mode": str(form.get("location_mode") or "area").strip(),
+    }
+    radius = _parse_number(form, "location_radius_km", float, errors)
+    if radius is not None:
+        location["radius_km"] = radius
+    return location
+
+
+def save_location(request: Request, form: FormData) -> list[str]:
+    """Save the location in ``form`` and reload: what is wrong with it, or
+    nothing once it is saved. Every other setting is kept."""
+    config = _get_config(request)
+    if config is None:
+        return ["No configuration loaded."]
+    errors: list[str] = []
+    location = location_update(form, errors)
+    if errors:
+        return ["Distance: enter a number of kilometres."]
+    try:
+        new_cfg = _rebuild_config(config, updates={"location": location})
+    except ValidationError as exc:
+        names = {"radius_km": "Distance: ", "mode": "Mode: "}
+        errors = []
+        for err in exc.errors(include_url=False):
+            msg = err["msg"].removeprefix("Value error, ")
+            errors.append(names.get(str(err["loc"][-1]), "") + msg[:1].upper() + msg[1:])
+        return errors
+    _save_and_reload(request, new_cfg)
+    return []
+
+
 def _profile_to_form_dict(profile: SearchProfile) -> dict[str, Any]:
     """Flatten a SearchProfile into a dict suitable for pre-filling forms."""
     d = profile.model_dump(mode="json", exclude_none=True)
@@ -497,16 +533,8 @@ async def general_settings_save(request: Request):
     if notif_updates:
         updates["notification"] = notif_updates
 
-    # -- location: an empty place turns it off ----------------------------------
     if "location_place" in form:
-        location: dict[str, Any] = {
-            "place": str(form.get("location_place") or "").strip() or None,
-            "mode": str(form.get("location_mode") or "area").strip(),
-        }
-        radius = _parse_number(form, "location_radius_km", float, errors)
-        if radius is not None:
-            location["radius_km"] = radius
-        updates["location"] = location
+        updates["location"] = location_update(form, errors)
 
     if not errors:
         try:

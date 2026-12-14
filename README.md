@@ -344,7 +344,15 @@ earns no distance points and gets a lower confidence.
 Places and their coordinates come from OLX's own city list, built into
 [`src/utils/places.py`](src/utils/places.py). OLX search results carry only a
 city id, which is how each ad's place is named. The **General Settings** page
-has the same three fields, with suggestions as you type.
+and the **Location** filter on the deals page have the same three fields, with
+suggestions as you type.
+
+Ads outside the location are never scored, so they never reach the deals list.
+Saving a location from the deals page therefore scores the stored ads again
+straight away, without fetching anything. Hardware scores come from the cache
+and the offline table. If a check is running, this waits until it ends. You
+stay on the same filters. The new location applies to alerts and the digest
+too.
 
 ### Exchange rates & customs
 
@@ -402,7 +410,7 @@ reload, since the page's data is from before the check.
 | Route | Description |
 |---|---|
 | `/` | **Overview** — monitoring state, active listings, how many are at alert level, profiles, last good and last failed run, notifications in 7 days, the top 8 deals with their reasons, and the last 5 runs. |
-| `/deals` | **Deals catalog** — a filter sidebar with counts beside each option, and a table you sort by clicking its headers. Query params: `sort_by` (`score`, `price`, `age`, `cpu_score`, `gpu_score`, `performance`, `ram`, `confidence`), `order` (`asc`/`desc`), `profile_name`, `min_score`, `price_min`, `price_max`, `ram` (`le8`, `12-16`, `24-32`, `gt32`, `unknown`; repeatable), `graphics` (`dedicated`, `integrated`, `unknown`; repeatable), `condition` (repeatable), `age` (days: `1`, `3`, `7`), `confident=1` (hide listings whose confidence is under `scoring.full_trust_confidence`), `q` (text in the title, CPU or GPU), `limit`. A price below the highest price seen is shown as a drop. Tick up to four rows to compare them. |
+| `/deals` | **Deals catalog** — a filter sidebar with counts beside each option, and a table you sort by clicking its headers. Query params: `sort_by` (`score`, `price`, `age`, `cpu_score`, `gpu_score`, `performance`, `ram`, `confidence`), `order` (`asc`/`desc`), `profile_name`, `min_score`, `price_min`, `price_max`, `ram` (`le8`, `12-16`, `24-32`, `gt32`, `unknown`; repeatable), `graphics` (`dedicated`, `integrated`, `unknown`; repeatable), `condition` (repeatable), `age` (days: `1`, `3`, `7`), `confident=1` (hide listings whose confidence is under `scoring.full_trust_confidence`), `q` (text in the title, CPU or GPU), `limit`. A price below the highest price seen is shown as a drop. Tick up to four rows to compare them. The sidebar's **Location** filter is the saved location setting, not a query param: **Save location** (POST `/deals/location`) saves it and scores the stored ads again for it. |
 | `/deals/compare?id=source/id&id=…` | **Compare** — two to four listings side by side; the best value in each row is green. |
 | `/deals/{source}/{listing_id}` | **Deal detail** — spec sheet with benchmark bars, each profile's score with its reasons tagged Good / Note / Warning / Error and a points breakdown, a price-history chart (with a table view), listing facts and the source link. Returns 404 for unknown listings. |
 | `/profiles` | Active and inactive search profiles: mode, alert score, filters and each weight's share. |
