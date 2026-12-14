@@ -272,6 +272,50 @@ class TestSpecPriority:
         assert specs.gpu.normalized_name != "NVIDIA GeForce RTX 4060 Laptop"
 
 
+class TestPlaceholders:
+    """Characteristics many shop ads carry whatever the laptop has."""
+
+    def test_a_100_gb_ssd_says_nothing(self):
+        specs = parse_specs(
+            "HP Pavilion Gaming laptop i5 10300 GeForce GTX 1650ti", None, {"SSD kapacitet": "100 gb"}
+        )
+        assert specs.storage_gb is None
+        assert specs.storage_type is None  # not "SSD": the placeholder claimed that too
+
+    def test_the_title_gives_the_drive_instead(self):
+        specs = parse_specs("Laptop HP 15 16GB 512GB SSD", None, {"SSD kapacitet": "100 gb"})
+        assert (specs.storage_gb, specs.storage_type) == (512, "SSD")
+
+    @pytest.mark.parametrize("hdd", ["100 gb", "8 gb", "16 gb", "512 gb", "477 gb"])
+    def test_an_hdd_that_is_a_placeholder_or_the_ssd_again_is_no_second_drive(self, hdd):
+        specs = parse_specs("ASUS E1504FA-BQ4442 15", None, {"SSD kapacitet": "512 gb", "HDD kapacitet": hdd})
+        assert (specs.storage_gb, specs.storage_type) == (512, "SSD")
+
+    def test_a_real_second_drive_stays(self):
+        specs = parse_specs(
+            "HP Omen 15 RTX 2060", None, {"SSD kapacitet": "256 gb", "HDD kapacitet": "1000 gb"}
+        )
+        assert specs.storage_type == "hybrid"
+
+    def test_ram_typed_as_a_drive_says_nothing(self):
+        specs = parse_specs("ASUS VivoBook 15 X1504MA 256GB", None, {"SSD kapacitet": "8 gb"})
+        assert specs.storage_gb == 256
+
+    @pytest.mark.parametrize("display", ["manje od 10.1", "više od 19", "Vise od 19"])
+    def test_a_screen_size_range_says_nothing(self, display):
+        assert parse_specs("Laptop HP 16GB", None, {"Display": display}).screen_size_inches is None
+        specs = parse_specs("LENOVO ThinkPad E14 Gen 7 14 FHD IPS 16GB", None, {"Display": display})
+        assert specs.screen_size_inches == 14.0
+
+    def test_a_real_screen_size_stays(self):
+        assert parse_specs("Laptop HP 16GB", None, {"Display": '15.6"'}).screen_size_inches == 15.6
+
+    def test_an_ad_page_placeholder_says_nothing_either(self):
+        attributes = ad_page_attributes({"SSD kapacitet (GB)": "100", "HDD - Hard disk (GB)": "16"})
+        specs = parse_specs("Laptop HP ProBook 4 G1i 16GB", None, attributes)
+        assert specs.storage_gb is None and specs.storage_type is None
+
+
 class TestWithDetails:
     @pytest.fixture()
     def parser(self, base_config_dict):
@@ -292,6 +336,18 @@ class TestWithDetails:
         assert fresh.raw_attributes["Model procesora"] == "Intel Core 7 150U"
         assert "Boja" not in fresh.raw_attributes
         assert parser.refresh_specs(fresh) is fresh  # a later re-read keeps it
+
+    def test_a_stored_listing_loses_its_placeholders_when_read_again(self, parser):
+        listing = self._listing(parser, title="Laptop HP OmniBook 3 16 512GB SSD 16GB")
+        # As an earlier version of the parser saved it: the placeholder HDD
+        # made it a two-drive laptop.
+        stored = listing.model_copy(update={
+            "raw_attributes": {"SSD kapacitet": "100 gb", "HDD kapacitet": "100 gb"},
+            "parsed_specs": listing.parsed_specs.model_copy(update={"storage_type": "hybrid"}),
+        })
+        fresh = parser.refresh_specs(stored)
+        assert (fresh.parsed_specs.storage_gb, fresh.parsed_specs.storage_type) == (512, "SSD")
+        assert fresh.raw_attributes == stored.raw_attributes  # what the ad says is kept
 
     @pytest.mark.parametrize("d", [None, "removed"])
     def test_nothing_to_add(self, parser, d):

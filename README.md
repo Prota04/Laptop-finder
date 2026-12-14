@@ -148,6 +148,13 @@ ad pages; after that it reads only the pages of new ads. The CPU and GPU are
 taken from the most specific place that names them: the title, then the
 characteristic, then the description.
 
+Some characteristics are placeholders that many shop ads carry whatever the
+laptop has, and are ignored: a drive of exactly 100 GB ("SSD kapacitet: 100
+gb"), a drive under 32 GB (RAM typed into the wrong field), an HDD no larger
+than the SSD (the same drive given twice) and the screen-size ranges "više od
+19" and "manje od 10.1". The ad still shows them; the specs come from the
+title and description instead, or stay unknown.
+
 A source's search and ad pages share one connection and one pace for the
 whole check. Ads stored earlier are scored again on every check, but their
 specs are read again from their text only after an update to spec reading
