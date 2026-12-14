@@ -903,6 +903,12 @@ class ScoringEngine:
         cpu_source = "an offline estimate" if flags.get("cpu_estimated") else "NanoReview"
         gpu_source = "an offline estimate" if flags.get("gpu_estimated") else "NanoReview"
 
+        cpu_specs = listing.parsed_specs.cpu
+        if cpu_specs.inferred_from and cpu_specs.normalized_name:
+            how = "taken from" if cpu_specs.inferred_exact else "assumed from"
+            why.append(
+                f"CPU not named in the ad: {cpu_specs.normalized_name}, {how} {cpu_specs.inferred_from}."
+            )
         cpu = comps.get("nanoreview_cpu_score")
         if cpu is None:
             why.append("CPU benchmark unknown — NanoReview score missing.")
@@ -915,7 +921,11 @@ class ScoringEngine:
 
         gpu = comps.get("nanoreview_gpu_score")
         gpu_specs = listing.parsed_specs.gpu
-        if gpu_specs.from_cpu and gpu_specs.normalized_name:
+        if gpu_specs.inferred_from and gpu_specs.normalized_name:
+            why.append(
+                f"Graphics not named in the ad: {gpu_specs.normalized_name}, taken from {gpu_specs.inferred_from}."
+            )
+        elif gpu_specs.from_cpu and gpu_specs.normalized_name:
             why.append(f"Graphics: {gpu_specs.normalized_name}, built into the CPU.")
         if gpu is None:
             why.append("GPU score is weak or missing.")

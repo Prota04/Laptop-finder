@@ -58,6 +58,7 @@ from ..utils.formatters import format_deal_digest
 from ..utils.rate_limit import BlockedError, RateLimitExceeded
 from . import digest
 from .listing_parser import ListingParser, ParseError, ParseResult, parser_version
+from .model_inference import ModelEvidence, borrow_hardware
 from .nanoreview_service import HardwareScore, NanoReviewService
 from .best_case import ProfileBar, could_be_a_deal
 from .run_progress import RunProgress
@@ -443,7 +444,7 @@ class PipelineScheduler:
         async with self._run_lock:
             r = RunResult(run_id=self._new_run_id(), started_at=self._now_fn())
             try:
-                listings = self._stored_listings(r, set())
+                listings = self._stored_listings(r, set(), borrow=True)
                 resolved: Mapping[tuple[str, str], Any] = {}
                 if self.nanoreview_service is not None:
                     offline = NanoReviewService(
@@ -548,6 +549,7 @@ class PipelineScheduler:
         listings = listings + self._stored_listings(r, fetched_keys)
         # New ads' pages come before scoring: an ad is alerted as new only now.
         listings = await self._ad_page_phase(r, listings, "ad_pages", lambda l: _key(l) in new_keys)
+        listings = self._borrow_phase(r, listings)
 
         # 7) NanoReview (cache-first, best-effort) ---------------------------- #
         resolved = await self._nanoreview_phase(r, listings)
@@ -955,7 +957,10 @@ class PipelineScheduler:
         if listing.listing_id in done or not listing.url or listing.is_accessory_or_parts:
             return False
         specs = listing.parsed_specs
-        if specs.cpu.model and specs.gpu.normalized_name:
+        # A CPU assumed from the model line may be wrong; one taken from ads
+        # for the same exact code is as good as the ad naming it.
+        cpu_known = specs.cpu.model and (not specs.cpu.inferred_from or specs.cpu.inferred_exact)
+        if cpu_known and specs.gpu.normalized_name:
             return False
         price = listing.price_bam
         if price is None:
@@ -966,13 +971,59 @@ class PipelineScheduler:
             for p in self.config.active_profiles
         )
 
-    def _stored_listings(self, r: RunResult, fetched_keys: set[ListingKey]) -> list[Listing]:
+    def _borrow_phase(self, r: RunResult, listings: Sequence[Listing]) -> list[Listing]:
+        """``listings`` with the CPU and GPU they leave out taken from other ads
+        for the same laptop (see :mod:`src.services.model_inference`).
+
+        Every stored ad that names its hardware is evidence, expired ones too.
+        What an earlier check took is worked out again, as the evidence
+        changes, and changed specs are saved, so the dashboard shows them.
+        """
+        try:
+            evidence = ModelEvidence.gather(self._evidence_listings(listings))
+        except Exception as exc:  # defensive: the ads are scored as they are
+            log.exception("model evidence not gathered")
+            r.warnings.append(f"hardware not taken from other ads: {exc}")
+            return list(listings)
+        save = getattr(self.storage, "update_specs", None)
+        out: list[Listing] = []
+        failed = 0
+        for listing in listings:
+            try:
+                borrowed = listing.parsed_specs.cpu.inferred_from or listing.parsed_specs.gpu.inferred_from
+                plain = self.parser.refresh_specs(listing) if borrowed else listing
+                new = borrow_hardware(plain, evidence)
+                if (new.parsed_specs, new.confidence) != (listing.parsed_specs, listing.confidence):
+                    if callable(save):
+                        save(new)
+            except Exception as exc:  # borrowing must never cost an ad its score
+                failed += 1
+                log.warning("hardware of %s not taken from other ads: %s", listing.listing_id, exc)
+                new = listing
+            out.append(new)
+        if failed:
+            r.warnings.append(f"hardware of {failed} listing(s) could not be taken from other ads")
+        return out
+
+    def _evidence_listings(self, listings: Sequence[Listing]) -> list[Listing]:
+        """Every stored ad, expired ones too, as this check has them."""
+        everything = getattr(self.storage, "all_listings", None)
+        stored = everything() if callable(everything) else []
+        by_key = {_key(l): l for l in stored}
+        by_key.update((_key(l), l) for l in listings)
+        return list(by_key.values())
+
+    def _stored_listings(
+        self, r: RunResult, fetched_keys: set[ListingKey], *, borrow: bool = False
+    ) -> list[Listing]:
         """Active listings from earlier runs, to be scored again (PRD §15).
 
         After an update to spec reading, their specs are read again from their
         stored text, so the better reading reaches them too, and changed specs
-        are saved. Otherwise their stored specs are already what reading would
-        give, and reading again is skipped.
+        are saved; with ``borrow``, hardware is then taken from other ads
+        again (a check does that for all its ads later). Otherwise their
+        stored specs are already what reading and borrowing would give, and
+        both are skipped.
         """
         getter = getattr(self.storage, "active_listings", None)
         if not callable(getter):
@@ -1011,7 +1062,7 @@ class PipelineScheduler:
                 set_meta(PARSER_VERSION_KEY, version)
             except Exception as exc:  # defensive: they are read again next check
                 r.warnings.append(f"spec reading version not saved: {exc}")
-        return out
+        return self._borrow_phase(r, out) if borrow else out
 
     def _previous_effective_eur(self, listing: Listing) -> float | None:
         """Best comparable EUR price stored from a previous run."""

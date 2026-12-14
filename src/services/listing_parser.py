@@ -50,9 +50,12 @@ __all__ = [
     "ParseResult",
     "ListingParser",
     "ad_page_attributes",
+    "cpu_brand",
+    "gpu_brand",
     "parser_version",
     "parse_raw_listings",
     "parse_specs",
+    "spec_confidence",
 ]
 
 @functools.lru_cache(maxsize=1)
@@ -755,6 +758,21 @@ def _storage_type(raw_type: str | None) -> str | None:
     if t in ("HYBRID", "SSHD"):
         return "hybrid"
     return "unknown"
+
+
+def cpu_brand(canonical: str | None) -> str | None:
+    """'Intel', 'AMD' or 'Apple' for a normalized CPU name."""
+    return _cpu_brand(canonical)
+
+
+def gpu_brand(canonical: str | None) -> str | None:
+    """'NVIDIA', 'AMD', 'Intel' or 'Apple' for a normalized GPU name."""
+    return _gpu_brand(canonical)
+
+
+def spec_confidence(specs: ParsedSpecs, price: float | None, suspicious: bool = False) -> float:
+    """How completely ``specs`` describe the laptop, 0..1 (see ``_confidence``)."""
+    return _confidence(specs, price, suspicious)
 
 
 def _confidence(specs: ParsedSpecs, price: float | None, suspicious: bool) -> float:

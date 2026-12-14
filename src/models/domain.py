@@ -56,6 +56,12 @@ class CpuSpecs(BaseModel):
     model: str | None = None                     # "8350U" | "5500U" | ...
     nanoreview_score: float | None = None
     nanoreview_source_url: str | None = None
+    #: The ad did not name this CPU: it was taken from other ads for the same
+    #: laptop, as this says ("2 other ads for the HP B9YX6ET").
+    inferred_from: str | None = None
+    #: Taken from ads for the same configuration (an exact code), not only
+    #: the same model line.
+    inferred_exact: bool = False
 
     def with_nanoreview(
         self, score: float | None, source_url: str | None = None
@@ -79,6 +85,9 @@ class GpuSpecs(BaseModel):
     from_cpu: bool = False
     nanoreview_score: float | None = None
     nanoreview_source_url: str | None = None
+    #: The ad did not name this GPU: it was taken from other ads for the same
+    #: configuration, as this says.
+    inferred_from: str | None = None
 
     def with_nanoreview(
         self, score: float | None, source_url: str | None = None

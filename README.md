@@ -148,6 +148,47 @@ ad pages; after that it reads only the pages of new ads. The CPU and GPU are
 taken from the most specific place that names them: the title, then the
 characteristic, then the description.
 
+#### Hardware from other ads for the same laptop
+
+Many shop ads name the laptop but not its processor: "HP ProBook 4 G1i 14
+B9YX6ET", "LENOVO IdeaPad Slim 3 15IRH10 83K101N2HV", "Apple MacBook Neo".
+Such an ad takes its CPU from the other ads for the same laptop that do name
+one, active or expired:
+
+- **The same exact code** (one configuration): a Lenovo or HP part number
+  ("83K101N2HV", "B9YX6ET"), an HP product number ("15-fd0127dx"), an ASUS
+  or Acer model with its configuration ("X1504VA-BQ1649", "A315-59-76ZH") or
+  an Acer part number ("NX.JSVEU.00P"). Their CPU is taken if at least two
+  thirds of them name it. This is as good as the ad naming it. A dedicated
+  GPU is taken the same way, when the other ads for the code all name the
+  same one.
+- **The same model line**: an HP business model and generation ("ProBook 4
+  G1i", "EliteBook 840 G8", "250R G10"), a Lenovo product name ("15IRH10",
+  "V15 G4 AMN", "ThinkPad T14 Gen 3") or machine type ("83K1"), an ASUS
+  model ("X1504VA"), an Acer model ("A315-59"), a Dell model ("Latitude
+  5520", "Pro PV15250"), an HP product series ("15-fd0") or a MacBook
+  ("MacBook Neo", "MacBook Air 13 2020"). A model line comes with several
+  CPUs, so only the CPUs that fit what the ad says count ("Core i5",
+  "Ryzen 7", "11th gen"). One of them is assumed if at least two ads name it
+  and it is at least half of them. It costs 10 points of confidence, and
+  the ad's page is still read when the budget allows.
+
+The ad's built-in graphics come from the CPU it took, as for a named one.
+Only what ads themselves say counts: a CPU or GPU taken from other ads is
+never passed on. The deal page says where it came from ("Not named in the ad:
+assumed from 11 of 21 other ads for the Lenovo 15IRH10"), and so does the
+score explanation. In the deal list an assumed CPU has "≈" in front of it.
+Every check works it out again, so a CPU is dropped when later ads disagree.
+
+On December 2026 data, 589 of the 1,341 active ads with no CPU model got one
+this way, 255 of them from an exact code. Tested against ads that name their
+CPU: the CPU from an exact code was right in 235 of 243 ads, and the
+benchmark score was off by 0.3 points on average. From a model line it was
+the very same CPU in two ads out of three, and the score was off by 3 points
+on average (in either direction).
+
+#### Placeholder characteristics
+
 Some characteristics are placeholders that many shop ads carry whatever the
 laptop has, and are ignored: a drive of exactly 100 GB ("SSD kapacitet: 100
 gb"), a drive under 32 GB (RAM typed into the wrong field), an HDD no larger
@@ -545,6 +586,8 @@ storage uses `tmp_path` SQLite databases, and schedulers use fake clocks.
 │   │   ├── best_case.py        # Whether reading an ad's page could make it a deal
 │   │   ├── listing_parser.py   # Raw listing → structured specs
 │   │   ├── spec_normalizer.py  # Unit/format normalization
+│   │   ├── laptop_models.py    # Laptop models and part numbers named in an ad
+│   │   ├── model_inference.py  # CPU/GPU taken from other ads for the same laptop
 │   │   ├── nanoreview_service.py         # Cached benchmark lookups
 │   │   ├── nanoreview_fallbacks.py       # Internal benchmark tables
 │   │   ├── scoring_engine.py   # Pure weighted scoring + explanations

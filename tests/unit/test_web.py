@@ -1267,3 +1267,64 @@ async def test_the_location_form_never_leaves_the_deals_page(located):
     client, _, _ = located
     r = await client.post("/deals/location", data={"location": "1", "back": "//evil.example/"})
     assert r.headers["location"].startswith("/deals?")
+
+
+# --------------------------------------------------------------------------- #
+# Hardware taken from other ads for the same laptop
+# --------------------------------------------------------------------------- #
+
+
+def _borrowed(storage: Storage, listing_id: str, *, exact: bool) -> None:
+    now = datetime.now(timezone.utc)
+    source = "another ad for the HP B9YX6ET" if exact else "3 of 5 other ads for the Lenovo 15IRH10"
+    storage.upsert_listing(Listing(
+        listing_id=listing_id, source="olx_ba", title=f"Laptop {listing_id} 16GB 512GB",
+        price=800.0, currency="BAM", price_normalized=409.0, total_price_normalized=409.0,
+        parsed_specs=ParsedSpecs(
+            cpu=CpuSpecs(normalized_name="Intel Core i5-13420H", model="13420H",
+                         inferred_from=source, inferred_exact=exact),
+            gpu=GpuSpecs(normalized_name="NVIDIA GeForce RTX 4050 Laptop", gpu_type="dedicated",
+                         is_dedicated=True, inferred_from="another ad for the HP 15-fa2082wm"),
+            ram_gb=16, storage_gb=512,
+        ),
+        first_seen_at=now, last_seen_at=now, confidence=0.6,
+    ))
+    storage.save_score(ScoreResult(
+        listing_id=listing_id, profile_name=PROFILE, final_score=70.0,
+        filter_outcome=FilterOutcome(profile_name=PROFILE, passed=True), scored_at=now,
+    ), source="olx_ba")
+
+
+@pytest.mark.asyncio
+async def test_the_deal_page_says_where_borrowed_hardware_comes_from(client, storage):
+    _borrowed(storage, "B1", exact=False)
+    _borrowed(storage, "B2", exact=True)
+    page = _soup((await client.get("/deals/olx_ba/B1")).text)
+    rows = {row.select_one(".slot-name").get_text(strip=True): row.get_text(" ", strip=True)
+            for row in page.select("table.slots tr")}
+    assert "Not named in the ad: assumed from 3 of 5 other ads for the Lenovo 15IRH10" in rows["CPU"]
+    assert "not named in the ad: taken from another ad for the HP 15-fa2082wm" in rows["Graphics"]
+    assert "built into the CPU" not in rows["Graphics"]
+    page = _soup((await client.get("/deals/olx_ba/B2")).text)
+    assert "taken from another ad for the HP B9YX6ET" in page.select_one("table.slots").get_text(" ", strip=True)
+
+
+@pytest.mark.asyncio
+async def test_the_deal_list_marks_an_assumed_cpu(client, storage):
+    _borrowed(storage, "B1", exact=False)
+    _borrowed(storage, "B2", exact=True)
+    page = _soup((await client.get("/deals")).text)
+    cells = {}
+    for row in page.select("tr"):
+        link = row.select_one("a[href^='/deals/olx_ba/']")
+        cpu = row.select_one("[data-label=CPU] .one-line")
+        if link and cpu:
+            cells[link["href"].rsplit("/", 1)[1]] = cpu
+    assert cells["B1"].get_text(strip=True) == "≈ Intel Core i5-13420H"
+    assert "assumed from 3 of 5 other ads" in cells["B1"]["title"]
+    assert cells["B2"].get_text(strip=True) == "Intel Core i5-13420H"
+    assert "taken from another ad for the HP B9YX6ET" in cells["B2"]["title"]
+    assert cells["L1"].get_text(strip=True) == "Intel Core i5-8350U" and cells["L1"]["title"] == "Intel Core i5-8350U"
+
+    compare = (await client.get("/deals/compare?id=olx_ba/B1&id=olx_ba/B2")).text
+    assert "≈ Intel Core i5-13420H" in compare
