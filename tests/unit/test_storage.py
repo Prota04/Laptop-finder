@@ -360,6 +360,24 @@ class TestNotificationLog:
         assert store.last_notification_at("nope") is None
 
 
+class TestHeldAlerts:
+    def test_replace_sets_the_whole_set(self, store) -> None:
+        assert store.held_alerts() == []
+        store.replace_held_alerts([
+            {"source": "olx_ba", "listing_id": "2", "held_since": "2026-11-03T12:10:00+00:00"},
+            {"source": "olx_ba", "listing_id": "1", "event_type": "price_drop",
+             "old_price_eur": 400.0, "held_since": "2026-11-03T12:00:00+00:00"},
+        ])
+        assert store.held_alerts() == [
+            {"source": "olx_ba", "listing_id": "1", "event_type": "price_drop",
+             "old_price_eur": 400.0, "held_since": "2026-11-03T12:00:00+00:00"},
+            {"source": "olx_ba", "listing_id": "2", "event_type": "new_deal",
+             "old_price_eur": None, "held_since": "2026-11-03T12:10:00+00:00"},
+        ]
+        store.replace_held_alerts([])
+        assert store.held_alerts() == []
+
+
 class TestRunLogs:
     def _entry(self, minute: int) -> RunLogEntry:
         start = datetime(2026, 11, 3, 12, minute, tzinfo=timezone.utc)

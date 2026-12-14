@@ -31,7 +31,7 @@ import sqlite3
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
 from src.models.domain import AdDetails, Listing, PricePoint, RunLogEntry, ScoreResult
 
@@ -39,7 +39,8 @@ logger = logging.getLogger(__name__)
 
 #: v5: listings.listing_json (re-scoring), scores.is_current / performance_score.
 #: A new table needs no new version: CREATE TABLE IF NOT EXISTS adds it, and
-#: older code that does not know it still opens the database (ad_details).
+#: older code that does not know it still opens the database (ad_details,
+#: held_alerts).
 SCHEMA_VERSION = 5
 
 _TABLES_SQL = """
@@ -151,6 +152,17 @@ CREATE TABLE IF NOT EXISTS ad_details (
     found           INTEGER NOT NULL DEFAULT 1,  -- 0: the page no longer exists
     attributes_json TEXT NOT NULL DEFAULT '{}',
     description     TEXT,
+    PRIMARY KEY (source, listing_id)
+);
+
+-- Alerts a check owed but did not send: over the per-run cap, or no channel
+-- delivered them. A later check sends them while they still qualify.
+CREATE TABLE IF NOT EXISTS held_alerts (
+    source          TEXT NOT NULL,
+    listing_id      TEXT NOT NULL,
+    event_type      TEXT NOT NULL DEFAULT 'new_deal',  -- 'new_deal' | 'price_drop'
+    old_price_eur   REAL,                              -- price_drop: the price it fell from
+    held_since      TEXT NOT NULL,
     PRIMARY KEY (source, listing_id)
 );
 """
@@ -937,6 +949,49 @@ class Storage:
                 )
         except sqlite3.Error as exc:
             raise StorageError(f"log_notification({listing_id}) failed: {exc}") from exc
+
+    # ------------------------------------------------------------------ #
+    # Held alerts
+    # ------------------------------------------------------------------ #
+
+    def held_alerts(self) -> list[dict[str, Any]]:
+        """Alerts earlier checks owed but did not send, oldest first."""
+        conn = self._require_conn()
+        with self._lock:
+            rows = conn.execute(
+                "SELECT source, listing_id, event_type, old_price_eur, held_since "
+                "FROM held_alerts ORDER BY held_since ASC"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def replace_held_alerts(self, alerts: Iterable[Mapping[str, Any]]) -> None:
+        """Make ``alerts`` the whole set of held alerts.
+
+        Each needs ``source``, ``listing_id`` and ``held_since`` (ISO 8601);
+        ``event_type`` defaults to 'new_deal' and ``old_price_eur`` to none.
+        """
+        conn = self._require_conn()
+        rows = [
+            (
+                a["source"],
+                a["listing_id"],
+                a.get("event_type") or "new_deal",
+                a.get("old_price_eur"),
+                a["held_since"],
+            )
+            for a in alerts
+        ]
+        try:
+            with self._lock, conn:
+                conn.execute("DELETE FROM held_alerts")
+                conn.executemany(
+                    "INSERT OR REPLACE INTO held_alerts "
+                    "(source, listing_id, event_type, old_price_eur, held_since) "
+                    "VALUES (?,?,?,?,?)",
+                    rows,
+                )
+        except sqlite3.Error as exc:
+            raise StorageError(f"replace_held_alerts failed: {exc}") from exc
 
     # ------------------------------------------------------------------ #
     # Run logs

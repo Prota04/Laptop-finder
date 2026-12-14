@@ -239,7 +239,14 @@ are unset, delivery automatically falls back to the console channel.
 
 Each profile can set its own `notify_min_score`; otherwise `minimum_score`
 applies. `batch_notifications: true` sends one summary per run instead of one
-message per deal. The `desktop`, `email` and `webhook` channels are accepted by
+message per deal.
+
+A check sends at most `max_notifications_per_run` alerts, best first. Deals
+over that cap, and alerts no channel could deliver, are **held**: a later check
+sends them, best first and still within the cap, as long as the laptop is
+listed and still qualifies (a held alert whose ad was sold or fell below the
+alert score is dropped). The overview shows how many are waiting. Dry runs and
+switched-off alerts leave held alerts as they are. The `desktop`, `email` and `webhook` channels are accepted by
 the config but not implemented yet.
 
 ### Location

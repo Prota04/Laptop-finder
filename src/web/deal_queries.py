@@ -22,6 +22,7 @@ __all__ = [
     "fetch_deals",
     "fetch_profile_names",
     "count_notifications_recent",
+    "count_held_alerts",
     "parse_specs",
     "humanize_age",
     "storage_size",
@@ -125,6 +126,21 @@ def count_notifications_recent(storage: Any, *, days: int = 7) -> int | None:
         return int(row["n"]) if row else 0
     except sqlite3.Error:
         return None
+
+
+def count_held_alerts(storage: Any) -> int:
+    """Alerts held for a later check (over the per-run cap, or undelivered)."""
+    try:
+        conn = _connect(storage)
+        has_table = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='held_alerts'"
+        ).fetchone()
+        if not has_table:
+            return 0
+        row = conn.execute("SELECT COUNT(*) AS n FROM held_alerts").fetchone()
+        return int(row["n"]) if row else 0
+    except sqlite3.Error:
+        return 0
 
 
 def fetch_deals(
