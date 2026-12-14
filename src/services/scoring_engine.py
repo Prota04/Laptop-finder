@@ -13,8 +13,8 @@ Pipeline per listing:
 1. **Mandatory hard filters** (PRD §11.1) — anything failing is moved to
    :class:`ExcludedListing` with human-readable reasons and never scored.
    The configured location (``app_config.location``) adds one: in ``strict``
-   mode only ads from inside the place pass, in ``area`` mode also ads within
-   ``radius_km`` of its centre.
+   mode only ads from inside its places pass, in ``area`` mode also ads within
+   ``radius_km`` of the nearest place's centre.
 2. **Component scores** (§11.2), each 0–100 or ``None`` when unknown:
    price_value, nanoreview_cpu_score, nanoreview_gpu_score, ram, storage,
    condition, freshness, and distance when a location is configured.
@@ -71,7 +71,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from src.config import ExchangeRatesConfig, LocationConfig, ProfileFilters, SearchProfile
 from src.models.domain import Listing
 from src.services.spec_normalizer import ram_generation
-from src.utils.places import Place, find_place, place_distance_km
+from src.utils.places import Place, find_place, place_distance_km, selection_label
 
 # --------------------------------------------------------------------------- #
 # Constants & defaults
@@ -412,52 +412,65 @@ def _apply_mandatory_filters(
 class LocationRule:
     """The user's location, as the engine applies it to each ad."""
 
-    place: Place
+    places: tuple[Place, ...]
     strict: bool
     radius_km: float
 
     @classmethod
     def from_config(cls, cfg: LocationConfig | None) -> "LocationRule | None":
-        place = find_place(cfg.place) if cfg is not None and cfg.place else None
-        if place is None:
+        found = [find_place(name) for name in (cfg.places if cfg is not None else ())]
+        places = tuple(p for p in found if p is not None)
+        if not places:
             return None
-        return cls(place=place, strict=cfg.mode == "strict", radius_km=float(cfg.radius_km))
+        return cls(places=places, strict=cfg.mode == "strict", radius_km=float(cfg.radius_km))
+
+    @property
+    def name(self) -> str:
+        return selection_label([p.name for p in self.places])
 
     @property
     def scale_km(self) -> float:
         """Where an ad has no distance points left: the radius, or the far edge
-        of the place when that lies farther out."""
-        return max(self.radius_km, self.place.extent_km)
+        of the largest place when that lies farther out."""
+        return max(self.radius_km, *(p.extent_km for p in self.places))
 
     @staticmethod
     def locate(listing: Listing) -> Place | None:
         return find_place(listing.location)
 
-    @property
-    def centre(self) -> str:
-        """The place's name as a point to measure from, for explanations."""
-        if self.place.kind in ("region", "entity"):
-            return f"the centre of {self.place.name}"
-        return self.place.name
+    def nearest(self, where: Place) -> Place:
+        return min(self.places, key=lambda p: place_distance_km(p, where))
+
+    def centre(self, where: Place) -> str:
+        """The nearest place's name as a point to measure from, for explanations."""
+        place = self.nearest(where)
+        if place.kind in ("region", "entity"):
+            return f"the centre of {place.name}"
+        return place.name
+
+    def contains(self, where: Place) -> bool:
+        return any(p.contains(where) for p in self.places)
 
     def distance_km(self, where: Place | None) -> float | None:
-        return None if where is None else place_distance_km(self.place, where)
+        if where is None:
+            return None
+        return min(place_distance_km(p, where) for p in self.places)
 
     def exclusion(self, listing: Listing) -> str | None:
         """Why ``listing`` is outside the user's location, or None when it is not."""
         where = self.locate(listing)
         if self.strict:
             if where is None:
-                return f"Location unknown; only ads from {self.place.name} are allowed."
-            if not self.place.contains(where):
-                return f"Located in {where.name}, outside {self.place.name}."
+                return f"Location unknown; only ads from {self.name} are allowed."
+            if not self.contains(where):
+                return f"Located in {where.name}, outside {self.name}."
             return None
-        if where is None or self.place.contains(where):
+        if where is None or self.contains(where):
             return None  # an unknown place is kept; it just earns no distance points
-        km = place_distance_km(self.place, where)
+        km = self.distance_km(where)
         if km > self.radius_km:
             return (
-                f"Located in {where.name}, {km:.0f} km from {self.centre} "
+                f"Located in {where.name}, {km:.0f} km from {self.centre(where)} "
                 f"(area is {self.radius_km:.0f} km)."
             )
         return None
@@ -942,7 +955,7 @@ class ScoringEngine:
             elif km < 1:
                 why.append(f"Located in {where.name}, at your location.")
             else:
-                why.append(f"Located in {where.name}, {km:.0f} km from {self.location.centre}.")
+                why.append(f"Located in {where.name}, {km:.0f} km from {self.location.centre(where)}.")
 
         return why
 

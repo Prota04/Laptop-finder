@@ -27,7 +27,7 @@ from src.config import (
 )
 from src.services import digest
 from src.services.profile_presets import get_preset, tailored, unique_name
-from src.utils.places import place_names
+from src.web.presenters import location_picker
 
 logger = logging.getLogger(__name__)
 
@@ -195,16 +195,35 @@ def _rebuild_config(
 
 
 def location_update(form: FormData, errors: list[str]) -> dict[str, Any]:
-    """The location section from the place, mode and radius fields; an empty
-    place turns location off."""
-    location: dict[str, Any] = {
-        "place": str(form.get("location_place") or "").strip() or None,
-        "mode": str(form.get("location_mode") or "area").strip(),
-    }
+    """The location section from the location picker's fields: the chosen
+    places (none turns location off), "also ads within" and its distance.
+    With no place chosen, the mode and distance are kept as they were."""
+    places = [str(v).strip() for v in form.getlist("location_places") if str(v).strip()]
+    location: dict[str, Any] = {"places": places}
+    if places:
+        location["mode"] = "area" if form.get("location_nearby") else "strict"
     radius = _parse_number(form, "location_radius_km", float, errors)
     if radius is not None:
         location["radius_km"] = radius
     return location
+
+
+def location_form(form: FormData | dict[str, Any], config: AppConfig | None) -> dict[str, Any]:
+    """The location picker as ``form`` left it, or as saved when it holds no location."""
+    saved = config.location if config is not None else None
+    if "location" not in form:
+        return location_picker(
+            saved.places if saved else (),
+            nearby=saved.mode == "area" if saved else True,
+            radius_km=saved.radius_km if saved else 50,
+        )
+    getlist = getattr(form, "getlist", None)
+    places = getlist("location_places") if callable(getlist) else form.get("location_places", [])
+    return location_picker(
+        places,
+        nearby=bool(form.get("location_nearby")),
+        radius_km=form.get("location_radius_km") or (saved.radius_km if saved else 50),
+    )
 
 
 def save_location(request: Request, form: FormData) -> list[str]:
@@ -453,9 +472,6 @@ async def general_settings_form(request: Request):
             "max_notifications_per_run": config.notification.max_notifications_per_run,
             "min_price_drop_percent": config.notification.min_price_drop_percent,
             "cooldown_hours": config.notification.cooldown_hours,
-            "location_place": config.location.place or "",
-            "location_mode": config.location.mode,
-            "location_radius_km": config.location.radius_km,
             "digest_frequency": config.notification.digest.frequency,
             "digest_weekday": config.notification.digest.weekday,
             "digest_hour": config.notification.digest.hour,
@@ -480,7 +496,7 @@ def _general_page(
             "form_data": form_data,
             "errors": errors or [],
             "flash": flash,
-            "place_names": place_names(),
+            "location": location_form(form_data, config),
             "weekdays": WEEKDAYS,
             "alerts_on": config.notification.enabled if config else True,
             "digest_schedule": (
@@ -533,7 +549,7 @@ async def general_settings_save(request: Request):
     if notif_updates:
         updates["notification"] = notif_updates
 
-    if "location_place" in form:
+    if "location" in form:
         updates["location"] = location_update(form, errors)
 
     if not errors:
@@ -542,7 +558,7 @@ async def general_settings_save(request: Request):
         except ValidationError as exc:
             errors = _format_validation_errors(exc)
     if errors:
-        return _general_page(request, config, dict(form), errors=errors, status_code=422)
+        return _general_page(request, config, form, errors=errors, status_code=422)
 
     _save_and_reload(request, new_cfg)
     return _redirect_with_flash(

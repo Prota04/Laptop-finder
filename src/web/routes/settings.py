@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Request
 
 from src.services import digest
+from src.web.presenters import location_text
 
 router = APIRouter()
 
@@ -47,16 +48,7 @@ async def settings_page(request: Request):
             ],
             "nanoreview_enabled": config.nanoreview.enabled,
             "default_profile": config.scoring.default_profile,
-            "location": (
-                f"{config.location.place} — "
-                + (
-                    "only ads from this place"
-                    if config.location.mode == "strict"
-                    else f"this place and ads within {config.location.radius_km:g} km"
-                )
-                if config.location.enabled
-                else "not set (location ignored)"
-            ),
+            "location": location_text(config.location) or "All of Bosnia and Herzegovina (location ignored)",
             "notification": {
                 "enabled": n.enabled,
                 "minimum_score": n.minimum_score,

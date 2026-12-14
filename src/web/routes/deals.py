@@ -13,7 +13,6 @@ from fastapi import APIRouter, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from src.config import LocationConfig
-from src.utils.places import place_names
 from src.web.catalog import AGES, CatalogQuery, build_catalog
 from src.web.deal_queries import fetch_profile_names, humanize_age, parse_specs, storage_size
 from src.web.presenters import (
@@ -28,7 +27,11 @@ from src.web.presenters import (
     without_value,
 )
 from src.web.routes.pipeline import app_scheduler
-from src.web.routes.settings_editor import _extract_form_data, save_location
+from src.web.routes.settings_editor import (
+    _extract_form_data,
+    location_form as location_picker_form,
+    save_location,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -107,11 +110,11 @@ def _deals_response(
     sort_by: str,
     order: str,
     limit: int,
-    location: dict[str, Any] | None = None,
+    location_form: Any | None = None,
     location_errors: list[str] | None = None,
     status_code: int = 200,
 ):
-    """The deals page for ``query``; ``location`` refills the location fields."""
+    """The deals page for ``query``; ``location_form`` refills the location picker."""
     storage = request.app.state.storage
     config = request.app.state.config
     if sort_by not in _SORT_KEYS:
@@ -140,15 +143,9 @@ def _deals_response(
             "full_trust": trust,
             "alert_score": alert_score(config),
             "format_price": request.app.state.format_price,
-            "location": {
-                "location_place": saved.place or "",
-                "location_mode": saved.mode,
-                "location_radius_km": f"{saved.radius_km:g}",
-                **(location or {}),
-            },
+            "location": location_picker_form(location_form or {}, config),
             "location_errors": location_errors or [],
             "location_text": location_text(saved),
-            "place_names": place_names(),
             "back": urlencode(query),
         },
         status_code=status_code,
@@ -179,12 +176,12 @@ async def save_deals_location(request: Request):
             request, query,
             sort_by=values.get("sort_by", "score"), order=values.get("order", "desc"),
             limit=_limit(values.get("limit")),
-            location={k: str(v) for k, v in form.items() if k.startswith("location_")},
+            location_form=form,
             location_errors=errors, status_code=422,
         )
 
     after = request.app.state.config.location
-    where = location_text(after) or "anywhere"
+    where = location_text(after) or "All of Bosnia and Herzegovina"
     if after == before:
         message = ("flash", f"Location unchanged: {where}.")
     else:

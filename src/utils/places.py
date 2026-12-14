@@ -316,13 +316,79 @@ def place_names() -> list[str]:
     return sorted(seen, key=_key)
 
 
+#: The regions as OLX's location menu lists them, under their entity.
+REGION_ORDER: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("FBiH", (
+        "Unsko-sanski kanton", "Posavski kanton", "Tuzlanski kanton", "Zeničko-dobojski kanton",
+        "Bosansko-podrinjski kanton", "Srednjobosanski kanton", "Hercegovačko-neretvanski kanton",
+        "Zapadnohercegovački kanton", "Kanton Sarajevo", "Kanton 10",
+    )),
+    ("RS", (
+        "Regija Banja Luka", "Regija Prijedor", "Regija Doboj", "Regija Bijeljina",
+        "Regija Istočno Sarajevo", "Regija Trebinje",
+    )),
+    ("BD", ("Brčko distrikt",)),
+)
+
+#: Bosnian alphabetical order: Č and Ć after C, Đ after D, Š after S, Ž after Z.
+_LETTER_ORDER = str.maketrans({"č": "c\uffff1", "ć": "c\uffff2", "đ": "d\uffff", "š": "s\uffff", "ž": "z\uffff"})
+
+
+def bosnian_order(name: str) -> str:
+    """A sort key that puts names in Bosnian alphabetical order."""
+    return name.casefold().translate(_LETTER_ORDER)
+
+
+@dataclass(frozen=True)
+class Region:
+    name: str
+    cities: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Entity:
+    name: str
+    regions: tuple[Region, ...]
+
+
+@lru_cache(maxsize=1)
+def location_tree() -> tuple[Entity, ...]:
+    """Entities, their cantons or regions, and the places in each, in the
+    order of OLX's location menu (places in alphabetical order)."""
+    by_region: dict[str, list[str]] = {}
+    for c in CITIES:
+        by_region.setdefault(c.region, []).append(c.name)
+    return tuple(
+        Entity(
+            ENTITY_NAMES[code][0],
+            tuple(Region(r, tuple(sorted(by_region[r], key=bosnian_order))) for r in regions),
+        )
+        for code, regions in REGION_ORDER
+    )
+
+
+def selection_label(names: list[str] | tuple[str, ...]) -> str:
+    """'All of Bosnia and Herzegovina', 'Tuzla, Lukavac' or 'Tuzla, Lukavac and 3 more'."""
+    if not names:
+        return "All of Bosnia and Herzegovina"
+    if len(names) <= 3:
+        return ", ".join(names)
+    return f"{names[0]}, {names[1]} and {len(names) - 2} more"
+
+
 __all__ = [
     "CITIES",
     "City",
+    "Entity",
     "Place",
+    "REGION_ORDER",
+    "Region",
+    "bosnian_order",
     "city_by_olx_id",
     "distance_km",
     "find_place",
+    "location_tree",
     "place_distance_km",
     "place_names",
+    "selection_label",
 ]

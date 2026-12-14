@@ -16,7 +16,7 @@ Key features:
 - **Multi-source monitoring** — pluggable adapter pattern (`BaseSourceAdapter`); OLX.ba live today, more sources scaffolded.
 - **NanoReview hardware benchmarking** — offline-first cache with TTLs, rate limiting, block detection and internal-benchmark fallbacks.
 - **Weighted scoring engine** — pure-function scoring with per-profile weights (price value, CPU/GPU scores, RAM, storage, condition, freshness, distance) plus confidence penalties for missing specs.
-- **Location** — set where you are (a city, town, canton/region or entity); keep only ads from there or from a radius around it, and score nearer ads higher.
+- **Location** — pick where you are like on OLX (the whole country, a canton or region, or some places in one); keep only ads from there or also from a radius around it, and score nearer ads higher.
 - **SQLite persistence** — listings, parsed specs, scores, price history, notification history, NanoReview cache and run logs with versioned schema migrations.
 - **FastAPI web dashboard** — server-rendered Jinja2 pages: overview, filterable deals table, deal detail, logs, and editors for profiles and settings.
 - **Notifications** — console and Telegram channels, duplicate suppression per `(source, listing_id, profile)`, price-drop re-alerts, minimum-score thresholds and per-run caps.
@@ -317,42 +317,54 @@ Tell the tracker where you are, and nearer laptops score higher:
 ```json
 {
   "location": {
-    "place": "Sarajevo",
+    "places": ["Banja Luka", "Laktaši"],
     "mode": "area",
-    "radius_km": 50
+    "radius_km": 30
   }
 }
 ```
 
-- **`place`** — a city or municipality (`"Tuzla"`, `"Sarajevo - Centar"`), a
-  town (`"Sarajevo"`, i.e. its four municipalities), a canton or region
-  (`"Kanton Sarajevo"`, `"Regija Banja Luka"`) or an entity
-  (`"Republika Srpska"`, `"FBiH"`). Case, accents and hyphens don't matter. Leave
-  it `null` (or empty in the settings page) to ignore location.
-- **`mode`** — `"strict"` keeps only ads from inside the place; `"area"` keeps
-  ads from the place and from within `radius_km` of its centre.
+- **`places`** — cities or municipalities (`"Tuzla"`, `"Sarajevo - Centar"`),
+  towns (`"Sarajevo"`, i.e. its four municipalities), cantons or regions
+  (`"Kanton Sarajevo"`, `"Regija Banja Luka"`) or entities
+  (`"Republika Srpska"`, `"FBiH"`). Case, accents and hyphens don't matter. An
+  empty list ignores location. The single `"place"` of older configs is still
+  read.
+- **`mode`** — `"strict"` keeps only ads from inside the places; `"area"` also
+  keeps ads within `radius_km` of the nearest place's centre.
 - **`radius_km`** — the area's size, and the distance at which an ad has no
   distance points left.
 
 Each profile's `distance` weight scores closeness: 100 points at the centre of
-the place (a city's own position, or the middle of a town, region or entity),
-falling evenly to 0 at `radius_km` (or at the far edge of the place, if that is
-farther). Distances are straight-line kilometres, not road distances. An ad
-whose location is unknown fails `strict` mode; in `area` mode it is kept but
-earns no distance points and gets a lower confidence.
+the nearest place (a city's own position, or the middle of a town, region or
+entity), falling evenly to 0 at `radius_km` (or at the far edge of the largest
+place, if that is farther). Distances are straight-line kilometres, not road
+distances. An ad whose location is unknown fails `strict` mode; in `area` mode
+it is kept but earns no distance points and gets a lower confidence.
 
 Places and their coordinates come from OLX's own city list, built into
 [`src/utils/places.py`](src/utils/places.py). OLX search results carry only a
-city id, which is how each ad's place is named. The **General Settings** page
-and the **Location** filter on the deals page have the same three fields, with
-suggestions as you type.
+city id, which is how each ad's place is named.
 
-Ads outside the location are never scored, so they never reach the deals list.
-Saving a location from the deals page therefore scores the stored ads again
-straight away, without fetching anything. Hardware scores come from the cache
-and the offline table. If a check is running, this waits until it ends. You
-stay on the same filters. The new location applies to alerts and the digest
-too.
+The **General Settings** page and the **Location** filter on the deals page
+pick the location the way OLX's location menu does:
+
+- A search box finds any canton, region or place.
+- **All of Bosnia and Herzegovina** turns location off.
+- The cantons and regions are listed under their entity: Federacija BiH (10),
+  Republika Srpska (6) and Brčko Distrikt.
+- Opening one lists its places in alphabetical order. **All places in the
+  region** picks the whole region. Ticking some places and pressing **Done**
+  picks just those.
+- **Also ads within … km** below the menu is the `area` mode. Untick it to keep
+  only ads from the picked places.
+
+On the deals page a choice is saved at once. Ads outside the location are never
+scored, so they never reach the deals list. Saving a location there therefore
+scores the stored ads again straight away, without fetching anything. Hardware
+scores come from the cache and the offline table. If a check is running, this
+waits until it ends. You stay on the same filters. The new location applies to
+alerts and the digest too.
 
 ### Exchange rates & customs
 
@@ -410,7 +422,7 @@ reload, since the page's data is from before the check.
 | Route | Description |
 |---|---|
 | `/` | **Overview** — monitoring state, active listings, how many are at alert level, profiles, last good and last failed run, notifications in 7 days, the top 8 deals with their reasons, and the last 5 runs. |
-| `/deals` | **Deals catalog** — a filter sidebar with counts beside each option, and a table you sort by clicking its headers. Query params: `sort_by` (`score`, `price`, `age`, `cpu_score`, `gpu_score`, `performance`, `ram`, `confidence`), `order` (`asc`/`desc`), `profile_name`, `min_score`, `price_min`, `price_max`, `ram` (`le8`, `12-16`, `24-32`, `gt32`, `unknown`; repeatable), `graphics` (`dedicated`, `integrated`, `unknown`; repeatable), `condition` (repeatable), `age` (days: `1`, `3`, `7`), `confident=1` (hide listings whose confidence is under `scoring.full_trust_confidence`), `q` (text in the title, CPU or GPU), `limit`. A price below the highest price seen is shown as a drop. Tick up to four rows to compare them. The sidebar's **Location** filter is the saved location setting, not a query param: **Save location** (POST `/deals/location`) saves it and scores the stored ads again for it. |
+| `/deals` | **Deals catalog** — a filter sidebar with counts beside each option, and a table you sort by clicking its headers. Query params: `sort_by` (`score`, `price`, `age`, `cpu_score`, `gpu_score`, `performance`, `ram`, `confidence`), `order` (`asc`/`desc`), `profile_name`, `min_score`, `price_min`, `price_max`, `ram` (`le8`, `12-16`, `24-32`, `gt32`, `unknown`; repeatable), `graphics` (`dedicated`, `integrated`, `unknown`; repeatable), `condition` (repeatable), `age` (days: `1`, `3`, `7`), `confident=1` (hide listings whose confidence is under `scoring.full_trust_confidence`), `q` (text in the title, CPU or GPU), `limit`. A price below the highest price seen is shown as a drop. Tick up to four rows to compare them. The sidebar's **Location** filter is the saved location setting, not a query param: a choice in it posts to `/deals/location`, which saves it and scores the stored ads again for it. |
 | `/deals/compare?id=source/id&id=…` | **Compare** — two to four listings side by side; the best value in each row is green. |
 | `/deals/{source}/{listing_id}` | **Deal detail** — spec sheet with benchmark bars, each profile's score with its reasons tagged Good / Note / Warning / Error and a points breakdown, a price-history chart (with a table view), listing facts and the source link. Returns 404 for unknown listings. |
 | `/profiles` | Active and inactive search profiles: mode, alert score, filters and each weight's share. |

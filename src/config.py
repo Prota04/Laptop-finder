@@ -466,36 +466,53 @@ class ScoringConfig(BaseModel):
 class LocationConfig(BaseModel):
     """Where the user is, and how far a laptop may be (PRD §5.1, §5.2 "location").
 
-    ``place`` names a city, a town, a canton/region or an entity (see
-    :mod:`src.utils.places`); leaving it empty turns location handling off.
-    ``strict`` keeps only ads from inside the place; ``area`` also keeps ads
-    within ``radius_km`` of its centre. Either way, the profile weight
-    ``distance`` gives nearer ads more points.
+    ``places`` names cities, towns, cantons/regions or entities (see
+    :mod:`src.utils.places`), as OLX's location menu picks them: a whole
+    region, or some places in it. Leaving it empty turns location handling
+    off. ``strict`` keeps only ads from inside the places; ``area`` also keeps
+    ads within ``radius_km`` of the nearest one's centre. Either way, the
+    profile weight ``distance`` gives nearer ads more points.
+
+    The single ``place`` of older configs is read as a one-place list.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    place: str | None = None
+    places: tuple[str, ...] = ()
     mode: Literal["strict", "area"] = "area"
     radius_km: float = Field(default=50.0, gt=0, le=1000)
 
-    @field_validator("place")
+    @model_validator(mode="before")
     @classmethod
-    def _check_place(cls, v: str | None) -> str | None:
-        if v is None or not v.strip():
-            return None
-        found = find_place(v)
-        if found is None:
-            raise ValueError(
-                f"unknown place '{v.strip()}'; use a city or municipality ('Tuzla', "
-                "'Sarajevo - Centar'), a town ('Sarajevo'), a canton or region "
-                "('Kanton Sarajevo', 'Regija Banja Luka') or an entity ('Republika Srpska')"
-            )
-        return found.name
+    def _upgrade_single_place(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "place" in data:
+            data = dict(data)
+            place = data.pop("place")
+            data.setdefault("places", [place] if place else [])
+        return data
+
+    @field_validator("places", mode="before")
+    @classmethod
+    def _check_places(cls, v: Any) -> tuple[str, ...]:
+        if isinstance(v, str):
+            v = [v]
+        names: dict[str, None] = {}
+        for text in v or ():
+            if text is None or not str(text).strip():
+                continue
+            found = find_place(str(text))
+            if found is None:
+                raise ValueError(
+                    f"unknown place '{str(text).strip()}'; use a city or municipality ('Tuzla', "
+                    "'Sarajevo - Centar'), a town ('Sarajevo'), a canton or region "
+                    "('Kanton Sarajevo', 'Regija Banja Luka') or an entity ('Republika Srpska')"
+                )
+            names.setdefault(found.name, None)
+        return tuple(names)
 
     @property
     def enabled(self) -> bool:
-        return self.place is not None
+        return bool(self.places)
 
 
 # --------------------------------------------------------------------------- #

@@ -1,0 +1,61 @@
+{#- The location picker, laid out like OLX's location menu: search, the whole
+    country, then entity → canton/region → places. `loc` comes from
+    presenters.location_picker(). With `form_id`, its fields belong to that
+    form; with `autosave`, a choice submits it at once. -#}
+{% macro location_picker(loc, form_id=None, autosave=False) -%}
+{%- set fa = (' form="' ~ form_id ~ '"')|safe if form_id else '' -%}
+<div class="loc-picker" data-autosave="{{ 'true' if autosave else 'false' }}"{% if form_id %} data-form="{{ form_id }}"{% endif %}
+     data-ticked="{{ loc.ticked|tojson|forceescape }}" data-regions="{{ loc.regions|tojson|forceescape }}">
+  <input type="hidden" name="location" value="1"{{ fa }}>
+  <span class="loc-chosen">
+    {%- for name in loc.places %}<input type="hidden" name="location_places" value="{{ name }}"{{ fa }}>{% endfor -%}
+  </span>
+  <button type="button" class="loc-toggle" aria-expanded="false" aria-haspopup="true" title="Choose a region or places">
+    <span class="loc-label">{{ loc.label }}</span><span class="chev" aria-hidden="true">▾</span>
+  </button>
+
+  <div class="loc-panel" hidden>
+    <div class="loc-level loc-top">
+      <input type="search" class="loc-search" placeholder="Search regions" aria-label="Search regions and places" autocomplete="off">
+      <ul class="loc-list">
+        <li><button type="button" class="loc-item loc-choose{{ ' is-chosen' if not loc.places else '' }}" data-choose="">All of Bosnia and Herzegovina</button></li>
+        {% for entity in loc.tree %}
+        <li class="loc-group">{{ entity.name }}</li>
+        {% for region in entity.regions %}
+        <li><button type="button" class="loc-item loc-open{{ ' is-chosen' if region.name in loc.regions else '' }}" data-open="{{ region.name }}">{{ region.name }}</button></li>
+        {% endfor %}
+        {% endfor %}
+        {% for entity in loc.tree %}{% for region in entity.regions %}{% for city in region.cities %}
+        <li class="loc-hit" hidden><button type="button" class="loc-item" data-pick="{{ city }}" data-region="{{ region.name }}">{{ city }}<span class="meta">{{ region.name }}</span></button></li>
+        {% endfor %}{% endfor %}{% endfor %}
+        <li class="loc-none meta" hidden>No region or place by that name.</li>
+      </ul>
+    </div>
+
+    {% for entity in loc.tree %}{% for region in entity.regions %}
+    <div class="loc-level" data-region="{{ region.name }}" hidden>
+      <button type="button" class="loc-item loc-back">← All regions</button>
+      <input type="search" class="loc-search" placeholder="Search places: {{ region.name }}" aria-label="Search places in {{ region.name }}" autocomplete="off">
+      <ul class="loc-list">
+        <li><button type="button" class="loc-item loc-choose{{ ' is-chosen' if region.name in loc.regions else '' }}" data-choose="{{ region.name }}">All places in the region</button></li>
+        {% for city in region.cities %}
+        <li><label class="loc-item loc-city"><input type="checkbox" value="{{ city }}" {{ 'checked' if city in loc.ticked else '' }}>{{ city }}</label></li>
+        {% endfor %}
+        <li class="loc-none meta" hidden>No place by that name.</li>
+      </ul>
+      <div class="loc-foot">
+        <span class="meta">Selected: <strong class="loc-count">0</strong></span>
+        <button type="button" class="btn btn-primary btn-sm loc-done">Done</button>
+      </div>
+    </div>
+    {% endfor %}{% endfor %}
+  </div>
+
+  <div class="loc-nearby">
+    <label><input type="checkbox" name="location_nearby" value="1"{{ fa }} {{ 'checked' if loc.nearby else '' }}> Also ads within</label>
+    <input type="number" name="location_radius_km"{{ fa }} min="1" max="1000" step="any" inputmode="decimal"
+           aria-label="Distance in km" value="{{ loc.radius_km }}" {{ '' if loc.nearby and loc.places else 'disabled' }}>
+    <span>km</span>
+  </div>
+</div>
+{%- endmacro %}

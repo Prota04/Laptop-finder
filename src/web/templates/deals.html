@@ -2,6 +2,7 @@
 {% set active = 'deals' %}
 {% block title %}Deals — Laptop Deal Tracker{% endblock %}
 {% from "macros.html" import deal_row %}
+{% from "_location_picker.html" import location_picker %}
 
 {% macro sort_th(key, label, cls='', title='') -%}
   {%- set s = sort[key] -%}
@@ -73,26 +74,10 @@
 
     <details class="facet" open>
       <summary><span class="micro">Location</span></summary>
-      <div class="facet-body location-facet">
-        {% set mode = location.location_mode %}
-        <input type="text" name="location_place" form="location" list="place-names" aria-label="Place"
-               placeholder="Anywhere" value="{{ location.location_place }}">
-        <datalist id="place-names">
-          {% for name in place_names %}<option value="{{ name }}">{% endfor %}
-        </datalist>
-        <select name="location_mode" form="location" aria-label="Which ads">
-          <option value="area" {{ 'selected' if mode != 'strict' else '' }}>This place and nearby</option>
-          <option value="strict" {{ 'selected' if mode == 'strict' else '' }}>Only this place</option>
-        </select>
-        <div class="range-row" style="grid-template-columns: 1fr auto">
-          <input type="number" name="location_radius_km" form="location" min="1" max="1000" step="any"
-                 inputmode="decimal" aria-label="Distance in km" value="{{ location.location_radius_km }}"
-                 {{ 'disabled' if mode == 'strict' else '' }}>
-          <span>km around it</span>
-        </div>
+      <div class="facet-body">
+        {{ location_picker(location, form_id='location', autosave=true) }}
         {% for e in location_errors %}<p class="field-error" role="alert">{{ e }}</p>{% endfor %}
-        <p class="meta" style="margin:2px 0 4px">Saved to your settings, so alerts and the digest use it too. Leave the place empty for anywhere.</p>
-        <button type="submit" form="location" class="btn btn-secondary btn-sm btn-block">Save location</button>
+        <p class="meta" style="margin:2px 0 0">Saved to your settings, so alerts and the digest use it too.</p>
       </div>
     </details>
 
@@ -223,6 +208,7 @@
 {% endblock %}
 
 {% block scripts %}
+<script src="{{ url_for('static', path='location-picker.js') }}?v={{ static_version('location-picker.js') }}" defer></script>
 <script>
 (function () {
   // Checkboxes, radios and selects apply at once; typed numbers apply on Enter or "Show results".
@@ -236,19 +222,13 @@
     });
     facets.submit();
   }
-  // A distance means nothing for "Only this place".
-  var mode = facets.querySelector('[name="location_mode"]');
-  var radius = facets.querySelector('[name="location_radius_km"]');
-  function syncRadius() { radius.disabled = mode.value === 'strict'; }
-  mode.addEventListener('change', syncRadius);
   facets.addEventListener('submit', function (e) { e.preventDefault(); apply(); });
   window.addEventListener('pageshow', function () {  // coming Back: fields usable again
     facets.querySelectorAll('[disabled]').forEach(function (el) { if (el.form === facets) el.disabled = false; });
-    syncRadius();
   });
   facets.addEventListener('change', function (e) {
     var t = e.target;
-    if (t.form !== facets) return;  // the location is saved with its own button
+    if (t.form !== facets) return;  // the location picker saves on its own
     if (t.type === 'checkbox' || t.type === 'radio' || t.tagName === 'SELECT' || t.type === 'range') apply();
   });
   facets.querySelectorAll('[data-mirror]').forEach(function (slider) {
