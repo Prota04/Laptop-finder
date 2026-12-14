@@ -264,7 +264,8 @@ def _compare_row(label: str, cells: list[str], values: list | None = None, *, lo
 
 def _compare_rows(items: list[dict], format_price: Any, hardware_score: Any) -> list[dict]:
     def name_and_score(part: dict, score: float | None, source: str | None) -> str:
-        return f"{part.get('normalized_name') or part.get('raw') or '—'} · {hardware_score(score, source)}"
+        assumed = "≈ " if part.get("inferred_from") and not part.get("inferred_exact") else ""
+        return f"{assumed}{part.get('normalized_name') or part.get('raw') or '—'} · {hardware_score(score, source)}"
 
     def storage(specs: dict) -> str:
         if not specs.get("storage_gb"):

@@ -509,6 +509,22 @@ class Storage:
                 logger.warning("stored listing unreadable; skipped: %s", exc)
         return out
 
+    def all_listings(self) -> list[Listing]:
+        """Every stored listing, active or not, as it was last parsed (the
+        evidence for hardware taken from other ads for the same laptop)."""
+        conn = self._require_conn()
+        with self._lock:
+            rows = conn.execute(
+                "SELECT listing_json FROM listings WHERE listing_json IS NOT NULL"
+            ).fetchall()
+        out: list[Listing] = []
+        for row in rows:
+            try:
+                out.append(Listing.model_validate_json(row["listing_json"]))
+            except ValueError as exc:
+                logger.warning("stored listing unreadable; skipped: %s", exc)
+        return out
+
     def update_specs(self, listing: Listing) -> None:
         """Store specs read again from a stored listing's text.
 

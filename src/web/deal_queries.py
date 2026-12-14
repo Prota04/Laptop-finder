@@ -205,6 +205,9 @@ def fetch_deals(
         gpu = specs.get("gpu") or {}
         d["cpu_name"] = cpu.get("normalized_name") or cpu.get("raw") or None
         d["gpu_name"] = gpu.get("normalized_name") or gpu.get("raw") or None
+        d["cpu_note"] = borrowed_note(cpu)
+        d["gpu_note"] = borrowed_note(gpu)
+        d["cpu_assumed"] = bool(cpu.get("inferred_from")) and not cpu.get("inferred_exact")
         d["ram_gb"] = specs.get("ram_gb")
         d["ram_display"] = _ram_display(specs)
         d["storage_display"] = _storage_display(specs)
@@ -220,6 +223,15 @@ def _price_drop(price: float | None, highest: float | None) -> dict[str, float] 
     if price is None or highest is None or price >= highest or highest <= 0:
         return None
     return {"was": highest, "amount": highest - price, "percent": (highest - price) / highest * 100}
+
+
+def borrowed_note(part: dict[str, Any]) -> str | None:
+    """Where a CPU or GPU the ad does not name was taken from, or None."""
+    source = part.get("inferred_from")
+    if not source:
+        return None
+    how = "taken from" if part.get("inferred_exact", True) else "assumed from"
+    return f"Not named in the ad: {how} {source}"
 
 
 def _ram_display(specs: dict[str, Any]) -> str | None:

@@ -409,3 +409,35 @@ def test_every_named_integrated_gpu_has_a_benchmark(cpu):
     built_in = sn.integrated_gpu(sn.normalize_cpu(cpu))
     match = lookup_internal_score("gpu", built_in.canonical)
     assert match is not None and match.tier == "exact", built_in.canonical
+
+
+class TestNewerCpuNames:
+    """2025-26 names shops write, and the plain/Ultra Core mix-ups."""
+
+    @pytest.mark.parametrize(
+        ("text", "expected", "model"),
+        [
+            ("AMD Ryzen 5 220U 16GB", "AMD Ryzen 5 220", "220"),
+            ("HP ProBook 4 G1a R7 250U 3.3/5.1GHz", "AMD Ryzen 7 250", "250"),
+            ("Core Ultra 5 325 16GB", "Intel Core Ultra 5 325", "325"),
+            ("Core Ultra X7 358H", "Intel Core Ultra X7 358H", "358H"),
+            ("ASUS X1504MA-BQ058 C5-320U 16GB/512GB", "Intel Core 5 320U", "320U"),
+            ("Ultra 5 320 16GB", "Intel Core 5 320", "320"),
+            ("Ultra 5 120U", "Intel Core 5 120U", "120U"),
+            ("HP ProBook 4 G1iR 14 U5-120U", "Intel Core 5 120U", "120U"),
+            ("Core 5 225U 16GB", "Intel Core Ultra 5 225U", "225U"),
+            ("Core 3 304", "Intel Core 3 304", "304"),
+            ("APPLE MacBook Neo 13\" A18 Pro 6C CPU", "Apple A18 Pro", "A18 Pro"),
+            ("Apple MacBook Neo A18 256GB", "Apple A18 Pro", "A18 Pro"),
+        ],
+    )
+    def test_names(self, text, expected, model):
+        cpu = sn.normalize_cpu(text)
+        assert (cpu.canonical, cpu.model) == (expected, model)
+
+    @pytest.mark.parametrize("text", ["Samsung Galaxy A18 telefon", "Radeon R7 250 2GB", "Ultra 5 300 nits"])
+    def test_not_these(self, text):
+        assert sn.normalize_cpu(text).model is None
+
+    def test_a18_pro_brings_its_graphics(self):
+        assert sn.integrated_gpu(sn.normalize_cpu("A18 Pro")).canonical == "Apple A18 Pro GPU"

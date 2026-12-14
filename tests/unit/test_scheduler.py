@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import json
 import logging
 from datetime import datetime, timedelta, timezone
 
@@ -19,6 +20,7 @@ from src.models.domain import CpuSpecs, GpuSpecs, Listing, ParsedSpecs
 from src.services.listing_parser import ListingParser
 from src.services.scheduler import (
     ADAPTER_REGISTRY,
+    PARSER_VERSION_KEY,
     NotificationCandidate,
     PipelineScheduler,
     RunResult,
@@ -1516,3 +1518,70 @@ async def test_rescore_takes_hardware_scores_from_the_offline_table_not_the_netw
     scores = db.top_scores("Best Value Laptop")
     assert len(scores) == 2 and all(s["nanoreview_cpu_score"] for s in scores)
     assert {s["hardware_data_source"] for s in scores} <= {"offline_table", "heuristic"}
+
+
+# --------------------------------------------------------------------------- #
+# Hardware taken from other ads for the same laptop
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.asyncio
+async def test_a_check_takes_the_cpu_from_another_ad_for_the_same_laptop(base_config_dict, db):
+    cfg = make_app_cfg(base_config_dict, notification={"minimum_score": 0.0})
+    scheduler = sqlite_scheduler(cfg, db, [
+        make_raw_listing("L1", "HP ProBook 4 G1i 14 B9YX6ET", 800, cpu="Intel Core Ultra 5 225U"),
+        make_raw_listing("L2", "HP ProBook 4 G1i 14 B9YX6ET", 750, cpu=""),
+    ])
+
+    def stored_cpu() -> dict:
+        return json.loads(db.get_listing("L2", source="olx_ba")["parsed_specs_json"])["cpu"]
+
+    def explanation() -> str:
+        scores = db.top_scores("Best Value Laptop", limit=10)
+        return next(s for s in scores if s["listing_id"] == "L2")["explanation"]
+
+    taken = "CPU not named in the ad: Intel Core Ultra 5 225U, taken from another ad for the HP B9YX6ET."
+    for check in (scheduler.run_once, scheduler.run_once, scheduler.rescore):
+        result = await check()
+        assert result.status == "success"
+        cpu = stored_cpu()
+        assert (cpu["normalized_name"], cpu["inferred_from"], cpu["inferred_exact"]) == (
+            "Intel Core Ultra 5 225U", "another ad for the HP B9YX6ET", True)
+        assert taken in explanation()
+    # The ad that named it is left as it was.
+    assert json.loads(db.get_listing("L1", source="olx_ba")["parsed_specs_json"])["cpu"]["inferred_from"] is None
+    # After an update to spec reading, re-scoring reads the ads again and
+    # takes the CPU again.
+    db.set_meta(PARSER_VERSION_KEY, "an older reading")
+    assert (await scheduler.rescore()).status == "success"
+    assert stored_cpu()["inferred_from"] == "another ad for the HP B9YX6ET"
+    assert taken in explanation()
+
+
+@pytest.mark.asyncio
+async def test_a_cpu_is_no_longer_taken_when_the_other_ads_disagree(base_config_dict, db):
+    cfg = make_app_cfg(base_config_dict)
+    first = [
+        make_raw_listing("L1", "HP ProBook 4 G1i 14 B9YX6ET", 800, cpu="Intel Core Ultra 5 225U"),
+        make_raw_listing("L2", "HP ProBook 4 G1i 14 B9YX6ET", 750, cpu=""),
+    ]
+    await sqlite_scheduler(cfg, db, first).run_once()
+    assert json.loads(db.get_listing("L2", source="olx_ba")["parsed_specs_json"])["cpu"]["inferred_from"]
+    second = first + [make_raw_listing("L3", "HP ProBook 4 G1i 14 B9YX6ET", 850, cpu="Intel Core 5 120U")]
+    await sqlite_scheduler(cfg, db, second).run_once()
+    cpu = json.loads(db.get_listing("L2", source="olx_ba")["parsed_specs_json"])["cpu"]
+    assert (cpu["normalized_name"], cpu["inferred_from"]) == (None, None)
+
+
+def test_an_assumed_cpu_still_wants_the_ad_page(base_config_dict, db):
+    scheduler = sqlite_scheduler(make_app_cfg(base_config_dict), db, [])
+    listing = make_listing("L1", gpu_name="Intel UHD Graphics")
+
+    def with_cpu(**kw) -> Listing:
+        cpu = CpuSpecs(normalized_name="Intel Core i5-13420H", model="13420H", **kw)
+        return listing.model_copy(update={"parsed_specs": listing.parsed_specs.model_copy(update={"cpu": cpu})})
+
+    assert scheduler._needs_ad_page(with_cpu(), {}) is False
+    assert scheduler._needs_ad_page(with_cpu(inferred_from="2 of 3 other ads for the Lenovo 15IRH10"), {}) is True
+    assert scheduler._needs_ad_page(
+        with_cpu(inferred_from="another ad for the Lenovo 83K101N2HV", inferred_exact=True), {}) is False

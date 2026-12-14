@@ -128,8 +128,16 @@ _ULTRA_RE = re.compile(
     r"(?<![a-z0-9])(?:core[\s\-]*)?(?:ultra[\s\-]*|u)([579])[\s\-]*(?:pro[\s\-]*)?" + _PROCESSOR_WORD +
     r"(\d{3})\s?(hx|[uhv])(?![a-z0-9])"
 )
+#: Core Ultra series 3 (2026), named with no suffix or an X: "Core Ultra 5 325",
+#: "Core Ultra X7 358H".
+_ULTRA3_RE = re.compile(
+    r"(?<![a-z0-9])(?:core[\s\-]*)?ultra[\s\-]*(x)?([579])[\s\-]*(?:pro[\s\-]*)?" + _PROCESSOR_WORD +
+    r"(3\d{2})(h)?(?![a-z0-9])(?![.,]\d)(?!\s*(?:hz|gb|tb|mb|mm|cm|nit|w\b|g\b))"
+)
 #: Shop shorthand for the same parts: "HP PB4G1iR 14 5-120U", "ProBook 7-150U".
 _CORE_SHORT_RE = re.compile(r"(?<![a-z0-9.\-/])([357])-([12]\d{2})(hx|[uh])(?![a-z0-9])")
+#: "C5-320U": Core 5 320U.
+_CORE_C_SHORT_RE = re.compile(r"(?<![a-z0-9])c([357])-([123]\d{2})(hx|[uh])(?![a-z0-9])")
 #: Core 3/5/7 series 1 and later: "Core 5 120U", "Core 7-240H", "Core5 120" (no suffix given).
 _CORE_SERIES_RE = re.compile(
     r"(?<![a-z0-9])core[\s\-]*([3579])[\s\-]*" + _PROCESSOR_WORD +
@@ -143,14 +151,18 @@ _RYZEN_RE = re.compile(
     r"(?<![a-z0-9])(?:ryzen|(?<!radeon )(?<!radeon-)ry?(?=[\s\-]?[3579][\s\-]))[\s\-]*([3579])?[\s\-]*(?:pro[\s\-]*)?" + _YEAR +
     r"(\d{4})(?:\s?(x3d|[a-z]{1,2})(?![a-z0-9]))?(?![a-z0-9])" + _NOT_A_MODEL
 )
-#: The 2025 naming scheme: "Ryzen 5 220", "Ryzen 7 250".
+#: The 2025 naming scheme: "Ryzen 5 220", "Ryzen 7 250"; shops add a "U"
+#: ("Ryzen 5 220U", "R7 250U"), which AMD's names don't have.
 _RYZEN_3DIGIT_RE = re.compile(
-    r"(?<![a-z0-9])ryzen[\s\-]*([3579])[\s\-]+((?:1[0-7]|2[0-7])0)(?![a-z0-9])" + _NOT_A_MODEL +
+    r"(?<![a-z0-9])(?:ryzen[\s\-]*([3579])[\s\-]+((?:1[0-7]|2[0-7])0)(?:hs|hx|u|h)?"
+    r"|(?<!radeon )(?<!radeon-)r([3579])[\s\-]+((?:1[0-7]|2[0-7])0)u)(?![a-z0-9])" + _NOT_A_MODEL +
     r"(?!\s*(?:ssd|hdd|nvme))"
 )
 _APPLE_RE = re.compile(
     r"(?<![a-z0-9.])m([1-5])(?:[\s\-](pro|max|ultra))?(?![a-z0-9])(?!\s*(?:ssd|nvme|sata|pcie|disk))"
 )
+#: The iPhone chips in the MacBook Neo: "A18 Pro", "Apple A18".
+_APPLE_A_RE = re.compile(r"(?<![a-z0-9.])(apple[\s\-]*)?a(1[89])(?:[\s\-]*(pro))?(?![a-z0-9])")
 _LEGACY_INTEL_RE = re.compile(
     r"(?<![a-z0-9])(pentium|celeron|atom)(?:[\s\-]+(?:gold|silver|dual[\s\-]?core|quad[\s\-]?core|processor|procesor))*"
     r"(?:[\s\-]+([nbjgtx]?\d{3,4}[a-z]{0,2})(?![a-z0-9])" + _NOT_A_MODEL + r")?(?![a-z0-9])"
@@ -250,23 +262,28 @@ def _normalize_cpu_inner(text: str | None) -> CpuNorm:
                 found.append((m.start(), norm))
 
     add(_CORE_I_RE.search(low), _build_core_i)
-    add(_ULTRA_RE.search(low), lambda m: CpuNorm(
-        f"Intel Core Ultra {m.group(1)} {m.group(2)}{m.group(3).upper()}", True,
-        f"Intel Core Ultra {m.group(1)}", int(m.group(2)[0]), f"{m.group(2)}{m.group(3).upper()}"))
-    add(_CORE_SERIES_RE.search(low), lambda m: CpuNorm(
-        f"Intel Core {m.group(1)} {m.group(2)}{(m.group(3) or '').upper()}", True,
-        f"Intel Core {m.group(1)}", int(m.group(2)[0]), f"{m.group(2)}{(m.group(3) or '').upper()}"))
+    add(_ULTRA_RE.search(low), lambda m: _ultra_or_core(m.group(1), m.group(2), m.group(3).upper()))
+    add(_CORE_SERIES_RE.search(low), _build_core_series)
+    add(_ULTRA3_RE.search(low), lambda m: _ultra_or_core(
+        m.group(2), m.group(3), (m.group(4) or "").upper(), "X" if m.group(1) else ""))
     add(_CORE_SHORT_RE.search(low), lambda m: CpuNorm(
+        f"Intel Core {m.group(1)} {m.group(2)}{m.group(3).upper()}", True,
+        f"Intel Core {m.group(1)}", int(m.group(2)[0]), f"{m.group(2)}{m.group(3).upper()}"))
+    add(_CORE_C_SHORT_RE.search(low), lambda m: CpuNorm(
         f"Intel Core {m.group(1)} {m.group(2)}{m.group(3).upper()}", True,
         f"Intel Core {m.group(1)}", int(m.group(2)[0]), f"{m.group(2)}{m.group(3).upper()}"))
     add(_RYZEN_AI_RE.search(low), _build_ryzen_ai)
     add(_RYZEN_RE.search(low), _build_ryzen)
     add(_RYZEN_3DIGIT_RE.search(low), lambda m: CpuNorm(
-        f"AMD Ryzen {m.group(1)} {m.group(2)}", True, f"AMD Ryzen {m.group(1)}",
-        int(m.group(2)[0]), m.group(2)))
+        f"AMD Ryzen {m.group(1) or m.group(3)} {m.group(2) or m.group(4)}", True,
+        f"AMD Ryzen {m.group(1) or m.group(3)}", int((m.group(2) or m.group(4))[0]), m.group(2) or m.group(4)))
     add(_apple_match(low), lambda m: CpuNorm(
         f"Apple M{m.group(1)}" + (f" {m.group(2).title()}" if m.group(2) else ""),
         True, "Apple Silicon", int(m.group(1)), f"M{m.group(1)}"))
+    # A MacBook's A-series chip is always the Pro (the MacBook Neo's A18 Pro).
+    add(_apple_a_match(low), lambda m: CpuNorm(
+        f"Apple A{m.group(2)}" + (" Pro" if m.group(3) or "macbook" in low else ""), True,
+        "Apple Silicon", int(m.group(2)), f"A{m.group(2)}" + (" Pro" if m.group(3) or "macbook" in low else "")))
     add(_XEON_RE.search(low), lambda m: _build_word("Intel Xeon", m.group(1)))
     add(_LEGACY_INTEL_RE.search(low), lambda m: _build_word(f"Intel {m.group(1).title()}", m.group(2)))
     if "intel" in low or "cpu" in low or "procesor" in low:
@@ -339,6 +356,37 @@ def _build_amd_apu(m: re.Match[str]) -> CpuNorm:
 def _apple_match(low: str) -> re.Match[str] | None:
     m = _APPLE_RE.search(low)
     if m and (m.group(2) or re.search(r"mac|apple", low)):
+        return m
+    return None
+
+
+def _build_core_series(m: re.Match[str]) -> CpuNorm:
+    """"Core 5 120U"; "Core 5 225U" is a Core Ultra 5 225U, as series 1 and 2
+    plain Core models end in 0."""
+    tier, number, suffix = m.group(1), m.group(2), (m.group(3) or "").upper()
+    if number[0] in "12" and not number.endswith("0"):
+        return _ultra_or_core(tier, number, suffix)
+    return CpuNorm(f"Intel Core {tier} {number}{suffix}", True, f"Intel Core {tier}",
+                   int(number[0]), f"{number}{suffix}")
+
+
+def _ultra_or_core(tier: str, number: str, suffix: str, x: str = "") -> CpuNorm:
+    """A Core Ultra, or the plain Core that shops also call "Ultra" ("U5 120U").
+
+    Plain Core models end in 0 (100U, 120U, 220H, 320); Core Ultra models
+    never do (125U, 226V, 255H, 325).
+    """
+    if number.endswith("0"):
+        return CpuNorm(f"Intel Core {tier} {number}{suffix}", True, f"Intel Core {tier}",
+                       int(number[0]), f"{number}{suffix}")
+    return CpuNorm(f"Intel Core Ultra {x}{tier} {number}{suffix}", True, f"Intel Core Ultra {tier}",
+                   int(number[0]), f"{number}{suffix}")
+
+
+def _apple_a_match(low: str) -> re.Match[str] | None:
+    """An A-series chip, said with "Pro", "Apple" or in a MacBook ad."""
+    m = _APPLE_A_RE.search(low)
+    if m and (m.group(1) or m.group(3) or "macbook" in low):
         return m
     return None
 
@@ -671,6 +719,8 @@ def _intel_core_n_igpu(cpu: CpuNorm) -> str | None:
     if not m:
         return None
     tier = (cpu.family or "")[-1:]
+    if m.group(1) not in ("1", "2"):
+        return _INTEL_GRAPHICS  # 2026 and later: not named here yet
     if m.group(2) == "u" and tier in ("5", "7"):
         return _IRIS_XE
     return _INTEL_UHD
@@ -682,6 +732,8 @@ def _intel_ultra_igpu(cpu: CpuNorm) -> str | None:
         return None
     series, suffix = m.group(1), m.group(2)
     tier = (cpu.family or "")[-1:]
+    if series not in ("1", "2"):
+        return _INTEL_GRAPHICS  # series 3 (2026): not named here yet
     if suffix == "v":  # Lunar Lake
         return "Intel Arc 130V" if tier == "5" else "Intel Arc 140V"
     if suffix == "h":

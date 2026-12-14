@@ -44,7 +44,8 @@
           <tr>
             <td class="slot-name micro">CPU</td>
             <td>{% if cpu.normalized_name or cpu.raw %}<span class="part">{{ cpu.normalized_name or cpu.raw }}</span>
-                {% if cpu.raw and cpu.normalized_name and cpu.raw != cpu.normalized_name %}<div class="meta">Ad says “{{ cpu.raw }}”</div>{% endif %}
+                {% if cpu.inferred_from %}<div class="meta">Not named in the ad: {{ 'taken from' if cpu.inferred_exact else 'assumed from' }} {{ cpu.inferred_from }}{% if cpu.raw %}; the ad says “{{ cpu.raw }}”{% endif %}</div>
+                {% elif cpu.raw and cpu.normalized_name and cpu.raw != cpu.normalized_name %}<div class="meta">Ad says “{{ cpu.raw }}”</div>{% endif %}
                 {% else %}<span class="missing">Not stated in the ad</span>{% endif %}</td>
             <td class="slot-score">{{ bench(best.nanoreview_cpu_score if best else none, best.hardware_data_source if best else none) }}</td>
           </tr>
@@ -54,7 +55,8 @@
                 <div class="meta">
                   {%- if gpu.gpu_type in ('dedicated', 'integrated') %}{{ gpu.gpu_type|capitalize }}{% endif %}
                   {%- if gpu.vram_gb %} · {{ gpu.vram_gb }} GB VRAM{% endif %}
-                  {%- if gpu.from_cpu %} · built into the CPU; the ad does not name it{% endif %}</div>
+                  {%- if gpu.inferred_from %} · not named in the ad: taken from {{ gpu.inferred_from }}
+                  {%- elif gpu.from_cpu %} · built into the CPU; the ad does not name it{% endif %}</div>
                 {% else %}<span class="missing">Not stated in the ad</span>{% endif %}</td>
             <td class="slot-score">{{ bench(best.nanoreview_gpu_score if best else none, best.hardware_data_source if best else none) }}</td>
           </tr>
