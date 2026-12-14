@@ -1,7 +1,7 @@
 """Spec Normalizer (PRD §8.2, §8.3, §7) — Module 3 of the implementation order.
 
-Pure function module: turns messy listing text into normalized values *before*
-any NanoReview lookup happens. No I/O, no database, no network.
+Pure function module: turns messy listing text into normalized values, which
+the benchmark table then scores. No I/O, no database, no network.
 
 * CPU names   → canonical vendor-prefixed form ("i5 1240p" → "Intel Core i5-1240P",
                 "r5 5500u" → "AMD Ryzen 5 5500U"). A CPU without a model number

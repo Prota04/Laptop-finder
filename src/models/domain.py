@@ -22,10 +22,6 @@ SourceKind = Literal["olx_html", "olx_api", "rss", "manual_import"]
 #: that were not seen in a completed fetch cycle (PRD §13.4).
 ListingStatus = Literal["active", "price_changed", "sold", "expired", "unknown"]
 
-#: NanoReview comparison resolution state (PRD §8 "nanoreview_comparison.confidence").
-ComparisonConfidence = Literal["pending", "high", "medium", "low", "unavailable"]
-
-
 class PriceObservation(BaseModel):
     """One ``price_history`` entry of PRD §8: ``{"price": 550, "seen_at": ...}``."""
 
@@ -36,8 +32,8 @@ class PriceObservation(BaseModel):
 
 
 # --------------------------------------------------------------------------- #
-# Parsed hardware specs — nested structure exactly as PRD §8 "parsed_specs"
-# and "nanoreview_comparison". Pure data containers: all recognition /
+# Parsed hardware specs — nested structure as PRD §8 "parsed_specs".
+# Pure data containers: all recognition /
 # dedicated-GPU heuristics live in the Spec Normalizer / Scoring Engine,
 # never here.
 # --------------------------------------------------------------------------- #
@@ -54,20 +50,12 @@ class CpuSpecs(BaseModel):
     family: str | None = None                    # "Core i5" | "Ryzen 5" | ...
     generation: int | None = None
     model: str | None = None                     # "8350U" | "5500U" | ...
-    nanoreview_score: float | None = None
-    nanoreview_source_url: str | None = None
     #: The ad did not name this CPU: it was taken from other ads for the same
     #: laptop, as this says ("2 other ads for the HP B9YX6ET").
     inferred_from: str | None = None
     #: Taken from ads for the same configuration (an exact code), not only
     #: the same model line.
     inferred_exact: bool = False
-
-    def with_nanoreview(
-        self, score: float | None, source_url: str | None = None
-    ) -> "CpuSpecs":
-        """Return a copy populated with NanoReview data (Module 4 contract)."""
-        return self.model_copy(update={"nanoreview_score": score, "nanoreview_source_url": source_url})
 
 
 class GpuSpecs(BaseModel):
@@ -83,17 +71,9 @@ class GpuSpecs(BaseModel):
     is_dedicated: bool | None = None             # filled by the Spec Normalizer (§9)
     #: The ad did not name the GPU: this is the graphics built into its CPU.
     from_cpu: bool = False
-    nanoreview_score: float | None = None
-    nanoreview_source_url: str | None = None
     #: The ad did not name this GPU: it was taken from other ads for the same
     #: configuration, as this says.
     inferred_from: str | None = None
-
-    def with_nanoreview(
-        self, score: float | None, source_url: str | None = None
-    ) -> "GpuSpecs":
-        """Return a copy populated with NanoReview data (Module 4 contract)."""
-        return self.model_copy(update={"nanoreview_score": score, "nanoreview_source_url": source_url})
 
 
 class ParsedSpecs(BaseModel):
@@ -111,17 +91,6 @@ class ParsedSpecs(BaseModel):
     screen_size_inches: float | None = None
     battery_health: str | None = None
     operating_system: str | None = None
-
-
-class NanoReviewComparison(BaseModel):
-    """PRD §8 ``nanoreview_comparison`` block (filled by the Scoring Engine)."""
-
-    model_config = ConfigDict(frozen=True)
-
-    cpu_score: float | None = None
-    gpu_score: float | None = None
-    combined_performance_score: float | None = None
-    confidence: ComparisonConfidence = "pending"
 
 
 class RawListing(BaseModel):
@@ -162,12 +131,12 @@ class RawListing(BaseModel):
 class Listing(BaseModel):
     """Normalized laptop listing — PRD §8 Listing Data Model.
 
-    Field names and nesting mirror the §8 JSON example exactly:
+    Field names and nesting mirror the §8 JSON example:
     ``price``/``currency``/``negotiable``, ``category``, ``status``,
     ``seller_rating``, ``images_count``, ``description``, ``raw_attributes``,
-    ``parsed_specs`` (nested :class:`ParsedSpecs`), ``nanoreview_comparison``
-    (:class:`NanoReviewComparison`), ``price_history``, ``first_seen_at`` /
-    ``last_seen_at``.
+    ``parsed_specs`` (nested :class:`ParsedSpecs`), ``price_history``,
+    ``first_seen_at`` / ``last_seen_at``. Fields of older saved listings that
+    are gone (``nanoreview_comparison``) are ignored on load.
 
     Multi-source additions (architecture pivot): every listing carries its
     marketplace ``source`` id ("olx_ba", "ekupi_ba", "laptopi_ba", "ebay_com").
@@ -226,10 +195,6 @@ class Listing(BaseModel):
     # Raw source attributes preserved verbatim (PRD §8 "raw_attributes")
     raw_attributes: dict[str, str] = Field(default_factory=dict)
 
-    # Benchmark comparison filled by the Scoring Engine (PRD §8)
-    nanoreview_comparison: NanoReviewComparison = Field(
-        default_factory=NanoReviewComparison
-    )
     price_history: list[PriceObservation] = Field(default_factory=list)
 
     # Context flags (PRD §6.2 edge cases)
@@ -296,10 +261,12 @@ class ScoreResult(BaseModel):
     final_score: float = Field(ge=0.0, le=100.0)
     components: list[ComponentScore] = Field(default_factory=list)
     filter_outcome: FilterOutcome
-    nanoreview_cpu_score: float | None = None
-    nanoreview_gpu_score: float | None = None
+    cpu_score: float | None = None
+    gpu_score: float | None = None
     performance_score: float | None = None      # CPU and GPU combined (PRD §10.3)
-    hardware_data_source: Literal["nanoreview", "cache", "offline_table", "heuristic", "none"] = "none"
+    #: Least exact origin of the hardware scores: a model the benchmark table
+    #: lists, an estimate from its family, or none.
+    hardware_data_source: Literal["offline_table", "heuristic", "none"] = "none"
     confidence: float = Field(default=1.0, ge=0.0, le=1.0)
     explanation: str = ""
     scored_at: datetime

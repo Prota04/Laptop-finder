@@ -404,10 +404,10 @@ def test_ram_generation(kind, gen):
      "Ryzen AI 9 HX 370", "Apple M1", "M4 Max", "Apple M5"],
 )
 def test_every_named_integrated_gpu_has_a_benchmark(cpu):
-    from src.services.nanoreview_fallbacks import lookup_internal_score
+    from src.services.hardware_benchmarks import benchmark_score
 
     built_in = sn.integrated_gpu(sn.normalize_cpu(cpu))
-    match = lookup_internal_score("gpu", built_in.canonical)
+    match = benchmark_score("gpu", built_in.canonical)
     assert match is not None and match.tier == "exact", built_in.canonical
 
 

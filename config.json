@@ -62,24 +62,6 @@
       "BA"
     ]
   },
-  "nanoreview": {
-    "enabled": true,
-    "base_url": "https://nanoreview.net",
-    "use_cache": true,
-    "cache_directory": "cache/nanoreview",
-    "cpu_cache_ttl_days": 365,
-    "gpu_cache_ttl_days": 365,
-    "laptop_cache_ttl_days": 30,
-    "request_delay_seconds": 3.0,
-    "timeout_seconds": 20.0,
-    "max_new_lookups_per_run": 20,
-    "stop_on_block": true,
-    "fallback_to_internal_benchmarks": true,
-    "score_normalization": {
-      "scale_min": 0.0,
-      "scale_max": 100.0
-    }
-  },
   "scoring": {
     "default_profile": "Best Value Laptop",
     "missing_spec_confidence_penalty": 0.15,
@@ -131,8 +113,8 @@
         "condition": 6.33,
         "distance": 9.04,
         "freshness": 0.0,
-        "nanoreview_cpu_score": 13.57,
-        "nanoreview_gpu_score": 17.18,
+        "cpu_score": 13.57,
+        "gpu_score": 17.18,
         "price_value": 28.93,
         "ram": 15.91,
         "storage": 9.04
@@ -159,8 +141,8 @@
       "weights": {
         "distance": 9.09,
         "price_value": 27.27,
-        "nanoreview_cpu_score": 18.18,
-        "nanoreview_gpu_score": 31.82,
+        "cpu_score": 18.18,
+        "gpu_score": 31.82,
         "ram": 4.55,
         "storage": 4.55,
         "condition": 4.55
@@ -187,7 +169,7 @@
       "weights": {
         "distance": 9.09,
         "price_value": 40.91,
-        "nanoreview_cpu_score": 22.73,
+        "cpu_score": 22.73,
         "ram": 9.09,
         "storage": 9.09,
         "condition": 9.09

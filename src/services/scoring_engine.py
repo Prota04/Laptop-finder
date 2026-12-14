@@ -5,7 +5,7 @@ objects against a :class:`~src.config.SearchProfile`.
 
 Contract
 --------
-``score_listings(listings, profile, nanoreview_provider=None, app_config=None)
+``score_listings(listings, profile, hardware_provider=None, app_config=None)
 -> ScoringResult``
 
 Pipeline per listing:
@@ -16,16 +16,17 @@ Pipeline per listing:
    mode only ads from inside its places pass, in ``area`` mode also ads within
    ``radius_km`` of the nearest place's centre.
 2. **Component scores** (§11.2), each 0–100 or ``None`` when unknown:
-   price_value, nanoreview_cpu_score, nanoreview_gpu_score, ram, storage,
+   price_value, cpu_score, gpu_score, ram, storage,
    condition, freshness, and distance when a location is configured.
-   CPU/GPU come from the injected *provider* only (cache-only protocol; the
-   engine itself never performs lookups).
+   CPU/GPU come from the injected *provider* only (in a check, the built-in
+   benchmark table, :mod:`src.services.hardware_benchmarks`).
 3. **Weighted score** (§11.3) using profile weights. Missing components
    have their weight redistributed proportionally across known components.
 4. **Confidence** (§11.7): starts from the parser-supplied listing confidence
    and is reduced for every missing component / unknown hardware, using the
    penalties configured in ``app_config.scoring``, and a little for hardware
-   scores that are estimates rather than NanoReview figures (§6.6).
+   hardware scores, as the benchmark table's figures are approximations
+   (§6.6): less for a model it lists than for an estimate.
 5. **Final score**: the weighted score, shrunk when confidence is low. At or
    above ``scoring.full_trust_confidence`` it is kept whole; below, it falls in
    step with confidence to ``scoring.zero_confidence_score_factor`` of itself
@@ -53,7 +54,7 @@ Integration notes (reported minimal deviations from the task text):
   native currency is not BAM/EUR are skipped as unpriceable until the
   multi-source FX wiring lands.
 * Providers answer on the internal 0–100 scale, either as a number or as a
-  Module-4 :class:`HardwareScore`.
+  :class:`~src.services.hardware_benchmarks.BenchmarkMatch`.
 * Sponsored exclusion is default per PRD §6.2; profiles cannot opt in because
   the frozen config model has no sponsored field (see
   ``score_listings(allow_sponsored=...)``).
@@ -84,8 +85,8 @@ BAM_TO_EUR_PEG = 1.0 / 1.95583
 #: Weight keys accepted in profile weights (mirrors config.WEIGHT_COMPONENTS).
 COMPONENT_WEIGHT_KEYS: tuple[str, ...] = (
     "price_value",
-    "nanoreview_cpu_score",
-    "nanoreview_gpu_score",
+    "cpu_score",
+    "gpu_score",
     "ram",
     "storage",
     "condition",
@@ -96,8 +97,8 @@ COMPONENT_WEIGHT_KEYS: tuple[str, ...] = (
 #: Sensible defaults when a profile omits components entirely (task §5).
 DEFAULT_WEIGHTS: dict[str, float] = {
     "price_value": 35.0,
-    "nanoreview_cpu_score": 20.0,
-    "nanoreview_gpu_score": 15.0,
+    "cpu_score": 20.0,
+    "gpu_score": 15.0,
     "ram": 10.0,
     "storage": 10.0,
     "condition": 5.0,
@@ -138,7 +139,7 @@ def _aware(dt: datetime | None) -> datetime | None:
 
 
 # --------------------------------------------------------------------------- #
-# Provider protocol (Module 4 seam — cache-only; no network here)
+# Provider protocol (no lookups happen in the engine itself)
 # --------------------------------------------------------------------------- #
 
 
@@ -146,8 +147,9 @@ class ScoreProvider(Protocol):
     """Anything that can answer "what is the 0–100 performance score of this
     normalized hardware name?"  Returns ``None`` when unknown.
 
-    Implementations may also return a Module-4 ``HardwareScore`` object or an
-    ``(score, source_url)`` tuple — the engine normalizes all shapes.
+    Implementations may also return a ``BenchmarkMatch`` (anything with
+    ``score`` and ``tier``) or an ``(score, source_url)`` tuple — the engine
+    normalizes all shapes.
     """
 
     def get_cpu_score(self, name: str) -> float | None: ...  # pragma: no cover
@@ -179,13 +181,14 @@ def _extract_score(value: Any) -> tuple[float | None, str | None]:
     return round(min(max(raw, 0.0), 100.0), 1), url
 
 
-#: Confidence lost per hardware score that is an estimate (PRD §6.6).
-_ESTIMATE_PENALTY = {"medium": 0.05, "low": 0.10}
+#: Confidence lost per hardware score from the benchmark table, by its tier
+#: (PRD §6.6): a listed model, or an estimate from its family.
+_ESTIMATE_PENALTY = {"exact": 0.05, "family": 0.10}
 
 
 def _estimate_penalty(reply: Any) -> float:
-    """Penalty for a ``HardwareScore`` NanoReview did not supply itself."""
-    return _ESTIMATE_PENALTY.get(getattr(reply, "confidence", None) or "", 0.0)
+    """Penalty for an approximate score (a plain number counts as exact data)."""
+    return _ESTIMATE_PENALTY.get(getattr(reply, "tier", None) or "", 0.0)
 
 
 # --------------------------------------------------------------------------- #
@@ -610,11 +613,11 @@ class ScoringEngine:
     def __init__(
         self,
         profile: SearchProfile,
-        nanoreview_provider: Any | None = None,
+        hardware_provider: Any | None = None,
         app_config: Any | None = None,
     ) -> None:
         self.profile = profile
-        self.provider = nanoreview_provider
+        self.provider = hardware_provider
         self.fx: ExchangeRatesConfig | None = getattr(app_config, "exchange_rates", None)
         scoring_cfg = getattr(app_config, "scoring", None)
         self.missing_spec_penalty = float(
@@ -663,19 +666,21 @@ class ScoringEngine:
 
     # -- hardware ------------------------------------------------------------ #
 
-    def _hardware_score(self, kind: str, name: str | None) -> tuple[float | None, float]:
-        """Return (score, confidence penalty for an estimated score)."""
+    def _hardware_score(self, kind: str, name: str | None) -> tuple[float | None, float, str | None]:
+        """Return (score, confidence penalty for an approximate score, its tier)."""
         if not name or self.provider is None:
-            return None, 0.0
+            return None, 0.0, None
         getter = getattr(self.provider, f"get_{kind}_score", None)
         if callable(getter):
             reply = getter(name)
         elif callable(self.provider):
             reply = self.provider(kind, name)
         else:
-            return None, 0.0
+            return None, 0.0, None
         score, _url = _extract_score(reply)
-        return score, _estimate_penalty(reply) if score is not None else 0.0
+        if score is None:
+            return None, 0.0, None
+        return score, _estimate_penalty(reply), getattr(reply, "tier", None)
 
     # -- main entry ----------------------------------------------------------- #
 
@@ -730,8 +735,8 @@ class ScoringEngine:
         for listing in eligible:
             price_eur = _listing_effective_eur(listing)
             components, flags = self._component_scores(listing, price_eur, lo_eur, hi_eur, clock)
-            cpu_s = components["nanoreview_cpu_score"]
-            gpu_s = components["nanoreview_gpu_score"]
+            cpu_s = components["cpu_score"]
+            gpu_s = components["gpu_score"]
             perf = self._performance_score(cpu_s, gpu_s)
 
             if mode == "performance_per_price" and (
@@ -789,13 +794,13 @@ class ScoringEngine:
         now: datetime,
     ) -> tuple[dict[str, float | None], dict[str, Any]]:
         specs = listing.parsed_specs
-        cpu_s, cpu_penalty = self._hardware_score("cpu", specs.cpu.normalized_name)
-        gpu_s, gpu_penalty = self._hardware_score("gpu", specs.gpu.normalized_name)
+        cpu_s, cpu_penalty, cpu_tier = self._hardware_score("cpu", specs.cpu.normalized_name)
+        gpu_s, gpu_penalty, gpu_tier = self._hardware_score("gpu", specs.gpu.normalized_name)
         fresh_raw = _freshness_raw(listing.posted_at, now)
         comps: dict[str, float | None] = {
             "price_value": _price_score(price_eur, lo, hi),
-            "nanoreview_cpu_score": cpu_s,
-            "nanoreview_gpu_score": gpu_s,
+            "cpu_score": cpu_s,
+            "gpu_score": gpu_s,
             "ram": _ram_score(specs.ram_gb, specs.ram_type, specs.ram_speed_mts),
             "storage": _storage_score(specs.storage_gb, specs.storage_type),
             "condition": _condition_score(listing.condition),
@@ -806,6 +811,8 @@ class ScoringEngine:
             "unknown_freshness": fresh_raw is None,
             "cpu_estimated": cpu_penalty,
             "gpu_estimated": gpu_penalty,
+            "cpu_tier": cpu_tier,
+            "gpu_tier": gpu_tier,
         }
         if self.location is not None:
             where = self.location.locate(listing)
@@ -850,7 +857,7 @@ class ScoringEngine:
 
         conf = float(listing.confidence)
         for key in missing:
-            if key in ("nanoreview_cpu_score", "nanoreview_gpu_score"):
+            if key in ("cpu_score", "gpu_score"):
                 conf -= self.unknown_hw_penalty
             else:
                 conf -= self.missing_spec_penalty
@@ -859,7 +866,7 @@ class ScoringEngine:
         if price_eur is None and "price_value" not in missing:
             conf -= self.missing_spec_penalty
         for kind in ("cpu", "gpu"):
-            if f"nanoreview_{kind}_score" in self.weights:
+            if f"{kind}_score" in self.weights:
                 conf -= flags.get(f"{kind}_estimated", 0.0)
         conf = round(min(max(conf, 0.0), 1.0), 3)
         final = round(weighted * self.trust_factor(conf), 1)
@@ -900,8 +907,8 @@ class ScoringEngine:
         else:
             why.append("No numeric price; kept as price-on-request (price score 0).")
 
-        cpu_source = "an offline estimate" if flags.get("cpu_estimated") else "NanoReview"
-        gpu_source = "an offline estimate" if flags.get("gpu_estimated") else "NanoReview"
+        cpu_source = "an estimate from similar models" if flags.get("cpu_tier") == "family" else "the benchmark table"
+        gpu_source = "an estimate from similar models" if flags.get("gpu_tier") == "family" else "the benchmark table"
 
         cpu_specs = listing.parsed_specs.cpu
         if cpu_specs.inferred_from and cpu_specs.normalized_name:
@@ -909,9 +916,13 @@ class ScoringEngine:
             why.append(
                 f"CPU not named in the ad: {cpu_specs.normalized_name}, {how} {cpu_specs.inferred_from}."
             )
-        cpu = comps.get("nanoreview_cpu_score")
+        cpu = comps.get("cpu_score")
         if cpu is None:
-            why.append("CPU benchmark unknown — NanoReview score missing.")
+            if listing.parsed_specs.cpu.normalized_name:
+                why.append(f"CPU benchmark unknown: {listing.parsed_specs.cpu.normalized_name} "
+                           "is not in the benchmark table.")
+            else:
+                why.append("CPU benchmark unknown: the ad does not name the CPU.")
         elif cpu >= 70:
             why.append(f"CPU score is strong according to {cpu_source}.")
         elif cpu < 40:
@@ -919,7 +930,7 @@ class ScoringEngine:
         else:
             why.append(f"CPU score is acceptable according to {cpu_source}.")
 
-        gpu = comps.get("nanoreview_gpu_score")
+        gpu = comps.get("gpu_score")
         gpu_specs = listing.parsed_specs.gpu
         if gpu_specs.inferred_from and gpu_specs.normalized_name:
             why.append(
@@ -1005,7 +1016,7 @@ class ScoringEngine:
 def score_listings(
     listings: Sequence[Listing],
     profile: SearchProfile,
-    nanoreview_provider: Any | None = None,
+    hardware_provider: Any | None = None,
     app_config: Any | None = None,
     *,
     mode: str | None = None,
@@ -1015,11 +1026,11 @@ def score_listings(
 ) -> ScoringResult:
     """Score and rank ``listings`` for ``profile`` (pure, offline, deterministic).
 
-    See module docstring for modes and integration notes. ``nanoreview_provider``
-    must be cache-only (protocol :class:`ScoreProvider`); the engine never
-    touches the network itself.
+    See module docstring for modes and integration notes. ``hardware_provider``
+    answers hardware scores (protocol :class:`ScoreProvider`); the engine
+    itself looks nothing up.
     """
-    engine = ScoringEngine(profile, nanoreview_provider=nanoreview_provider, app_config=app_config)
+    engine = ScoringEngine(profile, hardware_provider=hardware_provider, app_config=app_config)
     return engine.score(
         listings,
         mode=mode,

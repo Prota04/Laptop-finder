@@ -1,6 +1,6 @@
 """Shared test doubles for Module 8 (Scheduler / Pipeline Orchestrator).
 
-No network, no real OLX/NanoReview/Telegram, no disk DB unless a test opts
+No network, no real OLX/Telegram, no disk DB unless a test opts
 into temporary SQLite via :class:`src.storage.database.Storage`.
 """
 
@@ -146,44 +146,6 @@ class FakeAdapter(BaseSourceAdapter):
         return result
 
 
-class FakeNanoReviewService:
-    """Cache-first style service stub with injectable behaviour.
-
-    ``mode``:
-      - ``"ok"``    : resolve_* returns score dicts.
-      - ``"empty"`` : resolves with ``score=None`` (no data available).
-      - ``"boom"``  : raises on every lookup (resilience test).
-    """
-
-    def __init__(self, mode: str = "ok", cpu_score: float = 65.0, gpu_score: float = 55.0):
-        self.mode = mode
-        self.cpu_score = cpu_score
-        self.gpu_score = gpu_score
-        self.reset_calls = 0
-        self.lookup_calls: list[tuple[str, str]] = []
-
-    def reset_run_budget(self) -> None:
-        self.reset_calls += 1
-
-    async def resolve_cpu(self, cpu: Any) -> dict[str, Any] | None:
-        name = getattr(cpu, "normalized_name", "") or ""
-        self.lookup_calls.append(("cpu", name))
-        if self.mode == "boom":
-            raise RuntimeError("nanoreview down")
-        if self.mode == "empty":
-            return {"kind": "cpu", "query_name": name, "score": None}
-        return {"kind": "cpu", "query_name": name, "score": self.cpu_score}
-
-    async def resolve_gpu(self, gpu: Any) -> dict[str, Any] | None:
-        name = getattr(gpu, "normalized_name", "") or ""
-        self.lookup_calls.append(("gpu", name))
-        if self.mode == "boom":
-            raise RuntimeError("nanoreview down")
-        if self.mode == "empty":
-            return {"kind": "gpu", "query_name": name, "score": None}
-        return {"kind": "gpu", "query_name": name, "score": self.gpu_score}
-
-
 class RaisingScoreProviderFactory:
     """score_provider_factory seam that fails — scheduler must survive."""
 
@@ -196,7 +158,6 @@ class DictStorage:
 
     def __init__(self) -> None:
         self.listings: dict[tuple[str, str], dict[str, Any]] = {}
-        self.cache: dict[str, tuple[dict[str, Any], str]] = {}
         self.scores: list[Any] = []
         self.run_logs: list[Any] = []
         self.notified: set[str] = set()
@@ -239,11 +200,6 @@ class DictStorage:
             self.listings[k]["status"] = "inactive"
         return len(stale)
 
-    def cache_get(self, key: str) -> Any:
-        return self.cache.get(key)
-
-    def cache_put(self, key: str, kind: str, query: str, payload: dict) -> None:
-        self.cache[key] = (payload, "2026-11-03T00:00:00+00:00")
 
     def save_score(self, result: Any, source: str = "olx_ba") -> None:
         self.scores.append(result)

@@ -43,8 +43,8 @@ class TestRunProgress:
         p.start("search", 5, total_is_bound=True)
         p.advance(5)
         p.start("save")
-        # search is 25 of 25 + 150 + 5 x 2 quick seconds
-        assert p.fraction == pytest.approx(25 / 185)
+        # search is 25 of 25 + 150 + 4 x 2 quick seconds
+        assert p.fraction == pytest.approx(25 / 183)
 
     def test_never_goes_back_when_steps_turn_out_shorter(self):
         p = progress()
@@ -68,7 +68,7 @@ class TestRunProgress:
             look()
         p.drop(6)  # blocked: the rest will not be read
         look()
-        for key in ("benchmarks", "scoring", "alerts"):
+        for key in ("scoring", "alerts"):
             p.start(key)
             look()
         assert seen == sorted(seen)
@@ -76,9 +76,9 @@ class TestRunProgress:
 
     def test_skipped_steps_count_as_done_without_weight(self):
         p = progress()
-        p.start("benchmarks")  # search, save and ad pages never ran
+        p.start("scoring")  # search, save and ad pages never ran
         snap = p.snapshot(T0)
-        assert snap["step_number"] == 4 and snap["label"] == "Looking up benchmarks"
+        assert snap["step_number"] == 4 and snap["label"] == "Scoring"
         assert p.fraction == 0.0  # all the weight left is in steps still to do
 
     def test_detail_text(self):
@@ -97,8 +97,8 @@ class TestRunProgress:
 
     def test_starting_the_current_step_again_sets_its_total(self):
         p = progress()
-        p.start("benchmarks")
-        p.start("benchmarks", 40)
+        p.start("scoring")
+        p.start("scoring", 40)
         p.advance(10)
         assert p.snapshot(T0)["detail"] == "10 of 40"
 
@@ -141,7 +141,7 @@ def scheduler_with(base_config_dict, storage, adapter, sched_ref):
     data["profiles"] = [{
         "name": "Best Value Laptop", "active": True,
         "filters": {"price_min": 1000, "price_max": 2500},
-        "weights": {"price_value": 50, "nanoreview_cpu_score": 50},
+        "weights": {"price_value": 50, "cpu_score": 50},
     }]
     sched = PipelineScheduler(AppConfig.model_validate(data), storage,
                               adapter_factory=lambda sc: adapter, now_fn=lambda: T0)

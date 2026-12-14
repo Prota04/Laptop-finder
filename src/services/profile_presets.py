@@ -85,8 +85,8 @@ PRESETS: tuple[Preset, ...] = (
             "exclude_damaged": True, "max_listing_age_hours": 240,
         },
         weights={
-            "price_value": 28.93, "nanoreview_gpu_score": 17.18, "ram": 15.91,
-            "nanoreview_cpu_score": 13.57, "storage": 9.04, "distance": 9.04, "condition": 6.33,
+            "price_value": 28.93, "gpu_score": 17.18, "ram": 15.91,
+            "cpu_score": 13.57, "storage": 9.04, "distance": 9.04, "condition": 6.33,
         },
     ),
     _preset(
@@ -100,7 +100,7 @@ PRESETS: tuple[Preset, ...] = (
             "exclude_damaged": True, "max_listing_age_hours": 168,
         },
         weights={
-            "price_value": 40.91, "nanoreview_cpu_score": 22.73, "ram": 9.09,
+            "price_value": 40.91, "cpu_score": 22.73, "ram": 9.09,
             "storage": 9.09, "condition": 9.09, "distance": 9.09,
         },
     ),
@@ -117,7 +117,7 @@ PRESETS: tuple[Preset, ...] = (
             "exclude_damaged": True, "max_listing_age_hours": 168,
         },
         weights={
-            "price_value": 40, "nanoreview_cpu_score": 25, "condition": 15,
+            "price_value": 40, "cpu_score": 25, "condition": 15,
             "distance": 10, "ram": 5, "storage": 5,
         },
     ),
@@ -132,7 +132,7 @@ PRESETS: tuple[Preset, ...] = (
             "exclude_damaged": True, "max_listing_age_hours": 168,
         },
         weights={
-            "price_value": 35, "nanoreview_cpu_score": 25, "condition": 15,
+            "price_value": 35, "cpu_score": 25, "condition": 15,
             "ram": 10, "storage": 10, "distance": 5,
         },
     ),
@@ -147,7 +147,7 @@ PRESETS: tuple[Preset, ...] = (
             "exclude_damaged": True, "max_listing_age_hours": 240,
         },
         weights={
-            "nanoreview_cpu_score": 30, "ram": 25, "price_value": 25,
+            "cpu_score": 30, "ram": 25, "price_value": 25,
             "storage": 10, "condition": 5, "distance": 5,
         },
     ),
@@ -163,7 +163,7 @@ PRESETS: tuple[Preset, ...] = (
             "max_listing_age_hours": 72,
         },
         weights={
-            "nanoreview_gpu_score": 31.82, "price_value": 27.27, "nanoreview_cpu_score": 18.18,
+            "gpu_score": 31.82, "price_value": 27.27, "cpu_score": 18.18,
             "distance": 9.09, "ram": 4.55, "storage": 4.55, "condition": 4.55,
         },
     ),
@@ -179,7 +179,7 @@ PRESETS: tuple[Preset, ...] = (
             "max_listing_age_hours": 120,
         },
         weights={
-            "nanoreview_gpu_score": 35, "price_value": 25, "nanoreview_cpu_score": 20,
+            "gpu_score": 35, "price_value": 25, "cpu_score": 20,
             "ram": 10, "storage": 5, "condition": 5,
         },
     ),
@@ -195,7 +195,7 @@ PRESETS: tuple[Preset, ...] = (
             "exclude_damaged": True, "max_listing_age_hours": 240,
         },
         weights={
-            "nanoreview_cpu_score": 25, "nanoreview_gpu_score": 20, "ram": 20,
+            "cpu_score": 25, "gpu_score": 20, "ram": 20,
             "price_value": 20, "storage": 10, "condition": 5,
         },
     ),
@@ -210,7 +210,7 @@ PRESETS: tuple[Preset, ...] = (
             "exclude_damaged": True, "max_listing_age_hours": 240,
         },
         weights={
-            "price_value": 35, "nanoreview_cpu_score": 30, "ram": 15,
+            "price_value": 35, "cpu_score": 30, "ram": 15,
             "storage": 10, "condition": 10,
         },
     ),
@@ -226,7 +226,7 @@ PRESETS: tuple[Preset, ...] = (
             "exclude_damaged": True, "max_listing_age_hours": 168,
         },
         weights={
-            "nanoreview_cpu_score": 35, "price_value": 30, "nanoreview_gpu_score": 25, "ram": 10,
+            "cpu_score": 35, "price_value": 30, "gpu_score": 25, "ram": 10,
         },
     ),
 )

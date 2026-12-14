@@ -3,7 +3,7 @@
 Concrete :class:`~src.sources.base.BaseSourceAdapter` for ``https://www.olx.ba``.
 Responsibility boundary: this adapter *only* fetches raw laptop listings and
 extracts whatever the search-result cards expose. It does NOT normalize specs,
-does NOT call the SpecNormalizer/NanoReview services, and does NOT score deals —
+does NOT call the SpecNormalizer, does NOT look up benchmarks, does NOT score deals —
 that is the Parser's job downstream.
 
 Everything OLX-site-specific lives here:

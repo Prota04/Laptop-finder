@@ -1,7 +1,7 @@
 """FastAPI web dashboard application factory (Module 10A + 11).
 
 PRD §14: a simple server-rendered dashboard showing active search profiles,
-latest scored deals (with NanoReview CPU/GPU scores, age, confidence and
+latest scored deals (with CPU/GPU benchmark scores, age, confidence and
 source links), run logs and a settings summary.
 
 Module 11 adds mutation endpoints for the config editor (profile CRUD,

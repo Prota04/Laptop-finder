@@ -7,7 +7,6 @@ Module 2 of the implementation order. Responsibilities:
   detection via a normalized fingerprint (title+price+location+seller).
 * Price history tracking + change detection (new listing / price drop / raise).
 * Score snapshot persistence (for dashboard/history queries).
-* NanoReview cache table (hardware benchmark results with fetched_at for TTL).
 * Notification log (prevents re-notifying; supports cooldown queries).
 * Run logs (PRD §18) capped at ``max_recent_runs``.
 
@@ -41,7 +40,7 @@ logger = logging.getLogger(__name__)
 #: A new table needs no new version: CREATE TABLE IF NOT EXISTS adds it, and
 #: older code that does not know it still opens the database (ad_details,
 #: held_alerts).
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 _TABLES_SQL = """
 CREATE TABLE IF NOT EXISTS listings (
@@ -94,8 +93,8 @@ CREATE TABLE IF NOT EXISTS scores (
     profile_name        TEXT NOT NULL,
     final_score         REAL NOT NULL,
     confidence          REAL NOT NULL DEFAULT 1.0,
-    nanoreview_cpu_score REAL,
-    nanoreview_gpu_score REAL,
+    cpu_score           REAL,                          -- v6: was nanoreview_cpu_score
+    gpu_score           REAL,                          -- v6: was nanoreview_gpu_score
     hardware_data_source TEXT,
     explanation         TEXT NOT NULL DEFAULT '',
     components_json     TEXT NOT NULL DEFAULT '[]',
@@ -103,15 +102,6 @@ CREATE TABLE IF NOT EXISTS scores (
     performance_score   REAL,                          -- v5
     is_current          INTEGER NOT NULL DEFAULT 1,    -- v5: 0 = superseded
     FOREIGN KEY(source, listing_id) REFERENCES listings(source, listing_id) ON DELETE CASCADE
-);
-
-CREATE TABLE IF NOT EXISTS nanoreview_cache (
-    cache_key   TEXT PRIMARY KEY,
-    kind        TEXT NOT NULL,             -- 'cpu' | 'gpu' | 'laptop'
-    query       TEXT NOT NULL,             -- normalized hardware name
-    data_json   TEXT NOT NULL,
-    fetched_at  TEXT NOT NULL,
-    hits        INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS notifications (
@@ -272,8 +262,22 @@ class Storage:
         Up to v2, ``listing_id`` alone identified a listing and the child
         tables referred to it; SQLite cannot alter either, so those tables are
         rebuilt with all their rows. Otherwise only columns are missing. Rows
-        from before multi-source support belong to 'olx_ba'.
+        from before multi-source support belong to 'olx_ba'. Up to v5, the
+        hardware scores were named after NanoReview and its lookups had a
+        cache table.
         """
+        scores = [r["name"] for r in cur.execute("PRAGMA table_info(scores)")]
+        for kind in ("cpu", "gpu"):
+            if f"nanoreview_{kind}_score" in scores and f"{kind}_score" not in scores:
+                cur.execute(f"ALTER TABLE scores RENAME COLUMN nanoreview_{kind}_score TO {kind}_score")
+            if "components_json" in scores:  # the score parts saved with each score
+                cur.execute(
+                    "UPDATE scores SET components_json = replace(components_json, ?, ?) "
+                    "WHERE instr(components_json, ?) > 0",
+                    (f'"nanoreview_{kind}_score"', f'"{kind}_score"', f'"nanoreview_{kind}_score"'),
+                )
+        cur.execute("DROP TABLE IF EXISTS nanoreview_cache")
+
         tables = ("listings", "price_history", "scores", "notifications")
         with contextlib.closing(sqlite3.connect(":memory:")) as ref:
             ref.executescript(_TABLES_SQL)
@@ -777,13 +781,13 @@ class Storage:
                 conn.execute(
                     """INSERT INTO scores (
                         source, listing_id, profile_name, final_score, confidence,
-                        nanoreview_cpu_score, nanoreview_gpu_score, performance_score,
+                        cpu_score, gpu_score, performance_score,
                         hardware_data_source, explanation, components_json, scored_at
                     ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (
                         *key, result.final_score,
-                        result.confidence, result.nanoreview_cpu_score,
-                        result.nanoreview_gpu_score, result.performance_score,
+                        result.confidence, result.cpu_score,
+                        result.gpu_score, result.performance_score,
                         result.hardware_data_source,
                         result.explanation, components, scored_at,
                     ),
@@ -840,44 +844,6 @@ class Storage:
                 (profile_name, max(1, min(limit, 100))),
             ).fetchall()
         return [dict(r) for r in rows]
-
-    # ------------------------------------------------------------------ #
-    # NanoReview cache (table-level; service logic comes in Module 4)
-    # ------------------------------------------------------------------ #
-
-    def cache_get(self, cache_key: str) -> tuple[dict[str, Any], str] | None:
-        """Return ``(payload, fetched_at_iso)`` or ``None`` on miss."""
-        conn = self._require_conn()
-        with self._lock:
-            row = conn.execute(
-                "SELECT data_json, fetched_at FROM nanoreview_cache WHERE cache_key = ?",
-                (cache_key,),
-            ).fetchone()
-            if row is None:
-                return None
-            conn.execute(
-                "UPDATE nanoreview_cache SET hits = hits + 1 WHERE cache_key = ?",
-                (cache_key,),
-            )
-        return json.loads(row["data_json"]), row["fetched_at"]
-
-    def cache_put(self, cache_key: str, kind: str, query: str, payload: dict[str, Any]) -> None:
-        conn = self._require_conn()
-        try:
-            with self._lock, conn:
-                conn.execute(
-                    """INSERT INTO nanoreview_cache (cache_key, kind, query, data_json, fetched_at)
-                       VALUES (?,?,?,?,?)
-                       ON CONFLICT(cache_key) DO UPDATE SET
-                           data_json=excluded.data_json, fetched_at=excluded.fetched_at""",
-                    (
-                        cache_key, kind, query,
-                        json.dumps(payload, ensure_ascii=False, default=str),
-                        _utcnow_iso(),
-                    ),
-                )
-        except sqlite3.Error as exc:
-            raise StorageError(f"cache_put({cache_key}) failed: {exc}") from exc
 
     # ------------------------------------------------------------------ #
     # Notification log

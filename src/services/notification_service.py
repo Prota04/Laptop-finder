@@ -15,8 +15,8 @@ Responsibilities (PRD §21.8)
   per listing unless the price changes", §"Price drops on an existing
   listing").
 * **Message formatting** — :func:`src.utils.formatters.format_notification_message`
-  renders the PRD §13 layout (title, price+currency, deal score, NanoReview
-  CPU/GPU scores, reason, location, link, event type, matched profile).
+  renders the PRD §13 layout (title, price+currency, deal score, CPU/GPU
+  benchmark scores, reason, location, link, event type, matched profile).
 * **Channel delivery** — ``console`` (project logger) and ``telegram``
   (httpx against the Bot API; credentials resolved from env-var *names* via
   ``TelegramChannelConfig.resolve_credentials``, never stored in config).

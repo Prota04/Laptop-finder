@@ -25,7 +25,6 @@
       <tr><th>Currency / timezone</th><td>{{ summary.currency }} / {{ summary.timezone }}</td></tr>
       <tr><th>Location</th><td>{{ summary.location }}</td></tr>
       <tr><th>Default profile</th><td>{{ summary.default_profile }}</td></tr>
-      <tr><th>NanoReview lookups</th><td>{{ yes_no(summary.nanoreview_enabled) }}</td></tr>
       <tr><th>Database</th><td class="meta" style="word-break:break-all">{{ summary.database_path }}</td></tr>
     </tbody></table>
   </section>
@@ -35,7 +34,7 @@
     <table class="kv"><tbody>
       <tr><th>Enabled</th><td>{{ yes_no(summary.notification.enabled) }}</td></tr>
       <tr><th>Minimum score</th><td class="num" style="text-align:left">{{ summary.notification.minimum_score }}</td></tr>
-      <tr><th>Min CPU / GPU benchmark</th><td class="num" style="text-align:left">{{ summary.notification.minimum_nanoreview_cpu_score if summary.notification.minimum_nanoreview_cpu_score is not none else '—' }} / {{ summary.notification.minimum_nanoreview_gpu_score if summary.notification.minimum_nanoreview_gpu_score is not none else '—' }}</td></tr>
+      <tr><th>Min CPU / GPU benchmark</th><td class="num" style="text-align:left">{{ summary.notification.minimum_cpu_score if summary.notification.minimum_cpu_score is not none else '—' }} / {{ summary.notification.minimum_gpu_score if summary.notification.minimum_gpu_score is not none else '—' }}</td></tr>
       <tr><th>Only new listings</th><td>{{ yes_no(summary.notification.notify_only_new_listings) }}</td></tr>
       <tr><th>Price drops</th><td>{{ yes_no(summary.notification.notify_price_drops) }} <span class="meta">from {{ summary.notification.min_price_drop_percent }}%</span></td></tr>
       <tr><th>Max per run / cooldown</th><td class="num" style="text-align:left">{{ summary.notification.max_notifications_per_run }} / {{ summary.notification.cooldown_hours }} h</td></tr>

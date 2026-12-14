@@ -1,7 +1,7 @@
 """Unit tests for Module 8: Scheduler / Pipeline Orchestrator (PRD §21.7).
 
 Fully offline: fake adapters, in-memory DictStorage or temporary SQLite,
-fake NanoReview service and fake notifiers. No network, no real OLX,
+and fake notifiers. No network, no real OLX,
 no Telegram, no persistent DB.
 """
 
@@ -34,7 +34,6 @@ from tests.fakes.scheduler_fakes import (
     DictStorage,
     FailingNotifier,
     FakeAdapter,
-    FakeNanoReviewService,
     RaisingScoreProviderFactory,
     RecordingNotifier,
     bam_to_eur,
@@ -60,7 +59,7 @@ def profile_dict(**overrides) -> dict:
         "filters": {"price_max": 900},
         "weights": {
             "price_value": 40,
-            "nanoreview_cpu_score": 20,
+            "cpu_score": 20,
             "ram": 15,
             "storage": 15,
             "condition": 10,
@@ -110,12 +109,11 @@ def two_raw() -> list:
 
 
 def scheduler_for(cfg: AppConfig, storage, *, adapters=None, notifier=None,
-                  nr=None, score_provider_factory=None) -> PipelineScheduler:
+                  score_provider_factory=None) -> PipelineScheduler:
     factory = adapter_map_factory(adapters or {})
     return PipelineScheduler(
         cfg,
         storage,
-        nanoreview_service=nr,
         adapter_factory=factory,
         notifier=notifier,
         score_provider_factory=score_provider_factory,
@@ -448,42 +446,37 @@ async def test_missing_listings_marked_inactive(base_config_dict):
 
 
 # --------------------------------------------------------------------------- #
-# (g) NanoReview resilience
+# (g) Hardware scores from the benchmark table
 # --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio
-async def test_nanoreview_boom_does_not_crash_run(base_config_dict):
-    cfg = make_app_cfg(base_config_dict)
-    storage = DictStorage()
-    nr = FakeNanoReviewService(mode="boom")
-    sched = scheduler_for(cfg, storage,
-                          adapters={"olx_ba": FakeAdapter(listings=two_raw())},
-                          nr=nr,
-                          score_provider_factory=provider_map({}))  # cache stays empty
+async def test_a_check_scores_hardware_from_the_benchmark_table(base_config_dict):
+    from src.services.hardware_benchmarks import benchmark_score
 
+    sched = scheduler_for(make_app_cfg(base_config_dict), DictStorage(),
+                          adapters={"olx_ba": FakeAdapter(listings=two_raw())})
     result = await sched.run_once()
-
-    assert nr.reset_calls == 1
-    assert result.finished_at is not None
-    assert any("nanoreview warm-up incomplete" in w for w in result.warnings)
-    assert result.scored_count == 2  # scoring still ran
-    scored = result.profile_results[0].scored[0]
-    assert scored.component_scores["nanoreview_cpu_score"] is None
-    assert scored.confidence < 0.9  # reduced confidence (missing hw penalty)
+    scored = {sl.listing.listing_id: sl for pr in result.profile_results for sl in pr.scored}
+    for listing_id, cpu in (("L1", "Intel Core i5-8350U"), ("L2", "Intel Core i5-8250U")):
+        assert scored[listing_id].component_scores["cpu_score"] == benchmark_score("cpu", cpu).score
 
 
-@pytest.mark.asyncio
-async def test_nanoreview_empty_scores_still_completes(base_config_dict):
-    cfg = make_app_cfg(base_config_dict)
-    storage = DictStorage()
-    sched = scheduler_for(cfg, storage,
-                          adapters={"olx_ba": FakeAdapter(listings=two_raw())},
-                          nr=FakeNanoReviewService(mode="empty"),
-                          score_provider_factory=provider_map({}))
-    result = await sched.run_once()
-    assert result.finished_at is not None
-    assert result.scored_count == 2
+def test_the_table_provider_says_where_scores_come_from():
+    from src.services.scheduler import _HardwareScores
+
+    provider = _HardwareScores()
+    assert provider.get_cpu_score("Mystery Chip 9000") is None
+
+    def listing(cpu: str | None, gpu: str | None = None) -> Listing:
+        return make_listing(cpu_name=cpu, gpu_name=gpu)
+
+    assert provider.provenance(listing("Intel Core i5-8250U")) == "offline_table"   # listed
+    assert provider.provenance(listing("Intel Core i5-1334U")) == "heuristic"       # estimated
+    assert provider.provenance(listing("Intel Core i5-8250U", "Intel Core i5-1334U Graphics")) in (
+        "offline_table", "heuristic")
+    assert provider.provenance(listing("Mystery Chip 9000")) == "none"
+    assert provider.provenance(listing(None)) == "none"
 
 
 @pytest.mark.asyncio
@@ -496,40 +489,7 @@ async def test_score_provider_factory_failure_degrades_to_none(base_config_dict)
     result = await sched.run_once()
     assert result.scored_count == 2  # engine redistributes missing weights
     hw = result.profile_results[0].scored[0].component_scores
-    assert hw["nanoreview_cpu_score"] is None and hw["nanoreview_gpu_score"] is None
-
-
-@pytest.mark.asyncio
-async def test_cache_only_provider_reads_storage_cache(base_config_dict):
-    cfg = make_app_cfg(base_config_dict)
-    storage = DictStorage()
-    storage.cache_put("cpu::intel core i5-8350u", "cpu", "Intel Core i5-8350u",
-                      {"kind": "cpu", "query_name": "Intel Core i5-8350U", "score": 65.0})
-    sched = scheduler_for(cfg, storage, adapters={"olx_ba": FakeAdapter(listings=two_raw())})
-    result = await sched.run_once()
-    scored = {sl.listing.listing_id: sl for pr in result.profile_results for sl in pr.scored}
-    assert scored["L1"].component_scores["nanoreview_cpu_score"] == pytest.approx(65.0)
-    assert scored["L2"].component_scores["nanoreview_cpu_score"] is None  # different CPU, miss
-
-
-@pytest.mark.asyncio
-async def test_nanoreview_warmup_populates_cache_for_scoring(base_config_dict):
-    """End-to-end seam: injected service resolves names -> scheduler persists
-    them into the storage cache -> the default cache-only provider reads them
-    back during scoring."""
-    cfg = make_app_cfg(base_config_dict)
-    storage = DictStorage()
-    nr = FakeNanoReviewService(mode="ok", cpu_score=65.0, gpu_score=55.0)
-    sched = scheduler_for(cfg, storage,
-                          adapters={"olx_ba": FakeAdapter(listings=two_raw())},
-                          nr=nr)  # no score_provider_factory -> _CacheScoreProvider
-
-    result = await sched.run_once()
-
-    assert ("cpu::intel core i5-8350u" in dict(storage.cache))
-    scored = {sl.listing.listing_id: sl for pr in result.profile_results for sl in pr.scored}
-    assert scored["L1"].component_scores["nanoreview_cpu_score"] == pytest.approx(65.0)
-    assert scored["L2"].component_scores["nanoreview_cpu_score"] == pytest.approx(65.0)
+    assert hw["cpu_score"] is None and hw["gpu_score"] is None
 
 
 # --------------------------------------------------------------------------- #
@@ -722,12 +682,9 @@ async def test_sequential_runs_after_completion_are_allowed(base_config_dict):
 
 @pytest.mark.asyncio
 async def test_sqlite_integration_scores_history_and_run_log(base_config_dict, tmp_path):
-    cfg = make_app_cfg(base_config_dict)
+    cfg = make_app_cfg(base_config_dict, notification={"minimum_score": 0.0})
     db = Storage(tmp_path / "deals.db")
     try:
-        db.cache_put("cpu::intel core i5-8350u", "cpu", "Intel Core i5-8350U",
-                     {"kind": "cpu", "query_name": "Intel Core i5-8350U", "score": 65.0,
-                      "confidence": "high"})
         sched = scheduler_for(cfg, db,
                               adapters={"olx_ba": FakeAdapter(listings=two_raw())},
                               notifier=RecordingNotifier(),
@@ -738,11 +695,13 @@ async def test_sqlite_integration_scores_history_and_run_log(base_config_dict, t
         assert result.errors == []
         rows = db.recent_runs(limit=5)
         assert rows and rows[0]["listings_new"] == 2
-        # score history saved for the L1 listing whose CPU was cached
+        # score history saved, with the CPU's score from the benchmark table
+        from src.services.hardware_benchmarks import benchmark_score
+
         hist = db.top_scores("Best Value Laptop", limit=10)
         l1_hist = [h for h in hist if h["listing_id"] == "L1" and h["source"] == "olx_ba"]
         assert l1_hist, f"L1 score not persisted: {hist}"
-        assert l1_hist[0]["nanoreview_cpu_score"] == pytest.approx(65.0)
+        assert l1_hist[0]["cpu_score"] == benchmark_score("cpu", "Intel Core i5-8350U").score
         # notification history written after send
         assert db.was_notified("L1") or db.was_notified("L2")
     finally:
@@ -1118,7 +1077,7 @@ async def test_minimum_hardware_score_is_respected(base_config_dict):
     for minimum, expected in ((60.0, 1), (70.0, 0)):
         cfg = make_app_cfg(
             base_config_dict,
-            notification={"minimum_score": 0.0, "minimum_nanoreview_cpu_score": minimum},
+            notification={"minimum_score": 0.0, "minimum_cpu_score": minimum},
         )
         result = await scheduler_for(
             cfg, DictStorage(),
@@ -1156,45 +1115,15 @@ async def test_repost_of_an_announced_ad_is_not_announced_again(base_config_dict
 
 
 @pytest.mark.asyncio
-async def test_hardware_scores_of_the_real_service_reach_the_scorer(base_config_dict, db):
-    from src.services.nanoreview_service import HardwareScore
-
-    class Service(FakeNanoReviewService):
-        async def resolve_cpu(self, cpu):
-            return HardwareScore(
-                kind="cpu", query_name=cpu.normalized_name, score=41.0,
-                source="internal_benchmark", confidence="low",
-            )
+async def test_hardware_scores_and_their_origin_are_saved(base_config_dict, db):
+    from src.services.hardware_benchmarks import benchmark_score
 
     cfg = make_app_cfg(base_config_dict)
-    sched = sqlite_scheduler(cfg, db, [make_raw_listing("L1", "ThinkPad T480", 600)])
-    sched.nanoreview_service = Service(mode="empty")
-    result = await sched.run_once()
-    assert result.profile_results[0].scored[0].component_scores["nanoreview_cpu_score"] == 41.0
+    await sqlite_scheduler(cfg, db, [make_raw_listing("L1", "ThinkPad T480", 600)]).run_once()
     stored = db.top_scores("Best Value Laptop")[0]
-    assert stored["nanoreview_cpu_score"] == 41.0
-    assert stored["hardware_data_source"] == "heuristic"
-
-
-@pytest.mark.asyncio
-async def test_one_failed_lookup_does_not_stop_the_others(base_config_dict):
-    class Flaky(FakeNanoReviewService):
-        async def resolve_cpu(self, cpu):
-            if "8350" in cpu.normalized_name:
-                raise RuntimeError("down")
-            return await super().resolve_cpu(cpu)
-
-    result = await scheduler_for(
-        make_app_cfg(base_config_dict), DictStorage(),
-        adapters={"olx_ba": FakeAdapter(listings=two_raw())}, nr=Flaky(),
-    ).run_once()
-    scores = {
-        sl.listing.listing_id: sl.component_scores["nanoreview_cpu_score"]
-        for sl in result.profile_results[0].scored
-    }
-    assert scores["L1"] is None
-    assert any(v == 65.0 for v in scores.values()) or scores["L2"] is None
-    assert any("warm-up incomplete" in w for w in result.warnings)
+    match = benchmark_score("cpu", "Intel Core i5-8350U")
+    assert stored["cpu_score"] == match.score
+    assert stored["hardware_data_source"] == ("offline_table" if match.tier == "exact" else "heuristic")
 
 
 @pytest.mark.asyncio
@@ -1498,26 +1427,15 @@ async def test_rescore_waits_for_a_running_check(base_config_dict, db):
 
 
 @pytest.mark.asyncio
-async def test_rescore_takes_hardware_scores_from_the_offline_table_not_the_network(base_config_dict, db):
-    import httpx
-
-    from src.services.nanoreview_service import NanoReviewService
-
-    def no_network(request):
-        raise AssertionError(f"network call: {request.url}")
-
+async def test_rescore_scores_hardware_from_the_benchmark_table(base_config_dict, db):
     cfg = make_app_cfg(base_config_dict)
     scheduler = sqlite_scheduler(cfg, db, two_raw())
-    await scheduler.run_once()  # without a NanoReview service: no hardware scores
-    assert not any(s["nanoreview_cpu_score"] for s in db.top_scores("Best Value Laptop"))
-
-    scheduler.nanoreview_service = NanoReviewService(
-        cfg.nanoreview, db, client=httpx.AsyncClient(transport=httpx.MockTransport(no_network))
-    )
+    await scheduler.run_once()
+    first = {s["listing_id"]: (s["cpu_score"], s["hardware_data_source"]) for s in db.top_scores("Best Value Laptop")}
+    assert len(first) == 2 and all(cpu for cpu, _ in first.values())
     assert (await scheduler.rescore()).status == "success"
-    scores = db.top_scores("Best Value Laptop")
-    assert len(scores) == 2 and all(s["nanoreview_cpu_score"] for s in scores)
-    assert {s["hardware_data_source"] for s in scores} <= {"offline_table", "heuristic"}
+    again = {s["listing_id"]: (s["cpu_score"], s["hardware_data_source"]) for s in db.top_scores("Best Value Laptop")}
+    assert again == first
 
 
 # --------------------------------------------------------------------------- #

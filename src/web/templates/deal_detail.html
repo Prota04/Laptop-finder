@@ -47,7 +47,7 @@
                 {% if cpu.inferred_from %}<div class="meta">Not named in the ad: {{ 'taken from' if cpu.inferred_exact else 'assumed from' }} {{ cpu.inferred_from }}{% if cpu.raw %}; the ad says “{{ cpu.raw }}”{% endif %}</div>
                 {% elif cpu.raw and cpu.normalized_name and cpu.raw != cpu.normalized_name %}<div class="meta">Ad says “{{ cpu.raw }}”</div>{% endif %}
                 {% else %}<span class="missing">Not stated in the ad</span>{% endif %}</td>
-            <td class="slot-score">{{ bench(best.nanoreview_cpu_score if best else none, best.hardware_data_source if best else none) }}</td>
+            <td class="slot-score">{{ bench(best.cpu_score if best else none, best.hardware_data_source if best else none) }}</td>
           </tr>
           <tr>
             <td class="slot-name micro">Graphics</td>
@@ -58,7 +58,7 @@
                   {%- if gpu.inferred_from %} · not named in the ad: taken from {{ gpu.inferred_from }}
                   {%- elif gpu.from_cpu %} · built into the CPU; the ad does not name it{% endif %}</div>
                 {% else %}<span class="missing">Not stated in the ad</span>{% endif %}</td>
-            <td class="slot-score">{{ bench(best.nanoreview_gpu_score if best else none, best.hardware_data_source if best else none) }}</td>
+            <td class="slot-score">{{ bench(best.gpu_score if best else none, best.hardware_data_source if best else none) }}</td>
           </tr>
           <tr>
             <td class="slot-name micro">Memory</td>
@@ -137,7 +137,7 @@
       {% endif %}
       <div class="panel-body meta" style="border-top:1px solid var(--border)">
         Performance {{ hardware_score(s.performance_score, s.hardware_data_source) }}
-        · hardware data: {{ {'offline_table': 'offline benchmark table (~ marks an estimate)', 'heuristic': 'estimated from a similar model (~)', 'nanoreview': 'NanoReview', 'cache': 'NanoReview (cached)', 'none': 'none found'}.get(s.hardware_data_source, s.hardware_data_source or 'none found') }}
+        · hardware data: {{ {'offline_table': 'benchmark table (~ marks an estimate)', 'heuristic': 'estimated from a similar model (~)', 'none': 'none found'}.get(s.hardware_data_source, s.hardware_data_source or 'none found') }}
         · scored {{ s.scored_at|local_time }}
       </div>
     </section>

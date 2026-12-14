@@ -291,8 +291,8 @@ def filter_summary(filters: Any) -> list[str]:
 #: Display names of the scoring components (config.WEIGHT_COMPONENTS).
 COMPONENT_LABELS = {
     "price_value": "Price value",
-    "nanoreview_cpu_score": "CPU benchmark",
-    "nanoreview_gpu_score": "GPU benchmark",
+    "cpu_score": "CPU benchmark",
+    "gpu_score": "GPU benchmark",
     "ram": "Memory",
     "storage": "Storage",
     "condition": "Condition",

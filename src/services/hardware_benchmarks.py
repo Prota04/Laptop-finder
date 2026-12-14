@@ -1,22 +1,20 @@
-"""Offline internal benchmark table (PRD §6.6 fallback tier 3, §21.5).
+"""Built-in hardware benchmark table: every CPU and GPU score comes from here.
 
-Hardcoded baseline scores for hardware commonly seen on olx.ba laptop listings.
-Used ONLY when NanoReview data is unavailable: no cache entry, network error,
-rate limit, or blocked host. Scores are on our internal 0-100 performance scale
-(roughly "relative multi-core / graphics rank vs. the mobile fleet circa 2020-
-2024"), curated from public NanoReview-style rankings. They are approximations
-by design — every result sourced here is flagged ``source="internal_benchmark"``
-so the Scoring Engine can lower deal confidence accordingly (PRD §6.6, §12).
+Hardcoded scores for hardware commonly seen on olx.ba laptop listings, on a
+0-100 performance scale (roughly "relative multi-core / graphics rank vs. the
+mobile fleet circa 2020-2024"), curated from public benchmark rankings. They
+are approximations by design, so the Scoring Engine lowers a deal's
+confidence a little for each (PRD §6.6, §12): less for a listed model than
+for an estimate.
 
 Two lookup layers per kind (cpu/gpu):
 
-  * ``*_EXACT_SCORES`` — known model numbers; high-quality approximation.
+  * ``*_EXACT_SCORES`` — known model numbers (tier ``exact``).
   * an estimate from the family, generation and power class ("core i5", 11th
-    gen, H-series …), so unseen-but-recognizable chips still get a sane figure.
-    An old i7 must come out below a newer i5 (PRD §3.2, §10).
+    gen, H-series …), so unseen-but-recognizable chips still get a sane figure
+    (tier ``family``). An old i7 must come out below a newer i5 (PRD §3.2, §10).
 
-The table intentionally contains NO network code and NO scoring logic — it is
-pure data plus two pure lookup functions, keeping it trivially testable.
+Pure data plus pure lookup functions: no network, no scoring logic.
 """
 
 from __future__ import annotations
@@ -27,18 +25,18 @@ from typing import Literal
 
 __all__ = [
     "HardwareKind",
-    "FallbackMatch",
+    "BenchmarkMatch",
     "CPU_EXACT_SCORES",
     "GPU_EXACT_SCORES",
-    "lookup_internal_score",
+    "benchmark_score",
 ]
 
 HardwareKind = Literal["cpu", "gpu"]
 
 
 @dataclass(frozen=True)
-class FallbackMatch:
-    """A hit in the offline table."""
+class BenchmarkMatch:
+    """A hit in the benchmark table."""
 
     score: float                 # internal 0-100 performance scale
     matched_key: str             # key that produced the score (audit trail)
@@ -496,13 +494,12 @@ def _estimate_gpu(low: str) -> tuple[float, str] | None:
     return None
 
 
-def lookup_internal_score(kind: HardwareKind, name: str | None) -> FallbackMatch | None:
-    """Look up an approximate 0-100 score for ``name`` in the offline table.
+def benchmark_score(kind: HardwareKind, name: str | None) -> BenchmarkMatch | None:
+    """An approximate 0-100 score for ``name``, or ``None`` when it is not
+    recognized (the scoring engine then treats the part as unknown).
 
     Tier "exact": the model is listed. Tier "family": estimated from its family,
-    generation and power class. Returns ``None`` when the name is not
-    recognized — the caller must then flag ``confidence="unavailable"`` (PRD
-    §6.6). Never raises.
+    generation and power class. Never raises.
     """
     if not name or not name.strip():
         return None
@@ -511,10 +508,10 @@ def lookup_internal_score(kind: HardwareKind, name: str | None) -> FallbackMatch
     exact = CPU_EXACT_SCORES if kind == "cpu" else GPU_EXACT_SCORES
     key = _cpu_key(low) if kind == "cpu" else _gpu_key(low)
     if key is not None and key in exact:
-        return FallbackMatch(score=exact[key], matched_key=key, tier="exact")
+        return BenchmarkMatch(score=exact[key], matched_key=key, tier="exact")
 
     estimate = _estimate_cpu(low) if kind == "cpu" else _estimate_gpu(low)
     if estimate is None:
         return None
     score, matched = estimate
-    return FallbackMatch(score=round(max(0.0, min(score, 100.0)), 1), matched_key=matched, tier="family")
+    return BenchmarkMatch(score=round(max(0.0, min(score, 100.0)), 1), matched_key=matched, tier="family")

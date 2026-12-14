@@ -391,7 +391,7 @@ def pipeline(base_config_dict, storage, adapter, *, pages_per_run=30, price_max=
     data["profiles"] = [{
         "name": "Best Value Laptop", "active": True,
         "filters": {"price_min": 1000, "price_max": price_max},
-        "weights": {"price_value": 50, "nanoreview_cpu_score": 50},
+        "weights": {"price_value": 50, "cpu_score": 50},
     }]
     cfg = AppConfig.model_validate(data)
     return PipelineScheduler(cfg, storage, adapter_factory=lambda sc: adapter, now_fn=lambda: NOW)

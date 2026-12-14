@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -16,7 +17,7 @@ from src.models.domain import (
     RunLogEntry,
     ScoreResult,
 )
-from src.storage.database import Storage, StorageError, normalize_fingerprint
+from src.storage.database import SCHEMA_VERSION, Storage, StorageError, normalize_fingerprint
 
 
 def make_listing(
@@ -270,6 +271,49 @@ class TestMigration:
             assert [p.price_bam for p in store.get_price_history("12345")] == [700.0, 650.0]
 
 
+class TestV5Migration:
+    """Up to v5 the hardware scores were named after NanoReview, whose
+    lookups (since removed) had a cache table."""
+
+    def test_columns_are_renamed_and_the_cache_table_dropped(self, tmp_path) -> None:
+        import sqlite3
+
+        path = tmp_path / "v5.db"
+        with Storage(path) as store:
+            store.upsert_listing(make_listing())
+            store.save_score(ScoreResult(
+                listing_id="12345", profile_name="P", final_score=80.0,
+                filter_outcome=FilterOutcome(profile_name="P", passed=True),
+                components=[ComponentScore(key="cpu_score", weight_pct=30, value=55, evidence=""),
+                            ComponentScore(key="ram", weight_pct=70, value=80, evidence="")],
+                cpu_score=55.0, gpu_score=14.0, hardware_data_source="heuristic",
+                scored_at=datetime(2026, 11, 3, 12, 0, tzinfo=timezone.utc),
+            ))
+        old = sqlite3.connect(path)
+        old.execute("ALTER TABLE scores RENAME COLUMN cpu_score TO nanoreview_cpu_score")
+        old.execute("ALTER TABLE scores RENAME COLUMN gpu_score TO nanoreview_gpu_score")
+        old.execute("UPDATE scores SET components_json = replace(components_json, "
+                    "'\"cpu_score\"', '\"nanoreview_cpu_score\"')")
+        assert "nanoreview_cpu_score" in old.execute("SELECT components_json FROM scores").fetchone()[0]
+        old.execute("CREATE TABLE nanoreview_cache (cache_key TEXT PRIMARY KEY, kind TEXT NOT NULL, "
+                    "query TEXT NOT NULL, data_json TEXT NOT NULL, fetched_at TEXT NOT NULL, "
+                    "hits INTEGER NOT NULL DEFAULT 0)")
+        old.execute("PRAGMA user_version = 5")
+        old.commit()
+        old.close()
+
+        with Storage(path) as store:
+            row = store.top_scores("P")[0]
+            assert (row["final_score"], row["cpu_score"], row["gpu_score"]) == (80.0, 55.0, 14.0)
+            assert [c["key"] for c in json.loads(row["components_json"])] == ["cpu_score", "ram"]
+            conn = store._conn  # noqa: SLF001 - white-box check
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            assert "nanoreview_cache" not in tables
+            columns = {r[1] for r in conn.execute("PRAGMA table_info(scores)")}
+            assert not {c for c in columns if "nanoreview" in c}
+            assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 6
+
+
 class TestScores:
     def _result(self, lid: str = "12345", score: float = 82.0) -> ScoreResult:
         return ScoreResult(
@@ -280,8 +324,8 @@ class TestScores:
                 ComponentScore(key="price_value", weight_pct=35, value=90, evidence="cheap"),
             ],
             filter_outcome=FilterOutcome(profile_name="Best Value Laptop", passed=True),
-            nanoreview_cpu_score=71.0,
-            hardware_data_source="cache",
+            cpu_score=71.0,
+            hardware_data_source="offline_table",
             explanation="Good deal because cheap.",
             scored_at=datetime(2026, 11, 3, 12, 0, tzinfo=timezone.utc),
         )
@@ -324,29 +368,6 @@ class TestScores:
     def test_score_fk_requires_listing(self, store) -> None:
         with pytest.raises(StorageError):
             store.save_score(self._result(lid="ghost"))
-
-
-class TestNanoReviewCacheTable:
-    def test_put_get_and_hit_count(self, store) -> None:
-        payload = {"score": 71.5, "source": "nanoreview"}
-        got = store.cache_get("cpu:intel-core-i5-8350u")
-        assert got is None
-        store.cache_put("cpu:intel-core-i5-8350u", "cpu", "Intel Core i5-8350U", payload)
-        data, fetched_at = store.cache_get("cpu:intel-core-i5-8350u")
-        assert data == payload
-        datetime.fromisoformat(fetched_at)  # parses
-        store.cache_get("cpu:intel-core-i5-8350u")
-        # hits incremented twice via the two gets above
-        row = store._conn.execute(  # noqa: SLF001 - white-box check
-            "SELECT hits FROM nanoreview_cache WHERE cache_key=?", ("cpu:intel-core-i5-8350u",)
-        ).fetchone()
-        assert row["hits"] == 2
-
-    def test_put_overwrites_refreshing_fetched_at(self, store) -> None:
-        store.cache_put("k", "gpu", "RTX 3050", {"score": 1})
-        store.cache_put("k", "gpu", "RTX 3050", {"score": 2})
-        data, _ = store.cache_get("k")
-        assert data["score"] == 2
 
 
 class TestNotificationLog:
