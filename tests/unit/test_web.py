@@ -998,3 +998,73 @@ async def test_profiles_pages_share_tabs(editor):
         assert 'aria-current="page">' in r.text
         for label in ("Your profiles", "Help me choose", "Premade profiles"):
             assert label in r.text, (path, label)
+
+
+# --------------------------------------------------------------------------- #
+# Deal digest settings
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.asyncio
+async def test_digest_settings_are_saved_and_shown(editor):
+    import json
+
+    from src.services import digest
+
+    client, app, path = editor
+    page = await client.get("/settings/general")
+    values = {k: v[0] for k, v in _submitted(page.text).items()}
+    assert (values["digest_frequency"], values["digest_hour"]) == ("off", "8")
+    assert "Next digest" not in page.text
+
+    form = {
+        **values, "digest_frequency": "weekly", "digest_weekday": "friday",
+        "digest_hour": "18", "digest_deals_per_profile": "3",
+    }
+    r = await client.post("/settings/general", data=form, follow_redirects=False)
+    assert r.status_code == 303
+    d = app.state.config.notification.digest
+    assert (d.frequency, d.weekday, d.hour, d.deals_per_profile) == ("weekly", "friday", 18, 3)
+    assert json.loads(path.read_text())["notification"]["digest"]["weekday"] == "friday"
+    # Other notification settings are kept.
+    assert app.state.config.notification.max_notifications_per_run == int(
+        values["max_notifications_per_run"]
+    )
+
+    app.state.storage.set_meta(digest.SENT_AT_KEY, "2026-12-11T17:05:00+00:00")
+    page = await client.get("/settings/general")
+    assert "Next digest: Friday " in page.text and ", 18:00." in page.text
+    assert "Last sent: Friday 11 December, 18:05." in page.text
+    summary = await client.get("/settings")
+    assert "Weekly, Friday 18:00, 3 deals per profile" in summary.text
+    assert "next: Friday " in summary.text
+
+
+@pytest.mark.asyncio
+async def test_bad_digest_settings_are_refused(editor):
+    client, app, path = editor
+    before = path.read_text(encoding="utf-8")
+    for form in (
+        {"digest_frequency": "hourly", "digest_hour": "8"},
+        {"digest_frequency": "daily", "digest_hour": "25"},
+        {"digest_frequency": "daily", "digest_deals_per_profile": "50"},
+    ):
+        r = await client.post("/settings/general", data=form)
+        assert r.status_code == 422
+        assert 'name="digest_frequency"' in r.text
+    assert app.state.config.notification.digest.frequency == "off"
+    assert path.read_text(encoding="utf-8") == before
+
+
+@pytest.mark.asyncio
+async def test_digest_note_when_alerts_are_off(storage, base_config_dict, write_config):
+    base_config_dict["notification"]["enabled"] = False
+    base_config_dict["notification"]["digest"] = {"frequency": "daily"}
+    app = create_app(
+        storage=storage, config=AppConfig.model_validate(base_config_dict),
+        config_path=write_config(base_config_dict),
+    )
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://x") as c:
+        page = await c.get("/settings/general")
+    assert "Alerts are switched off in config.json, so no digest is sent." in page.text
+    assert "Next digest" not in page.text

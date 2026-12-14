@@ -397,6 +397,24 @@ class TelegramChannelConfig(BaseModel):
 NotificationChannel = Literal["console", "telegram", "desktop", "email", "webhook"]
 _IMPLEMENTED_CHANNELS = ("console", "telegram")
 
+WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+Weekday = Literal["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+
+
+class DigestConfig(BaseModel):
+    """A daily or weekly message with each active profile's best deals still listed.
+
+    The first check at or after ``hour`` (in ``AppConfig.timezone``; on
+    ``weekday`` when weekly) sends it, on the alert channels.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    frequency: Literal["off", "daily", "weekly"] = "off"
+    hour: int = Field(default=8, ge=0, le=23)
+    weekday: Weekday = "monday"
+    deals_per_profile: int = Field(default=5, ge=1, le=10)
+
 
 class NotificationConfig(BaseModel):
     """Notification decision thresholds (PRD §14, §23 "notification")."""
@@ -415,6 +433,7 @@ class NotificationConfig(BaseModel):
     cooldown_hours: float = Field(default=24.0, ge=0)
     channels: list[NotificationChannel] = Field(default_factory=lambda: ["console"])
     telegram: TelegramChannelConfig = Field(default_factory=TelegramChannelConfig)
+    digest: DigestConfig = Field(default_factory=DigestConfig)
 
     @field_validator("channels")
     @classmethod
@@ -788,6 +807,7 @@ __all__ = [
     "ConfigError",
     "CustomsConfig",
     "DatabaseConfig",
+    "DigestConfig",
     "ExchangeRatesConfig",
     "LocationConfig",
     "LoggingConfig",
@@ -801,6 +821,7 @@ __all__ = [
     "SearchProfile",
     "SourceConfig",
     "TelegramChannelConfig",
+    "WEEKDAYS",
     "WEIGHT_COMPONENTS",
     "load_config",
     "save_config",

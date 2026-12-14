@@ -54,7 +54,9 @@ from ..config import AppConfig, SearchProfile, SourceConfig, load_config
 from ..models.domain import AdDetails, CpuSpecs, GpuSpecs, Listing, RunLogEntry, ScoreResult
 from ..sources.base import BaseSourceAdapter, FetchPlan, FetchResult
 from ..sources.olx_adapter import OlxAdapter
+from ..utils.formatters import format_deal_digest
 from ..utils.rate_limit import BlockedError, RateLimitExceeded
+from . import digest
 from .listing_parser import ListingParser, ParseError, ParseResult, parser_version
 from .nanoreview_service import HardwareScore
 from .best_case import ProfileBar, could_be_a_deal
@@ -217,6 +219,7 @@ class RunResult:
     deals_above_threshold: int = 0
     notification_candidates: list[NotificationCandidate] = field(default_factory=list)
     notifications_sent: int = 0
+    digest_sent: bool = False
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
@@ -528,6 +531,7 @@ class PipelineScheduler:
         # 9) Candidates + 11) send --------------------------------------------- #
         self._step("alerts")
         await self._notification_phase(r, fetched_keys, new_keys, drops, dry_run=r.dry_run)
+        await self._digest_phase(r)
 
         # 12) Older ads' pages, with what is left of the budget: they cannot
         # make an alert now, so they do not hold the alerts up. Their specs are
@@ -1392,6 +1396,74 @@ class PipelineScheduler:
             )
         except Exception as exc:  # defensive: the same alerts are owed next check
             r.warnings.append(f"held alerts not saved: {exc}")
+
+    # -- digest ---------------------------------------------------------------- #
+
+    async def _digest_phase(self, r: RunResult) -> None:
+        """Send the daily or weekly digest when its time has passed (``digest``)."""
+        get_meta = getattr(self.storage, "get_meta", None)
+        if r.dry_run or not callable(get_meta):
+            return
+        cfg = self.config.notification
+        now = self._now_fn()
+        try:
+            raw = get_meta(digest.DUE_AFTER_KEY)
+            due_after = datetime.fromisoformat(raw) if raw else None
+        except Exception as exc:  # defensive: the next check tries again
+            r.warnings.append(f"digest state could not be read: {exc}")
+            return
+        sending = cfg.enabled and cfg.digest.frequency != "off" and self.notifier is not None
+        if not sending or due_after is None:
+            # Nothing is owed while it is off: once turned on, the first
+            # digest comes at its next time, not with the next check.
+            self._save_digest_time(r, digest.DUE_AFTER_KEY, now)
+            return
+        tz = digest.zone(self.config.timezone)
+        if not digest.is_due(cfg.digest, now, tz, due_after):
+            return
+        if set(r.profiles_executed) != {p.name for p in self.config.active_profiles}:
+            r.warnings.append("the digest waits for a check that scores every profile")
+            return
+        send = getattr(self.notifier, "send_digest", None)
+        if not callable(send):
+            r.warnings.append("the notifier cannot send a digest")
+            self._save_digest_time(r, digest.DUE_AFTER_KEY, now)
+            return
+        sections = digest.pick_deals(
+            r.profile_results,
+            cfg.digest.deals_per_profile,
+            admit=lambda sl: not sl.listing.is_accessory_or_parts
+            and self._hardware_is_fast_enough(sl),
+        )
+        text = format_deal_digest(
+            sections, frequency=cfg.digest.frequency, when=now.astimezone(tz)
+        )
+        try:
+            outcome = dict(await _maybe_await(send(text)) or {})
+        except Exception as exc:
+            r.errors.append(f"digest not sent: {exc}")
+            log.error("digest error: %s", exc)
+            return
+        if not any(outcome.values()):
+            r.errors.append(
+                "no notification channel could deliver the digest; the next check tries again"
+            )
+            return
+        for channel, ok in outcome.items():
+            if not ok:
+                r.warnings.append(f"{channel} could not deliver the digest")
+        r.digest_sent = True
+        self._save_digest_time(r, digest.DUE_AFTER_KEY, now)
+        self._save_digest_time(r, digest.SENT_AT_KEY, now)
+
+    def _save_digest_time(self, r: RunResult, key: str, when: datetime) -> None:
+        save = getattr(self.storage, "set_meta", None)
+        if not callable(save):
+            return
+        try:
+            save(key, when.isoformat())
+        except Exception as exc:  # defensive: at worst a digest is sent twice
+            r.warnings.append(f"digest state not saved: {exc}")
 
     # -- notification rules (PRD §13, §16) ------------------------------------ #
 

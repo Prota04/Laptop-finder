@@ -254,6 +254,12 @@ travel or display-focused profile.
     "telegram": {
       "bot_token_env": "TELEGRAM_BOT_TOKEN",
       "chat_id_env": "TELEGRAM_CHAT_ID"
+    },
+    "digest": {
+      "frequency": "weekly",
+      "weekday": "monday",
+      "hour": 8,
+      "deals_per_profile": 5
     }
   }
 }
@@ -274,6 +280,28 @@ listed and still qualifies (a held alert whose ad was sold or fell below the
 alert score is dropped). The overview shows how many are waiting. Dry runs and
 switched-off alerts leave held alerts as they are. The `desktop`, `email` and `webhook` channels are accepted by
 the config but not implemented yet.
+
+#### Deal digest
+
+Besides alerts about new deals and price drops, the app can send a **digest**:
+one message, daily or weekly, with each active profile's best deals still
+listed (`deals_per_profile` of them, best first: score, price, title, place,
+when it was posted and the link). It is off by default (`"frequency": "off"`);
+set it under **Settings → General → Deal Digest**.
+
+- The first check at or after `hour` (in `timezone`; on `weekday` when weekly)
+  sends it, so it can come up to one check interval late. If the app was off at
+  that time, the next check sends one digest, not one for each missed day.
+- After turning it on, the first digest comes at its next time, not straight
+  away.
+- It uses the alert channels and the alert CPU/GPU minimums, and leaves out
+  accessory ads. A laptop that suits several profiles is listed under each.
+- It is not an alert: it writes no notification history, so it never stops a
+  later alert about the same laptop. Dry runs and switched-off alerts send no
+  digest. If no channel delivers it, the next check tries again; if a profile
+  could not be scored, it waits for a check that scores them all.
+- A long digest is cut to fit Telegram's message limit; the last line says how
+  many deals were left out.
 
 ### Location
 
@@ -375,7 +403,7 @@ reload, since the page's data is from before the check.
 | `/profiles/premade` | Every premade profile, marked when you already have one by that name. **Add and turn on** (POST `/profiles/premade/add`) copies one into the config; **Customize** opens it in the profile editor (`/settings/profiles/new?preset=…`). |
 | `/logs` | Recent runs with their status (`success`, `partial`, `failed`, …) and the warnings and errors each one reported. |
 | `/settings` | Summary of sources and notification thresholds. Secrets (Telegram token/chat id) are always masked. |
-| `/settings/profiles`, `/settings/general` | Editors for search profiles and general settings. Saved changes reach the running scheduler without a restart. |
+| `/settings/profiles`, `/settings/general` | Editors for search profiles and general settings (check interval, alert thresholds, deal digest, location). The digest section shows when the next digest goes and when the last one went. Saved changes reach the running scheduler without a restart. |
 | `/pipeline/run` (POST) | The **Run Check** button: starts one pipeline run in the background and returns to the page, which shows its progress. Refused while a check runs. |
 | `/pipeline/status` | JSON: whether a check is running, its progress, how the last one ended and the status strip's values. The page asks every second during a check, every 15 seconds otherwise. |
 
@@ -495,6 +523,7 @@ storage uses `tmp_path` SQLite databases, and schedulers use fake clocks.
 │   │   ├── scoring_engine.py   # Pure weighted scoring + explanations
 │   │   ├── profile_presets.py  # Premade profiles + the "help me choose" survey
 │   │   ├── notification_service.py        # Console/Telegram dispatch + dedupe
+│   │   ├── digest.py           # When the daily/weekly deal digest is due, and its deals
 │   │   └── notifier.py
 │   ├── storage/database.py     # Storage facade, schema v5 + migrations
 │   ├── utils/                  # formatters, logger, rate_limit, places (BiH cities)

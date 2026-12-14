@@ -246,6 +246,29 @@ class NotificationService:
             await self._send_to_channels(fresh, format_notification_digest(fresh), report)
         return report
 
+    async def send_digest(self, text: str) -> dict[str, bool]:
+        """Send the deal digest on every channel; whether each one delivered it.
+
+        A digest lists listings already known, so it writes no notification
+        history: it never stops a later alert about one of them.
+        """
+        outcome: dict[str, bool] = {}
+        for channel in self.channels:
+            try:
+                if channel == "console":
+                    log.info("deal digest:\n%s", text)
+                    ok = True
+                elif channel == "telegram":
+                    ok = await self._deliver_telegram(None, text)
+                else:
+                    log.warning("unsupported notification channel '%s'; skipped", channel)
+                    continue
+            except Exception as exc:  # channel isolation (PRD §17)
+                log.error("channel '%s' failed: %s", channel, exc)
+                ok = False
+            outcome[channel] = ok
+        return outcome
+
     def update_config(self, config: AppConfig) -> None:
         """Apply edited notification settings."""
         self._notif_cfg = config.notification

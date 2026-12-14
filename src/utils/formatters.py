@@ -11,7 +11,13 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Sequence
 
-__all__ = ["format_age", "format_notification_digest", "format_notification_message", "format_price"]
+__all__ = [
+    "format_age",
+    "format_deal_digest",
+    "format_notification_digest",
+    "format_notification_message",
+    "format_price",
+]
 
 
 def _fmt_num(value: float | int | None) -> str:
@@ -157,3 +163,78 @@ def format_notification_digest(candidates: Sequence[Any]) -> str:
             f"({drop}{getattr(cand, 'profile_name', '?')}) {getattr(listing, 'url', None) or ''}".strip(),
         ]
     return "\n".join(lines)
+
+
+#: Telegram's limit is 4096 characters; keep a margin.
+DIGEST_MAX_CHARS = 4000
+
+
+def _place(listing: Any, scored: Any) -> str | None:
+    """'Tuzla, 12 km away', 'Tuzla' or None."""
+    place = getattr(listing, "location", None)
+    if not place:
+        return None
+    km = getattr(scored, "distance_km", None)
+    if isinstance(km, (int, float)):
+        return f"{place}, at your location" if km < 1 else f"{place}, {km:.0f} km away"
+    return place
+
+
+def _digest_entry(rank: int, scored: Any, now: datetime | None) -> str:
+    listing = getattr(scored, "listing", None)
+    price = format_price(getattr(listing, "price", None), getattr(listing, "currency", None))
+    title = getattr(listing, "title", None) or "(untitled listing)"
+    lines = [f"{rank}. {_fmt_num(getattr(scored, 'final_score', None))}/100 · {price} · {title}"]
+    facts = [_place(listing, scored)]
+    posted = getattr(listing, "posted_at", None)
+    if posted is not None:
+        facts.append(f"posted {format_age(posted, now)}")
+    facts = [f for f in facts if f]
+    if facts:
+        lines.append("   " + " · ".join(facts))
+    url = getattr(listing, "url", None)
+    if url:
+        lines.append(f"   {url}")
+    return "\n".join(lines)
+
+
+def format_deal_digest(
+    sections: Sequence[Any],
+    *,
+    frequency: str,
+    when: datetime,
+    max_chars: int = DIGEST_MAX_CHARS,
+) -> str:
+    """The daily or weekly digest: each profile's best deals still listed.
+
+    ``sections`` hold ``profile_name`` and ``deals`` (scored listings, best
+    first). ``when`` is the local time it is sent. Deals that would make the
+    message longer than ``max_chars`` are left out and counted at the end.
+    """
+    kind = "Weekly" if frequency == "weekly" else "Daily"
+    head = f"{kind} digest: best laptop deals still listed\n{when:%A} {when.day} {when:%B %Y}"
+    if not sections:
+        return head + "\n\nNo active search profiles."
+    parts = [head]
+    length = len(head)
+    left_out = 0
+    room = max_chars - 60  # space for the "left out" line
+    for section in sections:
+        deals = list(getattr(section, "deals", []))
+        name = getattr(section, "profile_name", "?")
+        block = name if deals else f"{name}\nNothing listed fits this profile right now."
+        if left_out or length + len(block) + 2 > room:
+            left_out += len(deals)
+            continue
+        parts.append(block)
+        length += len(block) + 2
+        for rank, scored in enumerate(deals, 1):
+            entry = _digest_entry(rank, scored, when)
+            if left_out or length + len(entry) + 2 > room:
+                left_out += 1
+                continue
+            parts.append(entry)
+            length += len(entry) + 2
+    if left_out:
+        parts.append(f"…and {left_out} more; the dashboard lists them all.")
+    return "\n\n".join(parts)

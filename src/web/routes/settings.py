@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 from fastapi import APIRouter, Request
+
+from src.services import digest
 
 router = APIRouter()
 
@@ -11,6 +15,15 @@ _MASK = "***masked***"
 
 def _mask(value: str | None) -> str:
     return _MASK if value else "(not set)"
+
+
+def _digest_text(config) -> str:
+    """'Weekly, Monday 08:00, 5 deals per profile' or 'Off'."""
+    d = config.notification.digest
+    if d.frequency == "off":
+        return "Off"
+    day = f"{d.weekday.capitalize()} " if d.frequency == "weekly" else ""
+    return f"{d.frequency.capitalize()}, {day}{d.hour:02d}:00, {d.deals_per_profile} deals per profile"
 
 
 @router.get("/settings")
@@ -55,6 +68,12 @@ async def settings_page(request: Request):
                 "max_notifications_per_run": n.max_notifications_per_run,
                 "cooldown_hours": n.cooldown_hours,
                 "channels": list(n.channels),
+                "digest": _digest_text(config),
+                "digest_schedule": digest.schedule(
+                    config,
+                    getattr(request.app.state, "storage", None),
+                    datetime.now(timezone.utc),
+                ),
             },
             # Only env-var *names* + a configured yes/no flag are shown; the
             # actual token/chat id values are never rendered (PRD §20).
