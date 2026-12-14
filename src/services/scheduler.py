@@ -123,6 +123,8 @@ class NotificationCandidate:
     scored_listing: ScoredListing | None
     final_score: float
     reason_summary: str
+    #: For a price drop: the EUR price it fell from.
+    previous_price_eur: float | None = None
 
     def describe(self) -> str:
         price = self.listing.effective_price_eur
@@ -133,6 +135,15 @@ class NotificationCandidate:
             f"{self.final_score:.1f} for profile '{self.profile_name}': "
             f"{self.reason_summary}"
         )
+
+
+@dataclass(frozen=True)
+class _HeldAlert:
+    """An alert an earlier check owed but did not send (see ``held_alerts``)."""
+
+    event_type: str
+    old_price_eur: float | None
+    held_since: str  # ISO 8601
 
 
 @dataclass
@@ -1173,16 +1184,21 @@ class PipelineScheduler:
         dry_run: bool,
     ) -> None:
         cfg = self.config.notification
+        read = self._held_alerts(r)
+        held = read or {}
+        owed_new = {key for key, h in held.items() if h.event_type == "new_deal"}
         # Each listing is announced at most once, for the profile it suits best.
         best_by_key: dict[ListingKey, ScoredListing] = {}
         for pr in r.profile_results:
             for sl in pr.scored:
                 key = _key(sl.listing)
-                if key not in fetched_keys or sl.final_score < self._notify_threshold(sl.profile_name):
+                if key not in fetched_keys and key not in held:
+                    continue
+                if sl.final_score < self._notify_threshold(sl.profile_name):
                     continue
                 if key not in best_by_key or sl.final_score > best_by_key[key].final_score:
                     best_by_key[key] = sl
-        r.deals_above_threshold = len(best_by_key)
+        r.deals_above_threshold = sum(1 for key in best_by_key if key in fetched_keys)
 
         candidates: list[NotificationCandidate] = []
         for key, sl in best_by_key.items():
@@ -1191,9 +1207,12 @@ class PipelineScheduler:
             if not self._hardware_is_fast_enough(sl):
                 continue
             threshold = self._notify_threshold(sl.profile_name)
-            old_eur, new_eur = drops.get(key, (0.0, 0.0))
+            drop = drops.get(key)
+            if drop is None and key in held and held[key].old_price_eur:
+                drop = (held[key].old_price_eur, sl.listing.effective_price_eur or 0.0)
+            old_eur, new_eur = drop or (0.0, 0.0)
             pct = (old_eur - new_eur) / old_eur * 100.0 if old_eur else 0.0
-            if key in drops and cfg.notify_price_drops and pct >= cfg.min_price_drop_percent:
+            if drop is not None and cfg.notify_price_drops and pct >= cfg.min_price_drop_percent:
                 if self._drop_alert_is_recent(sl.listing):
                     continue
                 event = "price_drop"
@@ -1201,17 +1220,20 @@ class PipelineScheduler:
                     f"price dropped {pct:.1f}% (was ~{old_eur:.0f} EUR); score "
                     f"{sl.final_score:.1f} >= {threshold:.0f}"
                 )
-            elif key in new_keys or not cfg.notify_only_new_listings:
+            elif key in new_keys or key in owed_new or not cfg.notify_only_new_listings:
                 if self._already_notified(sl.listing):
                     log.info("already notified about %s:%s", *key)
                     continue
                 event = "new_deal"
+                is_new = key in new_keys or key in owed_new
                 reason = (
-                    f"{'new listing' if key in new_keys else 'listing'} above score threshold "
+                    f"{'new listing' if is_new else 'listing'} above score threshold "
                     f"({sl.final_score:.1f} >= {threshold:.0f})"
                 )
             else:
                 continue
+            if key in held:
+                reason += ", held over from an earlier check"
             candidates.append(
                 NotificationCandidate(
                     event_type=event,
@@ -1220,39 +1242,58 @@ class PipelineScheduler:
                     scored_listing=sl,
                     final_score=sl.final_score,
                     reason_summary=" ".join([f"{reason}.", *sl.reasons]),
+                    previous_price_eur=old_eur if event == "price_drop" else None,
                 )
             )
 
         candidates.sort(key=lambda c: c.final_score, reverse=True)
         cap = cfg.max_notifications_per_run
-        if len(candidates) > cap:
-            r.warnings.append(
-                f"notification candidates trimmed from {len(candidates)} "
-                f"to per-run cap {cap}"
-            )
-            candidates = candidates[:cap]
+        over_cap, candidates = candidates[cap:], candidates[:cap]
         r.notification_candidates = candidates
 
-        if not candidates:
-            return
-        if dry_run:
-            log.info("dry-run: %d notification candidate(s) NOT sent", len(candidates))
-            return
-        if not cfg.enabled:
-            log.info("notifications disabled; %d candidate(s) not sent", len(candidates))
-            return
-        if self.notifier is None:
+        undelivered = await self._deliver(r, candidates, dry_run=dry_run)
+        if over_cap:
             r.warnings.append(
-                "notification candidates generated but no notifier configured"
+                f"{len(over_cap)} alert(s) over the per-run cap of {cap}"
+                + ("; held for the next check" if undelivered is not None else "")
             )
-            return
+        # Only a check that sends alerts changes which ones are owed.
+        if undelivered is not None and read is not None:
+            self._save_held(r, held, candidates, [*over_cap, *undelivered])
+
+    async def _deliver(
+        self, r: RunResult, candidates: Sequence[NotificationCandidate], *, dry_run: bool
+    ) -> list[NotificationCandidate] | None:
+        """Send the candidates; return those no channel delivered.
+
+        ``None`` when this check sends nothing at all: a dry run, alerts
+        switched off or no notifier.
+        """
+        cfg = self.config.notification
+        if dry_run:
+            if candidates:
+                log.info("dry-run: %d notification candidate(s) NOT sent", len(candidates))
+            return None
+        if not cfg.enabled:
+            if candidates:
+                log.info("notifications disabled; %d candidate(s) not sent", len(candidates))
+            return None
+        if self.notifier is None:
+            if candidates:
+                r.warnings.append(
+                    "notification candidates generated but no notifier configured"
+                )
+            return None
+        if not candidates:
+            return []
 
         batch = getattr(self.notifier, "notify_batch", None)
         if cfg.batch_notifications and callable(batch):
-            await self._send(r, batch, candidates, candidates)
-        else:
-            for cand in candidates:
-                await self._send(r, self._dispatch_notification, cand, [cand])
+            return await self._send(r, batch, candidates, candidates)
+        undelivered: list[NotificationCandidate] = []
+        for cand in candidates:
+            undelivered += await self._send(r, self._dispatch_notification, cand, [cand])
+        return undelivered
 
     async def _send(
         self,
@@ -1260,26 +1301,97 @@ class PipelineScheduler:
         dispatch: Callable[[Any], Any],
         payload: Any,
         candidates: Sequence[NotificationCandidate],
-    ) -> None:
+    ) -> list[NotificationCandidate]:
+        """Dispatch ``payload``; return the candidates no channel delivered."""
         names = ", ".join(f"{c.listing.source}:{c.listing.listing_id}" for c in candidates)
         try:
             outcome = await _maybe_await(dispatch(payload))
         except Exception as exc:
             r.errors.append(f"notifier failed for {names}: {exc}")
             log.error("notifier error: %s", exc)
-            return
+            return list(candidates)
         delivered = getattr(outcome, "sent_count", None)
         if delivered is None:  # a plain notifier, which keeps no history itself
             r.notifications_sent += len(candidates)
             for cand in candidates:
                 self._log_notification(cand)
-            return
+            return []
         r.notifications_sent += int(delivered)
-        if getattr(outcome, "failed", None):
+        failed = getattr(outcome, "failed", None)
+        if failed:
             r.errors.append(f"no notification channel could deliver {names}")
-        else:
-            for channel in getattr(outcome, "channels_failed", {}):
-                r.warnings.append(f"{channel} could not deliver {names}")
+            if isinstance(failed, (list, tuple)):
+                return [c for c in candidates if any(c is f for f in failed)]
+            return list(candidates)
+        for channel in getattr(outcome, "channels_failed", {}):
+            r.warnings.append(f"{channel} could not deliver {names}")
+        return []
+
+    # -- held alerts ----------------------------------------------------------- #
+
+    def _held_alerts(self, r: RunResult) -> dict[ListingKey, _HeldAlert] | None:
+        """Alerts earlier checks owed; ``None`` when they could not be read."""
+        getter = getattr(self.storage, "held_alerts", None)
+        if not callable(getter):
+            return {}
+        try:
+            return {
+                (row["source"], row["listing_id"]): _HeldAlert(
+                    event_type=row.get("event_type") or "new_deal",
+                    old_price_eur=row.get("old_price_eur"),
+                    held_since=row["held_since"],
+                )
+                for row in getter()
+            }
+        except Exception as exc:  # defensive: then they stay as they are
+            r.warnings.append(f"held alerts could not be read: {exc}")
+            return None
+
+    def _save_held(
+        self,
+        r: RunResult,
+        held: Mapping[ListingKey, _HeldAlert],
+        attempted: Sequence[NotificationCandidate],
+        owed: Sequence[NotificationCandidate],
+    ) -> None:
+        """Keep the alerts this check owed but did not send, for a later one.
+
+        A held alert that this check did not owe again is dropped: its ad no
+        longer qualifies, was announced or is gone. If a profile could not be
+        scored, though, held alerts could not all be judged, and only those
+        this check tried to send are replaced.
+        """
+        save = getattr(self.storage, "replace_held_alerts", None)
+        if not callable(save):
+            return
+        keep: dict[ListingKey, _HeldAlert] = {}
+        if set(r.profiles_executed) != {p.name for p in self.config.active_profiles}:
+            tried = {_key(c.listing) for c in attempted}
+            keep = {key: h for key, h in held.items() if key not in tried}
+        now = self._now_fn().isoformat()
+        for cand in owed:
+            key = _key(cand.listing)
+            before = held.get(key)
+            keep[key] = _HeldAlert(
+                event_type=cand.event_type,
+                old_price_eur=cand.previous_price_eur,
+                held_since=before.held_since if before is not None else now,
+            )
+        if keep == dict(held):
+            return
+        try:
+            save(
+                {
+                    "source": source,
+                    "listing_id": listing_id,
+                    "event_type": h.event_type,
+                    "old_price_eur": h.old_price_eur,
+                    "held_since": h.held_since,
+                }
+                for (source, listing_id), h in keep.items()
+            )
+        except Exception as exc:  # defensive: the same alerts are owed next check
+            r.warnings.append(f"held alerts not saved: {exc}")
 
     # -- notification rules (PRD §13, §16) ------------------------------------ #
 

@@ -854,6 +854,18 @@ async def test_every_page_shows_the_status_strip(client):
 
 
 @pytest.mark.asyncio
+async def test_dashboard_shows_alerts_held_for_the_next_check(client, storage):
+    r = await client.get("/")
+    assert "held for the next check" not in r.text
+    storage.replace_held_alerts([
+        {"source": "olx_ba", "listing_id": i, "held_since": "2026-11-03T12:00:00+00:00"}
+        for i in ("1", "2")
+    ])
+    r = await client.get("/")
+    assert "2 held for the next check" in r.text
+
+
+@pytest.mark.asyncio
 async def test_dashboard_counts_deals_at_alert_level(client, storage):
     _second_deal(storage, score=60.0)
     r = await client.get("/")

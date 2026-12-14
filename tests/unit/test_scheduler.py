@@ -929,6 +929,175 @@ async def test_batch_mode_sends_one_summary(base_config_dict, db, caplog):
     assert "2 OLX deals found" in caplog.text
 
 
+def capped(base_config_dict, cap: int = 1, **notification):
+    return make_app_cfg(
+        base_config_dict,
+        notification={"minimum_score": 0.0, "max_notifications_per_run": cap, **notification},
+    )
+
+
+def held_ids(db) -> list[str]:
+    return [h["listing_id"] for h in db.held_alerts()]
+
+
+@pytest.mark.asyncio
+async def test_alerts_over_the_cap_are_sent_by_the_next_check(base_config_dict, db):
+    cfg = capped(base_config_dict)
+    notifier = RecordingNotifier()
+    first = await sqlite_scheduler(cfg, db, two_raw(), notifier=notifier).run_once()
+    assert len(notifier.sent) == 1
+    (waiting,) = held_ids(db)
+    assert waiting != notifier.sent[0].listing.listing_id
+    assert any("over the per-run cap of 1; held for the next check" in w for w in first.warnings)
+
+    # Nothing is new in the next check, yet the held deal is announced.
+    second = await sqlite_scheduler(cfg, db, two_raw(), notifier=notifier).run_once()
+    assert second.new_listings == 0
+    assert [c.listing.listing_id for c in second.notification_candidates] == [waiting]
+    assert second.notification_candidates[0].event_type == "new_deal"
+    assert "held over from an earlier check" in second.notification_candidates[0].reason_summary
+    assert held_ids(db) == []
+
+    third = await sqlite_scheduler(cfg, db, two_raw(), notifier=notifier).run_once()
+    assert third.notification_candidates == []
+    assert len(notifier.sent) == 2
+
+
+@pytest.mark.asyncio
+async def test_held_alerts_wait_behind_better_deals(base_config_dict, db):
+    cfg = capped(base_config_dict)
+    await sqlite_scheduler(cfg, db, two_raw(), notifier=RecordingNotifier()).run_once()
+    (waiting,) = held_ids(db)
+    # A new, cheaper deal takes the only slot; the held one waits on.
+    cheap = make_raw_listing("L3", "Lenovo ThinkPad T490", 300)
+    result = await sqlite_scheduler(
+        cfg, db, [*two_raw(), cheap], notifier=RecordingNotifier()
+    ).run_once()
+    assert [c.listing.listing_id for c in result.notification_candidates] == ["L3"]
+    assert held_ids(db) == [waiting]
+
+
+@pytest.mark.asyncio
+async def test_held_alert_is_sent_while_its_ad_is_listed_but_not_fetched(base_config_dict, db):
+    cfg = capped(base_config_dict)
+    await sqlite_scheduler(cfg, db, two_raw(), notifier=RecordingNotifier()).run_once()
+    (waiting,) = held_ids(db)
+    other = next(raw for raw in two_raw() if raw.listing_id != waiting)
+    # A partial read: the held ad was not on the pages read, but is still listed.
+    result = await sqlite_scheduler(
+        cfg, db, [other], notifier=RecordingNotifier(), errors=["page 2 failed"]
+    ).run_once()
+    assert [c.listing.listing_id for c in result.notification_candidates] == [waiting]
+    assert result.deals_above_threshold == 1  # counts only what this check read
+    assert held_ids(db) == []
+
+
+@pytest.mark.asyncio
+async def test_held_alert_of_a_sold_laptop_is_dropped(base_config_dict, db):
+    cfg = capped(base_config_dict)
+    await sqlite_scheduler(cfg, db, two_raw(), notifier=RecordingNotifier()).run_once()
+    (waiting,) = held_ids(db)
+    other = next(raw for raw in two_raw() if raw.listing_id != waiting)
+    result = await sqlite_scheduler(cfg, db, [other], notifier=RecordingNotifier()).run_once()
+    assert result.inactive_marked == 1
+    assert result.notification_candidates == []
+    assert held_ids(db) == []
+
+
+@pytest.mark.asyncio
+async def test_held_alert_that_no_longer_qualifies_is_dropped(base_config_dict, db):
+    await sqlite_scheduler(
+        capped(base_config_dict), db, two_raw(), notifier=RecordingNotifier()
+    ).run_once()
+    assert len(held_ids(db)) == 1
+    stricter = capped(base_config_dict, minimum_score=99.0)
+    result = await sqlite_scheduler(stricter, db, two_raw(), notifier=RecordingNotifier()).run_once()
+    assert result.notification_candidates == []
+    assert held_ids(db) == []
+
+
+@pytest.mark.asyncio
+async def test_dry_run_and_switched_off_alerts_leave_held_alerts_alone(base_config_dict, db):
+    await sqlite_scheduler(
+        capped(base_config_dict), db, two_raw(), notifier=RecordingNotifier()
+    ).run_once()
+    (waiting,) = held_ids(db)
+    dry = await sqlite_scheduler(
+        capped(base_config_dict), db, [make_raw_listing("L3", "ThinkPad T490", 300), *two_raw()],
+        notifier=RecordingNotifier(),
+    ).run_once(dry_run=True)
+    assert any(w.endswith("over the per-run cap of 1") for w in dry.warnings)
+    off = capped(base_config_dict, enabled=False)
+    await sqlite_scheduler(off, db, two_raw(), notifier=RecordingNotifier()).run_once()
+    assert held_ids(db) == [waiting]
+
+
+@pytest.mark.asyncio
+async def test_undelivered_alert_is_sent_by_a_later_check(base_config_dict, db):
+    from src.services.notification_service import NotificationService
+
+    cfg = make_app_cfg(base_config_dict, notification={"minimum_score": 0.0})
+    raw = [make_raw_listing("L1", "ThinkPad T480", 600)]
+    failed = await sqlite_scheduler(
+        cfg, db, raw, notifier=NotificationService(cfg, db, channels=["email"])
+    ).run_once()
+    assert failed.notifications_sent == 0
+    assert held_ids(db) == ["L1"]
+
+    sent = await sqlite_scheduler(cfg, db, raw, notifier=NotificationService(cfg, db)).run_once()
+    assert sent.notifications_sent == 1
+    assert held_ids(db) == []
+
+
+@pytest.mark.asyncio
+async def test_notifier_crash_holds_the_alert(base_config_dict, db):
+    cfg = make_app_cfg(base_config_dict, notification={"minimum_score": 0.0})
+    raw = [make_raw_listing("L1", "ThinkPad T480", 600)]
+    await sqlite_scheduler(cfg, db, raw, notifier=FailingNotifier()).run_once()
+    assert held_ids(db) == ["L1"]
+
+
+@pytest.mark.asyncio
+async def test_held_price_drop_keeps_the_price_it_fell_from(base_config_dict, db):
+    cheap = lambda price: [  # noqa: E731
+        make_raw_listing("L1", "Lenovo ThinkPad T480", price),
+        make_raw_listing("L2", "Dell Latitude 7490", price, cpu="Intel Core i5-8250U"),
+    ]
+    await sqlite_scheduler(capped(base_config_dict, cap=5), db, cheap(800),
+                           notifier=RecordingNotifier()).run_once()
+    cfg = capped(base_config_dict)
+    first = await sqlite_scheduler(cfg, db, cheap(600), notifier=RecordingNotifier()).run_once()
+    assert [c.event_type for c in first.notification_candidates] == ["price_drop"]
+    (held,) = db.held_alerts()
+    assert held["event_type"] == "price_drop"
+    assert held["old_price_eur"] == pytest.approx(bam_to_eur(800), abs=0.01)
+
+    second = await sqlite_scheduler(cfg, db, cheap(600), notifier=RecordingNotifier()).run_once()
+    (cand,) = second.notification_candidates
+    assert (cand.listing.listing_id, cand.event_type) == (held["listing_id"], "price_drop")
+    assert "dropped 25.0%" in cand.reason_summary
+    assert held_ids(db) == []
+
+
+@pytest.mark.asyncio
+async def test_held_alerts_survive_a_profile_that_could_not_be_scored(
+    base_config_dict, db, monkeypatch
+):
+    import src.services.scheduler as scheduler_module
+
+    cfg = capped(base_config_dict)
+    await sqlite_scheduler(cfg, db, two_raw(), notifier=RecordingNotifier()).run_once()
+    (waiting,) = held_ids(db)
+
+    def broken(*_a, **_k):
+        raise RuntimeError("scoring broke")
+
+    monkeypatch.setattr(scheduler_module, "score_listings", broken)
+    result = await sqlite_scheduler(cfg, db, two_raw(), notifier=RecordingNotifier()).run_once()
+    assert result.notification_candidates == []
+    assert held_ids(db) == [waiting]
+
+
 @pytest.mark.asyncio
 async def test_listing_below_one_profiles_threshold_can_pass_anothers(base_config_dict, db):
     strict = profile_dict(name="Strict", notify_min_score=95.0)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Request
 
-from src.web.deal_queries import count_notifications_recent, fetch_deals
+from src.web.deal_queries import count_held_alerts, count_notifications_recent, fetch_deals
 from src.web.presenters import alert_score, full_trust, last_runs, monitor_status
 
 router = APIRouter()
@@ -24,6 +24,7 @@ async def dashboard_home(request: Request):
     profile_count = len(config.profiles) if config is not None else None
     last_success, last_failure = last_runs(storage)
     recent_notifications = count_notifications_recent(storage)
+    held_alerts = count_held_alerts(storage)
     top_deals = fetch_deals(storage, sort_by="score", order="desc", limit=8)
     threshold = alert_score(config)
     alert_level = len(fetch_deals(storage, min_score=threshold, limit=None))
@@ -45,6 +46,7 @@ async def dashboard_home(request: Request):
             "last_success": last_success,
             "last_failure": last_failure,
             "recent_notifications": recent_notifications,
+            "held_alerts": held_alerts,
             "top_deals": top_deals,
             "alert_level": alert_level,
             "recent_runs": recent_runs,

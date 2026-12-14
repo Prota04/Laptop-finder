@@ -47,6 +47,7 @@
   <div class="kpi">
     <div class="micro">Notifications (7 days)</div>
     <div class="value">{% if recent_notifications is not none %}{{ recent_notifications }}{% else %}n/a{% endif %}</div>
+    {% if held_alerts %}<div class="meta">{{ held_alerts }} held for the next check</div>{% endif %}
   </div>
 </div>
 
