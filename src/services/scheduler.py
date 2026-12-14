@@ -3,16 +3,16 @@
 Runs **one full deal-checking cycle** end to end:
 
     load profiles -> fetch (enabled sources) -> parse -> store (new/price-drop
-    detection) -> NanoReview cache-first warm-up -> score per active profile
+    detection) -> hardware from other ads -> score per active profile
     -> save score history -> build notification candidates -> notify (unless
     dry-run) -> log run summary -> return RunResult
 
 Design rules
 ------------
-* **Dependency injection.** Storage, adapters (``adapter_factory``), the
-  NanoReview service and a notifier are all injected; unit tests use fakes
-  or temporary SQLite and never touch the network.
-* **Fault isolation.** A failing source, parse batch, NanoReview lookup or
+* **Dependency injection.** Storage, adapters (``adapter_factory``) and a
+  notifier are injected; unit tests use fakes or temporary SQLite and never
+  touch the network.
+* **Fault isolation.** A failing source, parse batch or
   notifier is recorded in ``RunResult.errors``/``warnings`` and never aborts
   the whole run (PRD §18).
 * **No blocking loop here.** ``run_once`` is a single coroutine; the optional
@@ -25,9 +25,9 @@ Integration notes (kept minimal on purpose)
 -------------------------------------------
 * Identity is the composite ``(source, listing_id)`` key from Module 2.
 * Price drops are detected on EUR-normalized prices.
-* The injected NanoReview service resolves every CPU/GPU name (cache first,
-  then live within its per-run budget, then offline estimates). If it
-  degrades, scoring continues with reduced confidence.
+* CPU and GPU scores come from the built-in benchmark table
+  (:mod:`src.services.hardware_benchmarks`); a part it does not know is
+  scored as unknown, with reduced confidence.
 * Active listings from earlier runs are scored again along with the fetched
   ones, so edited profiles and ageing listings show up in their scores
   (PRD §15). Only fetched listings can trigger a notification.
@@ -48,10 +48,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Literal, Mapping, Sequence
 
-from pydantic import ValidationError
-
 from ..config import AppConfig, SearchProfile, SourceConfig, load_config
-from ..models.domain import AdDetails, CpuSpecs, GpuSpecs, Listing, RunLogEntry, ScoreResult
+from ..models.domain import AdDetails, Listing, RunLogEntry, ScoreResult
 from ..sources.base import BaseSourceAdapter, FetchPlan, FetchResult
 from ..sources.olx_adapter import OlxAdapter
 from ..utils.formatters import format_deal_digest
@@ -59,7 +57,7 @@ from ..utils.rate_limit import BlockedError, RateLimitExceeded
 from . import digest
 from .listing_parser import ListingParser, ParseError, ParseResult, parser_version
 from .model_inference import ModelEvidence, borrow_hardware
-from .nanoreview_service import HardwareScore, NanoReviewService
+from .hardware_benchmarks import BenchmarkMatch, benchmark_score
 from .best_case import ProfileBar, could_be_a_deal
 from .run_progress import RunProgress
 from .scoring_engine import (
@@ -275,72 +273,44 @@ class _SourceBatch:
 
 
 class _HardwareScores:
-    """Answers the scoring engine from this run's lookups, else from the cache.
+    """Answers the scoring engine from the built-in benchmark table
+    (:mod:`src.services.hardware_benchmarks`), remembering each answer.
 
-    Never does network I/O and never raises: misses read as ``None`` and the
-    scoring engine redistributes the weight.
+    Never raises: a name the table does not know reads as ``None`` and the
+    scoring engine redistributes its weight.
     """
 
-    def __init__(self, store: Any, resolved: Mapping[tuple[str, str], Any] | None = None) -> None:
-        self._store = store
-        self._known: dict[tuple[str, str], HardwareScore | float | None] = {
-            key: self._usable(reply) for key, reply in (resolved or {}).items()
-        }
+    def __init__(self) -> None:
+        self._known: dict[tuple[str, str], BenchmarkMatch | None] = {}
 
-    def get_cpu_score(self, name: str) -> HardwareScore | float | None:
+    def get_cpu_score(self, name: str) -> BenchmarkMatch | None:
         return self._lookup("cpu", name)
 
-    def get_gpu_score(self, name: str) -> HardwareScore | float | None:
+    def get_gpu_score(self, name: str) -> BenchmarkMatch | None:
         return self._lookup("gpu", name)
 
     def provenance(self, listing: Listing) -> str:
-        """Least trustworthy origin among the listing's hardware scores."""
+        """Least exact origin among the listing's hardware scores: "heuristic"
+        (estimated from the family), "offline_table" (a listed model) or "none"."""
         specs = listing.parsed_specs
-        origins = set()
-        for kind, name in (("cpu", specs.cpu.normalized_name), ("gpu", specs.gpu.normalized_name)):
-            reply = self._lookup(kind, name) if name else None
-            if reply is None:
-                continue
-            source = getattr(reply, "source", "cache")
-            if source == "internal_benchmark":
-                exact = getattr(reply, "confidence", "low") == "medium"
-                origins.add("offline_table" if exact else "heuristic")
-            else:
-                origins.add("nanoreview" if source == "nanoreview_live" else "cache")
-        for origin in ("heuristic", "offline_table", "cache", "nanoreview"):
-            if origin in origins:
-                return origin
-        return "none"
+        tiers = {
+            match.tier
+            for kind, name in (("cpu", specs.cpu.normalized_name), ("gpu", specs.gpu.normalized_name))
+            if name and (match := self._lookup(kind, name)) is not None
+        }
+        if "family" in tiers:
+            return "heuristic"
+        return "offline_table" if tiers else "none"
 
-    def _lookup(self, kind: str, name: str) -> HardwareScore | float | None:
+    def _lookup(self, kind: str, name: str) -> BenchmarkMatch | None:
         key = (kind, str(name).strip().lower())
         if key not in self._known:
-            self._known[key] = self._from_cache(*key)
-        return self._known[key]
-
-    def _from_cache(self, kind: str, name: str) -> HardwareScore | float | None:
-        getter = getattr(self._store, "cache_get", None)
-        if not callable(getter):
-            return None
-        try:
-            row = getter(f"{kind}::{name}")
-        except Exception as exc:  # a cache failure must not kill scoring
-            log.warning("hardware score cache unreadable: %s", exc)
-            return None
-        return self._usable(row[0]) if row else None
-
-    @staticmethod
-    def _usable(reply: Any) -> HardwareScore | float | None:
-        if isinstance(reply, Mapping):
             try:
-                reply = HardwareScore.model_validate(reply)
-            except ValidationError:
-                reply = reply.get("score")
-        if isinstance(reply, HardwareScore):
-            return reply if reply.is_available else None
-        if isinstance(reply, (int, float)) and not isinstance(reply, bool):
-            return float(reply)
-        return None
+                self._known[key] = benchmark_score(kind, key[1])  # type: ignore[arg-type]
+            except Exception as exc:  # defensive: the table never raises
+                log.warning("benchmark lookup failed for %s %r: %s", kind, name, exc)
+                self._known[key] = None
+        return self._known[key]
 
 
 # --------------------------------------------------------------------------- #
@@ -355,7 +325,6 @@ class PipelineScheduler:
         self,
         config: AppConfig,
         storage: Any,
-        nanoreview_service: Any | None = None,
         adapter_factory: Callable[[SourceConfig], BaseSourceAdapter] | None = None,
         notifier: Any | None = None,
         score_provider_factory: Callable[[], Any] | None = None,
@@ -367,7 +336,6 @@ class PipelineScheduler:
     ) -> None:
         self.config = config
         self.storage = storage
-        self.nanoreview_service = nanoreview_service
         self.adapter_factory = adapter_factory or make_default_adapter_factory()
         self.notifier = notifier
         self.score_provider_factory = score_provider_factory
@@ -404,10 +372,9 @@ class PipelineScheduler:
         interval_changed = config.check_interval_minutes != self.config.check_interval_minutes
         self.config = config
         self.parser = ListingParser(config)
-        for service in (self.nanoreview_service, self.notifier):
-            apply = getattr(service, "update_config", None)
-            if callable(apply):
-                apply(config)
+        apply = getattr(self.notifier, "update_config", None)
+        if callable(apply):
+            apply(config)
         if interval_changed and self.loop is not None:
             self.loop.reschedule_job(
                 LOOP_JOB_ID, trigger="interval", minutes=config.check_interval_minutes
@@ -437,21 +404,14 @@ class PipelineScheduler:
 
     async def rescore(self) -> RunResult:
         """Score the stored active ads again with the current settings, as after
-        a change of location. Nothing is fetched and no alert is sent; hardware
-        scores come from the cache and the offline table, as in a check that
-        may not ask NanoReview. A check in progress is waited for first.
+        a change of location. Nothing is fetched and no alert is sent. A check
+        in progress is waited for first.
         """
         async with self._run_lock:
             r = RunResult(run_id=self._new_run_id(), started_at=self._now_fn())
             try:
                 listings = self._stored_listings(r, set(), borrow=True)
-                resolved: Mapping[tuple[str, str], Any] = {}
-                if self.nanoreview_service is not None:
-                    offline = NanoReviewService(
-                        self.config.nanoreview.model_copy(update={"enabled": False}), self.storage
-                    )
-                    resolved = await self._nanoreview_phase(r, listings, offline)
-                self._score_phase(r, listings, self._build_score_provider(resolved))
+                self._score_phase(r, listings, self._build_score_provider())
             except Exception as exc:  # defensive: scoring records its own failures
                 log.exception("re-scoring stored ads failed")
                 r.errors.append(f"re-scoring failed: {exc}")
@@ -551,12 +511,9 @@ class PipelineScheduler:
         listings = await self._ad_page_phase(r, listings, "ad_pages", lambda l: _key(l) in new_keys)
         listings = self._borrow_phase(r, listings)
 
-        # 7) NanoReview (cache-first, best-effort) ---------------------------- #
-        resolved = await self._nanoreview_phase(r, listings)
-
-        # 8) Score per profile ------------------------------------------------- #
+        # 7) Score per profile ------------------------------------------------- #
         self._step("scoring")
-        self._score_phase(r, listings, self._build_score_provider(resolved))
+        self._score_phase(r, listings, self._build_score_provider())
 
         # 9) Candidates + 11) send --------------------------------------------- #
         self._step("alerts")
@@ -1090,71 +1047,16 @@ class PipelineScheduler:
         new = listing.effective_price_eur
         return new is not None and old_eur > 0 and new < old_eur - 1e-9
 
-    # -- nanoreview --------------------------------------------------------------------- #
-
-    async def _nanoreview_phase(
-        self, r: RunResult, listings: Sequence[Listing], svc: Any | None = None
-    ) -> dict[tuple[str, str], Any]:
-        """Resolve every CPU/GPU name; returns ``{(kind, lowercase name): reply}``."""
-        self._step("benchmarks")
-        svc = svc if svc is not None else self.nanoreview_service
-        if svc is None:
-            return {}
-        reset = getattr(svc, "reset_run_budget", None)
-        if callable(reset):
-            try:
-                reset()  # honours max_new_lookups_per_run for this run (PRD §6.5)
-            except Exception as exc:  # defensive
-                r.warnings.append(f"nanoreview budget reset failed: {exc}")
-
-        names: Counter[tuple[str, str]] = Counter()
-        for l in listings:
-            specs = l.parsed_specs
-            for kind, name in (("cpu", specs.cpu.normalized_name), ("gpu", specs.gpu.normalized_name)):
-                if name and name.strip():
-                    names[(kind, name.strip())] += 1
-
-        resolved: dict[tuple[str, str], Any] = {}
-        failures: list[str] = []
-        cache_put = getattr(self.storage, "cache_put", None)
-        # Commonest hardware first: the live-lookup budget may not cover it all.
-        self._step("benchmarks", len(names))
-        for (kind, name), _count in names.most_common():
-            self._step_done()
-            resolver = getattr(svc, f"resolve_{kind}", None)
-            if resolver is None:
-                continue
-            spec = CpuSpecs(normalized_name=name) if kind == "cpu" else GpuSpecs(normalized_name=name)
-            try:
-                reply = await _maybe_await(resolver(spec))
-            except Exception as exc:
-                failures.append(str(exc))
-                continue
-            key = f"{kind}::{name.lower()}"
-            resolved[(kind, name.lower())] = reply
-            # NanoReviewService caches its own results; plain-dict services do not.
-            if callable(cache_put) and isinstance(reply, Mapping) and reply.get("score") is not None:
-                try:
-                    cache_put(key, kind, name, dict(reply))
-                except Exception as exc:  # defensive: cache write must not kill run
-                    r.warnings.append(f"nanoreview cache write failed: {exc}")
-        if failures:
-            r.warnings.append(
-                f"nanoreview warm-up incomplete ({len(failures)} lookup(s) failed: {failures[0]}); "
-                "scoring continues with reduced confidence"
-            )
-        return resolved
-
     # -- scoring ------------------------------------------------------------------------- #
 
-    def _build_score_provider(self, resolved: Mapping[tuple[str, str], Any]) -> Any:
+    def _build_score_provider(self) -> Any:
         if self.score_provider_factory is not None:
             try:
                 return self.score_provider_factory()
             except Exception as exc:
                 log.warning("score_provider_factory failed: %s", exc)
                 return None
-        return _HardwareScores(self.storage, resolved)
+        return _HardwareScores()
 
     def _score_phase(self, r: RunResult, listings: Sequence[Listing], provider: Any) -> None:
         retire = getattr(self.storage, "retire_other_profiles", None)
@@ -1169,7 +1071,7 @@ class PipelineScheduler:
                 sr: ScoringResult = score_listings(
                     list(listings),
                     profile,
-                    nanoreview_provider=provider,
+                    hardware_provider=provider,
                     app_config=self.config,
                     mode=mode,
                     now=self._now_fn(),
@@ -1236,18 +1138,18 @@ class PipelineScheduler:
             for key, value in sl.component_scores.items()
             if value is not None and key in weights
         ]
-        cpu = sl.component_scores.get("nanoreview_cpu_score")
-        gpu = sl.component_scores.get("nanoreview_gpu_score")
-        if hardware_source is None:
-            hardware_source = "none" if cpu is None and gpu is None else "cache"
+        cpu = sl.component_scores.get("cpu_score")
+        gpu = sl.component_scores.get("gpu_score")
+        if hardware_source is None:  # an injected provider that does not say
+            hardware_source = "none" if cpu is None and gpu is None else "offline_table"
         return ScoreResult(
             listing_id=sl.listing.listing_id,
             profile_name=sl.profile_name,
             final_score=sl.final_score,
             components=components,
             filter_outcome=FilterOutcome(profile_name=sl.profile_name, passed=True),
-            nanoreview_cpu_score=cpu,
-            nanoreview_gpu_score=gpu,
+            cpu_score=cpu,
+            gpu_score=gpu,
             performance_score=sl.performance_score,
             hardware_data_source=hardware_source,
             confidence=sl.confidence,
@@ -1554,8 +1456,8 @@ class PipelineScheduler:
     def _hardware_is_fast_enough(self, sl: ScoredListing) -> bool:
         cfg = self.config.notification
         for key, minimum in (
-            ("nanoreview_cpu_score", cfg.minimum_nanoreview_cpu_score),
-            ("nanoreview_gpu_score", cfg.minimum_nanoreview_gpu_score),
+            ("cpu_score", cfg.minimum_cpu_score),
+            ("gpu_score", cfg.minimum_gpu_score),
         ):
             score = sl.component_scores.get(key)
             if minimum is not None and (score is None or score < minimum):

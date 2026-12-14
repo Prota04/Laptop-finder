@@ -128,7 +128,7 @@ def test_filter_summary_reads_a_profile_filter_dict():
 
 
 def test_weight_shares_are_percent_of_the_total_largest_first():
-    shares = weight_shares({"price_value": 30, "ram": 10, "freshness": 0, "nanoreview_cpu_score": 20})
+    shares = weight_shares({"price_value": 30, "ram": 10, "freshness": 0, "cpu_score": 20})
     assert [(label, round(share)) for label, share in shares] == [
         ("Price value", 50), ("CPU benchmark", 33), ("Memory", 17)
     ]

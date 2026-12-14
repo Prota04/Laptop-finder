@@ -23,7 +23,7 @@ def _minimal_profiles() -> list[dict]:
             "name": "Best Value Laptop",
             "active": True,
             "filters": {"price_max": 900, "ram_min_gb": 16},
-            "weights": {"price_value": 35, "nanoreview_cpu_score": 20},
+            "weights": {"price_value": 35, "cpu_score": 20},
         }
     ]
 
@@ -50,7 +50,6 @@ def base_config_dict() -> dict:
         ],
         "exchange_rates": {"base_currency": "EUR", "rates": {"EUR": 1.0, "BAM": 0.51129}},
         "customs": {"enabled": True, "destination_country": "BA"},
-        "nanoreview": {"enabled": True},
         "scoring": {"default_profile": "Best Value Laptop"},
         "notification": {"enabled": True, "channels": ["console"]},
         "profiles": _minimal_profiles(),

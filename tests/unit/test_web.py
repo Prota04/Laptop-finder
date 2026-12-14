@@ -45,7 +45,7 @@ def config():
     return AppConfig(
         profiles=[
             SearchProfile(name=PROFILE, active=True, weights={"price_value": 100}),
-            SearchProfile(name="Gaming", active=False, weights={"nanoreview_gpu_score": 100}),
+            SearchProfile(name="Gaming", active=False, weights={"gpu_score": 100}),
         ],
         scoring={"default_profile": PROFILE},
     )
@@ -95,8 +95,8 @@ def _seed(storage: Storage) -> None:
             profile_name=PROFILE,
             final_score=82.5,
             filter_outcome=FilterOutcome(profile_name=PROFILE, passed=True),
-            nanoreview_cpu_score=55.0,
-            nanoreview_gpu_score=None,
+            cpu_score=55.0,
+            gpu_score=None,
             hardware_data_source="offline_table",
             explanation="Great value for money; strong CPU.",
             scored_at=now,
@@ -303,7 +303,7 @@ async def test_settings_profile_save_and_reload(tmp_path, storage, base_config_d
             "storage_min_gb": "1000",
             "storage_type_required": "SSD",
             "weight_price_value": "40",
-            "weight_nanoreview_cpu_score": "60",
+            "weight_cpu_score": "60",
         }
         r = await c.post("/settings/profiles/save", data=form_data, follow_redirects=False)
         assert r.status_code == 303
@@ -727,7 +727,7 @@ def _second_deal(storage: Storage, *, title: str = "ASUS TUF Gaming RTX 3050 16G
     storage.save_score(ScoreResult(
         listing_id="L3", profile_name=PROFILE, final_score=score, confidence=0.4,
         filter_outcome=FilterOutcome(profile_name=PROFILE, passed=True),
-        nanoreview_cpu_score=70.0, nanoreview_gpu_score=45.0, hardware_data_source="offline_table",
+        cpu_score=70.0, gpu_score=45.0, hardware_data_source="offline_table",
         explanation="GPU score is weak or missing. Score lowered from 80 to 70: confidence is only 40%.",
         scored_at=now,
     ), source="olx_ba")

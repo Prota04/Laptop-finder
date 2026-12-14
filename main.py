@@ -32,9 +32,8 @@ def _under_root(path: str) -> Path:
 
 
 def _build_services(config_path: str):
-    """Load config, open SQLite storage, wire notifier + NanoReview."""
+    """Load config, open SQLite storage, wire the notifier."""
     from src.config import load_config
-    from src.services.nanoreview_service import NanoReviewService
     from src.services.notification_service import NotificationService
     from src.services.scheduler import PipelineScheduler
     from src.storage.database import Storage
@@ -47,8 +46,7 @@ def _build_services(config_path: str):
         _under_root(cfg.database.path), max_recent_runs=cfg.logging.max_recent_runs
     )
     notifier = NotificationService(cfg, storage)
-    nanoreview = NanoReviewService(cfg.nanoreview, storage)
-    scheduler = PipelineScheduler(cfg, storage, nanoreview_service=nanoreview, notifier=notifier)
+    scheduler = PipelineScheduler(cfg, storage, notifier=notifier)
     return cfg, storage, scheduler
 
 
@@ -137,7 +135,6 @@ async def _amain(args: argparse.Namespace) -> int:  # pragma: no cover - manual 
             sched.shutdown(wait=False)
         return 0
     finally:
-        await scheduler.nanoreview_service.aclose()
         await scheduler.notifier.aclose()
         storage.close()
 

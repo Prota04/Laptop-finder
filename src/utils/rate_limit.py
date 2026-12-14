@@ -1,8 +1,8 @@
 """Async-friendly rate limiting and retry/backoff utilities.
 
 PRD basis:
-  * §6.5 NanoReview rate limiting — delays between external requests, stop
-    when blocked, never aggressive.
+  * §6.5 rate limiting — delays between external requests, stop when
+    blocked, never aggressive.
   * §18 Performance — timeouts on all requests, retries: 3, backoff 10s/30s/60s.
   * §21.2 OLX adapter — polite pacing between page fetches.
 
@@ -17,7 +17,7 @@ Public API (what Modules 4-10 should use):
       Also: ``await limiter.acquire()`` / ``limiter.acquire_sync()``,
       ``limiter.wait_time()``, ``limiter.reset()``.
       Optional per-run cap: ``RateLimiter(..., max_calls=N)`` raises
-      ``RateLimitExceeded`` after N calls (NanoReview "max_new_lookups_per_run").
+      ``RateLimitExceeded`` after N calls (a per-run request budget).
 
   BlockDetector(on_block=...)               # PRD §6.5 "stop if blocked"
       detector.check(response.status_code) -> bool
@@ -42,8 +42,8 @@ Public API (what Modules 4-10 should use):
 Design notes:
   * No third-party deps (stdlib only) to keep the MVP lean.
   * Clock/sleeper are injectable so tests run without real waiting.
-  * One RateLimiter instance per remote host (OLX vs NanoReview) — enforced by
-    convention in the adapters, not here.
+  * One RateLimiter instance per remote host — enforced by convention in the
+    adapters, not here.
 """
 
 from __future__ import annotations
@@ -112,10 +112,9 @@ class RateLimiter:
     Args:
         min_interval_seconds: Required gap between consecutive request slots.
             Wire it to config values, e.g. ``source.delay_between_requests_seconds``
-            or ``nanoreview.request_delay_seconds`` (PRD §6.5 example: 3s).
+            (PRD §6.5 example: 3s).
         max_calls: Optional hard cap of acquisitions per "run". After the cap,
-            :class:`RateLimitExceeded` is raised (NanoReview
-            ``max_new_lookups_per_run``). Call :meth:`reset` at run start.
+            :class:`RateLimitExceeded` is raised. Call :meth:`reset` at run start.
         clock / sleeper: Injectable for deterministic tests.
     """
 
@@ -235,7 +234,7 @@ class RateLimiter:
 # --------------------------------------------------------------------------- #
 # Block detection (PRD §6.5 "stop querying if rate-limited or blocked")
 # --------------------------------------------------------------------------- #
-#: Status codes that mean "back off / stop" across OLX and NanoReview.
+#: Status codes that mean "back off / stop" for any site.
 BLOCKING_STATUS_CODES = frozenset({403, 407, 409, 429, 503})
 RATE_LIMITED_STATUS_CODES = frozenset({429, 503})
 
@@ -428,8 +427,8 @@ def rate_limit(
     """Decorator: pace an async function, optionally with PRD retries.
 
     ``@rate_limit(delay=3)`` creates its own private pacer; pass a shared
-    ``limiter`` when several functions hit the same host (OLX pages, NanoReview
-    lookups) so they respect one global interval.
+    ``limiter`` when several functions hit the same host (OLX search and ad
+    pages) so they respect one global interval.
     """
     if delay < 0:
         raise ValueError("delay must be >= 0")

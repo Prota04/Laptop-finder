@@ -1,7 +1,7 @@
 """Unit tests for src/utils/logger.py and src/utils/rate_limit.py.
 
-These utilities are blocking dependencies for Modules 4 (NanoReview) and
-5 (OLX adapter): every external request must be paced/retried via
+These utilities are blocking dependencies for the OLX adapter: every
+external request must be paced/retried via
 rate_limit.py, and every module logs through get_logger().
 """
 
@@ -99,8 +99,8 @@ class TestLogger:
     def test_file_handler_writes_json_lines_with_extras(self, fresh_logging):
         setup_logging(FakeLoggingConfig(level="DEBUG", console_output=False),
                       log_dir_override=fresh_logging)
-        lg = get_logger("nanoreview")
-        lg.debug("cache hit", extra={"hardware": "R7-5800H", "ttl_days": 365})
+        lg = get_logger("scheduler")
+        lg.debug("ad page read", extra={"listing": "12345", "pages_left": 29})
         try:
             raise ValueError("boom")
         except ValueError:
@@ -110,11 +110,11 @@ class TestLogger:
         assert len(records) == 2
         first, second = records
         assert first["level"] == "DEBUG"
-        assert first["logger"] == f"{APP_LOGGER_NAME}.nanoreview"
+        assert first["logger"] == f"{APP_LOGGER_NAME}.scheduler"
         assert first["module"] == "test_utils"
         assert first["function"] == "test_file_handler_writes_json_lines_with_extras"
-        assert first["message"] == "cache hit"
-        assert first["hardware"] == "R7-5800H" and first["ttl_days"] == 365
+        assert first["message"] == "ad page read"
+        assert first["listing"] == "12345" and first["pages_left"] == 29
         assert "timestamp" in first and first["timestamp"].endswith("+00:00")
         assert second["level"] == "ERROR"
         assert "ValueError: boom" in second["exc_info"]
@@ -460,7 +460,7 @@ class TestRetryAsync:
 
         async def blocked():
             calls["n"] += 1
-            raise BlockedError("403 from nanoreview")
+            raise BlockedError("403 from the site")
 
         with pytest.raises(BlockedError):
             await retry_async(blocked, max_retries=3, delays=[0, 0, 0],

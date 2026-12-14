@@ -46,14 +46,13 @@ async def settings_page(request: Request):
                 {"name": s.name, "adapter": s.adapter_type, "category": s.category}
                 for s in config.enabled_sources
             ],
-            "nanoreview_enabled": config.nanoreview.enabled,
             "default_profile": config.scoring.default_profile,
             "location": location_text(config.location) or "All of Bosnia and Herzegovina (location ignored)",
             "notification": {
                 "enabled": n.enabled,
                 "minimum_score": n.minimum_score,
-                "minimum_nanoreview_cpu_score": n.minimum_nanoreview_cpu_score,
-                "minimum_nanoreview_gpu_score": n.minimum_nanoreview_gpu_score,
+                "minimum_cpu_score": n.minimum_cpu_score,
+                "minimum_gpu_score": n.minimum_gpu_score,
                 "notify_only_new_listings": n.notify_only_new_listings,
                 "notify_price_drops": n.notify_price_drops,
                 "min_price_drop_percent": n.min_price_drop_percent,

@@ -239,7 +239,7 @@ def shutdown_logging() -> None:
 
 
 def get_logger(name: str) -> logging.Logger:
-    """Return a namespaced app logger, e.g. ``get_logger("nanoreview")``.
+    """Return a namespaced app logger, e.g. ``get_logger("scheduler")``.
 
     The returned logger lives under the configured ``olx_tracker`` namespace,
     so console/file formatting applies automatically. Calling this before

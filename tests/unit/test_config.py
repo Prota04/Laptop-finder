@@ -47,8 +47,6 @@ class TestLoadValidConfig:
             assert s.base_url.startswith(("http://", "https://"))
             assert len(s.currency) == 3
             assert len(s.target_shipping_country) == 2
-        assert cfg.nanoreview.cpu_cache_ttl_days == 365
-        assert cfg.nanoreview.request_delay_seconds == 3.0
         assert cfg.notification.minimum_score == 70
         assert len(cfg.profiles) == 3
 
@@ -70,7 +68,6 @@ class TestLoadValidConfig:
         assert len(cfg.sources) == 1
         assert cfg.sources[0].retry.backoff_seconds == [10.0, 30.0, 60.0]  # PRD §18
         assert cfg.get_source("olx_ba") is not None
-        assert cfg.nanoreview.max_new_lookups_per_run == 20  # PRD §9.4
         assert cfg.scoring.missing_spec_confidence_penalty == 0.15
 
     def test_empty_sources_list_is_valid_but_warns(
@@ -95,6 +92,24 @@ class TestLoadValidConfig:
         assert len(cfg.sources) == 1
         assert cfg.sources[0].name == "olx_ba"
         assert cfg.sources[0].max_pages == 2
+
+    def test_configs_from_before_the_nanoreview_removal_still_load(self, base_config_dict) -> None:
+        base_config_dict["nanoreview"] = {"enabled": True, "base_url": "https://nanoreview.net",
+                                          "max_new_lookups_per_run": 20}
+        base_config_dict["profiles"][0]["weights"] = {
+            "price_value": 50, "nanoreview_cpu_score": 30, "nanoreview_gpu_score": 20}
+        base_config_dict["notification"].update(
+            minimum_nanoreview_cpu_score=40, minimum_nanoreview_gpu_score=10)
+        cfg = AppConfig.model_validate(base_config_dict)
+        assert "nanoreview" not in cfg.model_dump()
+        assert cfg.profiles[0].weights == {"price_value": 50.0, "cpu_score": 30.0, "gpu_score": 20.0}
+        assert (cfg.notification.minimum_cpu_score, cfg.notification.minimum_gpu_score) == (40, 10)
+
+    def test_a_new_weight_name_wins_over_its_old_one(self, base_config_dict) -> None:
+        base_config_dict["profiles"][0]["weights"] = {
+            "price_value": 50, "cpu_score": 30, "nanoreview_cpu_score": 99}
+        weights = AppConfig.model_validate(base_config_dict).profiles[0].weights
+        assert weights == pytest.approx({"price_value": 62.5, "cpu_score": 37.5})
 
     def test_multiple_sources_supported(self, base_config_dict, write_config) -> None:
         base_config_dict["sources"].append(

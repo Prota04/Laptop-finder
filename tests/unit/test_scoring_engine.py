@@ -1,6 +1,6 @@
 """Unit tests for the Scoring Engine (PRD §11) — Module 7.
 
-Pure/offline: fake Listing objects, a fake cache-only NanoReview provider, and
+Pure/offline: fake Listing objects, a fake hardware score provider, and
 in-test-built profiles/configs only. No network, no database, no scheduler.
 """
 
@@ -109,7 +109,7 @@ def score(listings, profile=None, provider=None, **kw):
     return score_listings(
         listings,
         profile if profile is not None else make_profile(),
-        nanoreview_provider=provider,
+        hardware_provider=provider,
         app_config=None,
         **kw,
     )
@@ -321,11 +321,11 @@ class TestPriceScoring:
 
 
 # --------------------------------------------------------------------------- #
-# h) NanoReview scoring
+# h) Hardware scores
 # --------------------------------------------------------------------------- #
 
 
-class TestNanoReview:
+class TestHardwareScores:
     def test_higher_hw_scores_rank_higher_all_else_equal(self) -> None:
         provider = FakeProvider(
             cpus={"slow cpu": 30.0, "fast cpu": 80.0},
@@ -344,49 +344,56 @@ class TestNanoReview:
         assert _extract_score(None)[0] is None
         assert _extract_score(float("nan"))[0] is None
 
-    def test_hardware_score_object_shape_supported(self) -> None:
-        from src.services.nanoreview_service import HardwareScore
+    def test_benchmark_match_shape_supported(self) -> None:
+        from src.services.hardware_benchmarks import BenchmarkMatch
 
         class ObjProvider:
             def get_cpu_score(self, name):
-                return HardwareScore(kind="cpu", query_name=name, score=88.0,
-                                     source_url="https://nanoreview.net/en/cpu/x")
+                return BenchmarkMatch(score=88.0, matched_key="x", tier="exact")
             def get_gpu_score(self, name):
                 return None
 
         res = score([make_listing("OH")], provider=ObjProvider())
         comps = res.scored_listings[0].component_scores
-        assert comps["nanoreview_cpu_score"] == 88.0
-        assert comps["nanoreview_gpu_score"] is None
+        assert comps["cpu_score"] == 88.0
+        assert comps["gpu_score"] is None
 
-    def test_estimated_hardware_score_lowers_confidence_and_is_named(self) -> None:
-        from src.services.nanoreview_service import HardwareScore
+    def test_approximate_hardware_scores_lower_confidence_and_are_named(self) -> None:
+        from src.services.hardware_benchmarks import BenchmarkMatch
 
-        def provider(confidence):
+        def provider(tier):
             class P:
                 def get_cpu_score(self, name):
-                    return HardwareScore(kind="cpu", query_name=name, score=80.0,
-                                         confidence=confidence)
+                    if tier is None:
+                        return 80.0  # a plain number counts as exact data
+                    return BenchmarkMatch(score=80.0, matched_key="x", tier=tier)
                 def get_gpu_score(self, name):
                     return None
             return P()
 
-        live = score([make_listing("E")], provider=provider("high")).scored_listings[0]
-        guess = score([make_listing("E")], provider=provider("low")).scored_listings[0]
-        assert guess.final_score == live.final_score
-        assert guess.confidence < live.confidence
-        assert any("according to NanoReview" in r for r in live.reasons)
-        assert any("offline estimate" in r for r in guess.reasons)
+        plain, listed, guess = (score([make_listing("E")], provider=provider(t)).scored_listings[0]
+                                for t in (None, "exact", "family"))
+        assert plain.final_score == listed.final_score == guess.final_score
+        assert plain.confidence - listed.confidence == pytest.approx(0.05)
+        assert plain.confidence - guess.confidence == pytest.approx(0.10)
+        assert any("according to the benchmark table" in r for r in listed.reasons)
+        assert any("according to an estimate from similar models" in r for r in guess.reasons)
+
+    def test_an_unknown_cpu_says_why(self) -> None:
+        unlisted = score([make_listing("U", cpu_name="Mystery Chip")], provider=FakeProvider()).scored_listings[0]
+        assert "CPU benchmark unknown: Mystery Chip is not in the benchmark table." in unlisted.reasons
+        unnamed = score([make_listing("N", cpu_name=None)], provider=FakeProvider()).scored_listings[0]
+        assert "CPU benchmark unknown: the ad does not name the CPU." in unnamed.reasons
 
     def test_no_provider_means_missing_hw_components(self) -> None:
         res = score([make_listing("NP")], provider=None)
         comps = res.scored_listings[0].component_scores
-        assert comps["nanoreview_cpu_score"] is None
-        assert comps["nanoreview_gpu_score"] is None
+        assert comps["cpu_score"] is None
+        assert comps["gpu_score"] is None
 
 
 # --------------------------------------------------------------------------- #
-# i) Missing NanoReview score → redistribution + confidence drop
+# i) Missing hardware score → redistribution + confidence drop
 # --------------------------------------------------------------------------- #
 
 
@@ -399,8 +406,8 @@ class TestMissingComponentRedistribution:
         with_both = score([l], provider=full_provider).scored_listings[0]
         without_gpu = score([l], provider=cpu_only).scored_listings[0]
 
-        assert with_both.component_scores["nanoreview_gpu_score"] is not None
-        assert without_gpu.component_scores["nanoreview_gpu_score"] is None
+        assert with_both.component_scores["gpu_score"] is not None
+        assert without_gpu.component_scores["gpu_score"] is None
         # Confidence reduced by exactly the unknown-hw penalty (default 0.30)
         assert without_gpu.confidence == pytest.approx(with_both.confidence - 0.30, abs=1e-6)
         # Final score is still computed over known weights only (no zero-fill):
@@ -640,5 +647,5 @@ def test_graphics_built_into_the_cpu_are_scored_and_named() -> None:
     ))
     provider = FakeProvider(cpus={"amd ryzen 7 8845hs": 85.0}, gpus={"amd radeon 780m": 32.0})
     s = score([listing], provider=provider).scored_listings[0]
-    assert s.component_scores["nanoreview_gpu_score"] == 32.0
+    assert s.component_scores["gpu_score"] == 32.0
     assert "Graphics: AMD Radeon 780M, built into the CPU." in s.reasons

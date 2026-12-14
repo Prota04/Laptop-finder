@@ -19,11 +19,11 @@
   </td>
   <td class="spec" data-label="CPU">
     <div class="one-line" title="{{ d.cpu_name or '' }}{% if d.cpu_note %} — {{ d.cpu_note }}{% endif %}">{% if d.cpu_assumed %}≈ {% endif %}{{ d.cpu_name or "—" }}</div>
-    <div class="meta num" style="text-align:left">{{ hardware_score(d.nanoreview_cpu_score, d.hardware_data_source) }}</div>
+    <div class="meta num" style="text-align:left">{{ hardware_score(d.cpu_score, d.hardware_data_source) }}</div>
   </td>
   <td class="spec" data-label="GPU">
     <div class="one-line" title="{{ d.gpu_name or '' }}{% if d.gpu_note %} — {{ d.gpu_note }}{% endif %}">{{ d.gpu_name or "—" }}</div>
-    <div class="meta num" style="text-align:left">{{ hardware_score(d.nanoreview_gpu_score, d.hardware_data_source) }}</div>
+    <div class="meta num" style="text-align:left">{{ hardware_score(d.gpu_score, d.hardware_data_source) }}</div>
   </td>
   <td class="spec mem" data-label="RAM · Storage">
     <div class="one-line">{{ d.ram_display or "— RAM" }}</div>

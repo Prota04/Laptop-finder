@@ -313,7 +313,7 @@ async def test_digest_waits_while_a_profile_cannot_be_scored(base_config_dict, d
 @pytest.mark.asyncio
 async def test_digest_follows_the_alert_hardware_minimums(base_config_dict, db):
     # No benchmark is known offline, so a CPU minimum leaves nothing to list.
-    base_config_dict["notification"]["minimum_nanoreview_cpu_score"] = 1000
+    base_config_dict["notification"]["minimum_cpu_score"] = 1000
     cfg = digest_cfg(base_config_dict)
     notifier = DigestNotifier()
     await check(cfg, db, local(2026, 12, 14, 7, 0), notifier)

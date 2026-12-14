@@ -22,7 +22,6 @@ STEPS: tuple[tuple[str, str], ...] = (
     ("search", "Searching OLX"),
     ("save", "Saving listings"),
     ("ad_pages", "Reading new ads' pages"),
-    ("benchmarks", "Looking up benchmarks"),
     ("scoring", "Scoring"),
     ("alerts", "Sending alerts"),
     ("older_ad_pages", "Reading older ads' pages"),

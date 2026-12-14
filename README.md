@@ -5,7 +5,7 @@ Automated laptop deal tracker for the Bosnian market (extensible to others).
 ## 1. Overview
 
 This application continuously monitors classified-listing sources for used and
-refurbished laptops, benchmarks their hardware against **NanoReview** scores,
+refurbished laptops, scores their hardware from a **built-in benchmark table**,
 ranks every listing with a **weighted scoring engine** per search profile,
 persists everything in **SQLite**, alerts you through **Telegram / console**
 notifications when a genuine deal appears, and serves a **FastAPI web
@@ -14,10 +14,10 @@ dashboard** for browsing deals and run logs and editing profiles and settings.
 Key features:
 
 - **Multi-source monitoring** — pluggable adapter pattern (`BaseSourceAdapter`); OLX.ba live today, more sources scaffolded.
-- **NanoReview hardware benchmarking** — offline-first cache with TTLs, rate limiting, block detection and internal-benchmark fallbacks.
+- **Hardware benchmarks** — CPU and GPU scores from a built-in table of common laptop parts, with estimates from the family, generation and power class for the rest. No lookups on other sites.
 - **Weighted scoring engine** — pure-function scoring with per-profile weights (price value, CPU/GPU scores, RAM, storage, condition, freshness, distance) plus confidence penalties for missing specs.
 - **Location** — pick where you are like on OLX (the whole country, a canton or region, or some places in one); keep only ads from there or also from a radius around it, and score nearer ads higher.
-- **SQLite persistence** — listings, parsed specs, scores, price history, notification history, NanoReview cache and run logs with versioned schema migrations.
+- **SQLite persistence** — listings, parsed specs, scores, price history, notification history and run logs with versioned schema migrations.
 - **FastAPI web dashboard** — server-rendered Jinja2 pages: overview, filterable deals table, deal detail, logs, and editors for profiles and settings.
 - **Notifications** — console and Telegram channels, duplicate suppression per `(source, listing_id, profile)`, price-drop re-alerts, minimum-score thresholds and per-run caps.
 
@@ -25,7 +25,7 @@ Key features:
 
 - **Python 3.12+** (developed and tested on 3.12; `requirements.txt` targets it)
 - **SQLite 3** (bundled with Python's standard library — no separate install needed)
-- **Internet connection** (for source fetching and NanoReview lookups; the app degrades gracefully offline thanks to caching)
+- **Internet connection** (for reading the sources; scoring needs none)
 - Optional: a [Telegram bot token](https://core.telegram.org/bots/api#authorizing-your-bot) if you want Telegram notifications
 
 ## 3. Installation
@@ -224,8 +224,8 @@ A profile = filters + scoring weights. Weights must sum to a positive value
       },
       "weights": {
         "price_value": 35,
-        "nanoreview_cpu_score": 20,
-        "nanoreview_gpu_score": 15,
+        "cpu_score": 20,
+        "gpu_score": 15,
         "ram": 10,
         "storage": 10,
         "condition": 10,
@@ -271,10 +271,20 @@ travel or display-focused profile.
 
 ### How a listing is scored
 
+- **CPU and GPU scores** come from the benchmark table built into the app
+  (`src/services/hardware_benchmarks.py`, 0–100): about 240 listed models,
+  and for the rest an estimate from the family, generation and power class
+  (an i5 of a given generation, ×1.15 for an i7, ×1.2 for an H part …). A
+  part it doesn't recognise counts as unknown. The app used to ask
+  NanoReview first, but its site refuses automated requests, so that was
+  removed; the `nanoreview` section of an older config is ignored, and its
+  `nanoreview_cpu_score` / `nanoreview_gpu_score` weights and
+  `minimum_nanoreview_*_score` alert settings are read as `cpu_score`,
+  `gpu_score` and `minimum_*_score`.
 - Each weighted part gets 0–100. A part that can't be judged (unknown CPU or
   GPU, RAM not stated) is left out and its weight goes to the others.
 - **Confidence** drops for every unknown part (CPU or GPU −30 points, other
-  specs −15, a benchmark that is only an estimate −5 or −10). Below 60% the
+  specs −15, a benchmark score −5 for a listed model, −10 for an estimate). Below 60% the
   score shrinks with it, down to half at 0%, so a listing nothing is known
   about can't top the list or reach the alert threshold. The two numbers are
   `scoring.full_trust_confidence` (0.6) and
@@ -475,12 +485,12 @@ reload, since the page's data is from before the check.
 | `/pipeline/run` (POST) | The **Run Check** button: starts one pipeline run in the background and returns to the page, which shows its progress. Refused while a check runs. |
 | `/pipeline/status` | JSON: whether a check is running, its progress, how the last one ended and the status strip's values. The page asks every second during a check, every 15 seconds otherwise. |
 
-NanoReview scores marked `~` are offline estimates, not values read from the site.
+CPU and GPU scores are marked `~`: they come from the built-in benchmark table, whose figures are approximations.
 
 ## 7. Architecture Overview
 
 ```
-sources/adapters ──► parser / spec normalizer ──► NanoReview service ──► scoring engine ──► storage (SQLite)
+sources/adapters ──► parser / spec normalizer ──► benchmark table ──► scoring engine ──► storage (SQLite)
         │                    │                          │                     │                  │
         └──── async I/O ─────┴── pydantic validation ───┴── pure functions ───┴── migrations ────┤
                                                                                                  ▼
@@ -492,7 +502,7 @@ sources/adapters ──► parser / spec normalizer ──► NanoReview service
   `src/sources/base.BaseSourceAdapter`; the scheduler instantiates adapters
   from the `ADAPTER_REGISTRY` keyed by `adapter_type` in config.
 - **Async I/O fetching** — `httpx.AsyncClient` throughout (adapters,
-  NanoReview, Telegram), with injectable clients for offline testing.
+  Telegram), with injectable clients for offline testing.
 - **Honest fetching** — requests carry the configured `user_agent`. If a source
   refuses or answers with a bot-check page, the app does not try to get around
   it and leaves that source alone for 6 hours.
@@ -500,9 +510,9 @@ sources/adapters ──► parser / spec normalizer ──► NanoReview service
   of the whole marketplace is marked expired. After a partial fetch, or one
   that read only part of it (always the case with a price range), only
   listings unseen for 7 days are.
-- **Offline-first NanoReview caching** — benchmark lookups hit the SQLite
-  cache first (per-kind TTLs); new lookups are budgeted per run, rate-limited,
-  and stop on block detection, falling back to internal benchmarks.
+- **Built-in benchmarks** — hardware scores come from a table in the code
+  (`hardware_benchmarks.py`), so scoring needs no network and is the same
+  in every check.
 - **Pydantic config validation** — `src/config.py` aggregates *all* schema and
   semantic errors (unknown fields, bad weight sums, etc.) into one
   `ConfigError` before anything runs.
@@ -575,7 +585,6 @@ storage uses `tmp_path` SQLite databases, and schedulers use fake clocks.
 ├── pytest.ini
 ├── docs/PRD.md                 # Product requirements document
 ├── data/                       # SQLite database (deals.db) — created at runtime
-├── cache/nanoreview/           # On-disk benchmark cache artifacts
 ├── src/
 │   ├── config.py               # Pydantic config loading/validation
 │   ├── models/                 # Domain models (listing, profile, score)
@@ -588,14 +597,13 @@ storage uses `tmp_path` SQLite databases, and schedulers use fake clocks.
 │   │   ├── spec_normalizer.py  # Unit/format normalization
 │   │   ├── laptop_models.py    # Laptop models and part numbers named in an ad
 │   │   ├── model_inference.py  # CPU/GPU taken from other ads for the same laptop
-│   │   ├── nanoreview_service.py         # Cached benchmark lookups
-│   │   ├── nanoreview_fallbacks.py       # Internal benchmark tables
+│   │   ├── hardware_benchmarks.py        # Built-in CPU/GPU benchmark table
 │   │   ├── scoring_engine.py   # Pure weighted scoring + explanations
 │   │   ├── profile_presets.py  # Premade profiles + the "help me choose" survey
 │   │   ├── notification_service.py        # Console/Telegram dispatch + dedupe
 │   │   ├── digest.py           # When the daily/weekly deal digest is due, and its deals
 │   │   └── notifier.py
-│   ├── storage/database.py     # Storage facade, schema v5 + migrations
+│   ├── storage/database.py     # Storage facade, schema v6 + migrations
 │   ├── utils/                  # formatters, logger, rate_limit, places (BiH cities)
 │   ├── api/                    # JSON API scaffolding
 │   └── web/                    # FastAPI dashboard (Module 10)
@@ -619,7 +627,7 @@ storage uses `tmp_path` SQLite databases, and schedulers use fake clocks.
 | Problem | Fix |
 |---|---|
 | `No module named pytest` (or fastapi/httpx) | You're outside the venv or skipped install: `source .venv/bin/activate && pip install -r requirements.txt` |
-| NanoReview looks stalled / many skipped benchmarks | You're being rate limited. Increase `nanoreview.request_delay_seconds` (default 3) and/or lower `max_new_lookups_per_run`; the service caches aggressively, so repeated runs need fewer lookups. |
+| A CPU or GPU shows "—" for its score | The benchmark table doesn't recognise it (the deal page says so). Add the model to `CPU_EXACT_SCORES` / `GPU_EXACT_SCORES` in `src/services/hardware_benchmarks.py`. |
 | Telegram `HTTP 401 Unauthorized` | Bad/expired bot token. Re-check `TELEGRAM_BOT_TOKEN` (`python -c "import os;print(os.environ.get('TELEGRAM_BOT_TOKEN'))"`), and confirm the bot was messaged once so `TELEGRAM_CHAT_ID` is valid. Delivery falls back to console meanwhile. |
 | "blocked during fetch" / "blocked the app" in the logs | OLX refused the automated request. The app does not get around this (PRD §3.1) and asks again after 6 hours or a restart. Ask OLX for permission or API access. |
 | Config error mentioning "weights must sum to a positive value" | Every active profile needs non-empty `weights` summing > 0 (intentional PRD §5.2 rule). |

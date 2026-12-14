@@ -38,8 +38,8 @@ Condition = Literal["new", "used", "refurbished", "damaged", "unknown"]
 WEIGHT_COMPONENTS = frozenset(
     {
         "price_value",
-        "nanoreview_cpu_score",
-        "nanoreview_gpu_score",
+        "cpu_score",
+        "gpu_score",
         "ram",
         "storage",
         "condition",
@@ -47,6 +47,21 @@ WEIGHT_COMPONENTS = frozenset(
         "distance",
     }
 )
+
+
+#: Weight names of configs from before the NanoReview lookups were removed.
+LEGACY_WEIGHT_NAMES = {"nanoreview_cpu_score": "cpu_score", "nanoreview_gpu_score": "gpu_score"}
+
+
+def _renamed(data: Any, names: dict[str, str]) -> Any:
+    """``data`` with its legacy keys under their new names (a new key wins)."""
+    if not isinstance(data, dict) or not any(old in data for old in names):
+        return data
+    out = {k: v for k, v in data.items() if k not in names}
+    for old, new in names.items():
+        if old in data:
+            out.setdefault(new, data[old])
+    return out
 
 
 class ConfigError(Exception):
@@ -245,47 +260,6 @@ class CustomsConfig(BaseModel):
         return self.rates.get(oc, self.default_rate)
 
 
-class ScoreNormalizationConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    scale_min: float = 0.0
-    scale_max: float = 100.0
-
-    @model_validator(mode="after")
-    def _check_range(self) -> "ScoreNormalizationConfig":
-        if self.scale_max <= self.scale_min:
-            raise ValueError("nanoreview.score_normalization.scale_max must exceed scale_min")
-        return self
-
-
-class NanoReviewConfig(BaseModel):
-    """NanoReview benchmark service settings (PRD §9, §23 "nanoreview")."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    enabled: bool = True
-    base_url: str = "https://nanoreview.net"
-    use_cache: bool = True
-    cache_directory: str = "cache/nanoreview"
-    cpu_cache_ttl_days: int = Field(default=365, ge=1)
-    gpu_cache_ttl_days: int = Field(default=365, ge=1)
-    laptop_cache_ttl_days: int = Field(default=30, ge=1)
-    request_delay_seconds: float = Field(default=3.0, ge=0)
-    timeout_seconds: float = Field(default=20.0, gt=0, le=120)
-    max_new_lookups_per_run: int = Field(default=20, ge=0, le=200)
-    stop_on_block: bool = True
-    fallback_to_internal_benchmarks: bool = True
-    score_normalization: ScoreNormalizationConfig = Field(default_factory=ScoreNormalizationConfig)
-
-    @field_validator("base_url")
-    @classmethod
-    def _check_base_url(cls, v: str) -> str:
-        v = v.rstrip("/")
-        if not v.startswith(("http://", "https://")):
-            raise ValueError("nanoreview.base_url must start with http:// or https://")
-        return v
-
-
 class ProfileFilters(BaseModel):
     """Mandatory hard filters (PRD §5.1, §11.1). All optional; absent = pass-all."""
 
@@ -336,6 +310,11 @@ class SearchProfile(BaseModel):
     #: What "best deal" means for this profile (PRD §7).
     mode: Literal["best_value", "cheapest_acceptable", "performance_per_price"] = "best_value"
     notify_min_score: float | None = Field(default=None, ge=0, le=100)
+
+    @field_validator("weights", mode="before")
+    @classmethod
+    def _rename_legacy_weights(cls, v: Any) -> Any:
+        return _renamed(v, LEGACY_WEIGHT_NAMES)
 
     @field_validator("weights")
     @classmethod
@@ -423,8 +402,8 @@ class NotificationConfig(BaseModel):
 
     enabled: bool = True
     minimum_score: float = Field(default=75.0, ge=0, le=100)
-    minimum_nanoreview_cpu_score: float | None = Field(default=None, ge=0)
-    minimum_nanoreview_gpu_score: float | None = Field(default=None, ge=0)
+    minimum_cpu_score: float | None = Field(default=None, ge=0)
+    minimum_gpu_score: float | None = Field(default=None, ge=0)
     notify_only_new_listings: bool = True
     notify_price_drops: bool = True
     min_price_drop_percent: float = Field(default=5.0, ge=0, le=100)
@@ -434,6 +413,14 @@ class NotificationConfig(BaseModel):
     channels: list[NotificationChannel] = Field(default_factory=lambda: ["console"])
     telegram: TelegramChannelConfig = Field(default_factory=TelegramChannelConfig)
     digest: DigestConfig = Field(default_factory=DigestConfig)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _rename_legacy_minimums(cls, data: Any) -> Any:
+        return _renamed(data, {
+            "minimum_nanoreview_cpu_score": "minimum_cpu_score",
+            "minimum_nanoreview_gpu_score": "minimum_gpu_score",
+        })
 
     @field_validator("channels")
     @classmethod
@@ -537,13 +524,20 @@ class AppConfig(BaseModel):
     exchange_rates: ExchangeRatesConfig = Field(default_factory=ExchangeRatesConfig)
     customs: CustomsConfig = Field(default_factory=CustomsConfig)
     # ------------------------------------------------------------------------
-    nanoreview: NanoReviewConfig = Field(default_factory=NanoReviewConfig)
     scoring: ScoringConfig = Field(
         default_factory=lambda: ScoringConfig(default_profile="Best Value Laptop")
     )
     notification: NotificationConfig = Field(default_factory=NotificationConfig)
     location: LocationConfig = Field(default_factory=LocationConfig)
     profiles: list[SearchProfile] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_nanoreview(cls, data: Any) -> Any:
+        """Ignore the settings of the NanoReview lookups, which were removed."""
+        if isinstance(data, dict) and "nanoreview" in data:
+            data = {k: v for k, v in data.items() if k != "nanoreview"}
+        return data
 
     @model_validator(mode="before")
     @classmethod
@@ -828,12 +822,10 @@ __all__ = [
     "ExchangeRatesConfig",
     "LocationConfig",
     "LoggingConfig",
-    "NanoReviewConfig",
     "NotificationChannel",
     "NotificationConfig",
     "ProfileFilters",
     "RetryConfig",
-    "ScoreNormalizationConfig",
     "ScoringConfig",
     "SearchProfile",
     "SourceConfig",

@@ -72,44 +72,25 @@ def format_age(posted_at: datetime | None, now: datetime | None = None) -> str:
 
 
 def _hardware_scores(candidate: Any) -> tuple[float | None, float | None]:
-    """Best-known NanoReview CPU/GPU scores for a candidate.
+    """The candidate's CPU and GPU benchmark scores (0-100), when known.
 
-    Priority: scoring-engine component scores -> ScoredListing attributes ->
-    listing.nanoreview_comparison -> parsed spec nanoreview_score fields.
+    Read from the scoring engine's component scores, else from same-named
+    attributes of the scored listing.
     """
     sl = getattr(candidate, "scored_listing", None)
     comps = getattr(sl, "component_scores", None)
     if isinstance(comps, dict):
-        cpu = comps.get("nanoreview_cpu_score")
-        gpu = comps.get("nanoreview_gpu_score")
+        cpu, gpu = comps.get("cpu_score"), comps.get("gpu_score")
         if cpu is not None or gpu is not None:
             return cpu, gpu
-    if sl is not None:
-        cpu = getattr(sl, "nanoreview_cpu_score", None)
-        gpu = getattr(sl, "nanoreview_gpu_score", None)
-        if cpu is not None or gpu is not None:
-            return cpu, gpu
-    listing = getattr(candidate, "listing", None)
-    if listing is not None:
-        cmp_ = getattr(listing, "nanoreview_comparison", None)
-        if cmp_ is not None:
-            cpu = getattr(cmp_, "cpu_score", None)
-            gpu = getattr(cmp_, "gpu_score", None)
-            if cpu is not None or gpu is not None:
-                return cpu, gpu
-        specs = getattr(listing, "parsed_specs", None)
-        if specs is not None:
-            cpu = getattr(getattr(specs, "cpu", None), "nanoreview_score", None)
-            gpu = getattr(getattr(specs, "gpu", None), "nanoreview_score", None)
-            return cpu, gpu
-    return None, None
+    return getattr(sl, "cpu_score", None), getattr(sl, "gpu_score", None)
 
 
 def format_notification_message(candidate: Any) -> str:
     """Format one :class:`NotificationCandidate`-like object per PRD §13.
 
-    Includes: event type, title, price + currency, deal score, NanoReview
-    CPU/GPU scores (when available), reason, location, link and the matched
+    Includes: event type, title, price + currency, deal score, CPU/GPU
+    benchmark scores (when available), reason, location, link and the matched
     profile name.
     """
     listing = getattr(candidate, "listing", None)
@@ -136,8 +117,8 @@ def format_notification_message(candidate: Any) -> str:
         f"Title: {title}",
         f"Price: {price_txt}",
         f"Deal Score: {score_txt}/100",
-        f"NanoReview CPU Score: {_fmt_num(cpu)}",
-        f"NanoReview GPU Score: {_fmt_num(gpu)}",
+        f"CPU Score: {_fmt_num(cpu)}",
+        f"GPU Score: {_fmt_num(gpu)}",
         f"Reason: {reason}",
         f"Location: {location}",
         f"Posted: {format_age(getattr(listing, 'posted_at', None))}",

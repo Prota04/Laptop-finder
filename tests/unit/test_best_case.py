@@ -29,7 +29,7 @@ def config(base_config_dict, *profiles) -> AppConfig:
     base = {
         "name": "Best Value Laptop", "active": True,
         "filters": {"price_min": 1000, "price_max": 2000, "ram_min_gb": 16},
-        "weights": {"price_value": 50, "nanoreview_gpu_score": 50},
+        "weights": {"price_value": 50, "gpu_score": 50},
     }
     data["profiles"] = [base] + [
         {**copy.deepcopy(base), **p, "filters": {**base["filters"], **p.get("filters", {})}} for p in profiles
@@ -140,7 +140,7 @@ class TestCouldBeADeal:
         data = copy.deepcopy(base_config_dict)
         data["profiles"] = [{
             "name": "Best Value Laptop", "active": True, "filters": {"ram_min_gb": 16},
-            "weights": {"price_value": 50, "nanoreview_gpu_score": 50},
+            "weights": {"price_value": 50, "gpu_score": 50},
         }]
         cfg = AppConfig.model_validate(data)
         assert worth(cfg, ad(cfg, "Lenovo IdeaPad 16GB 512GB", 9000))

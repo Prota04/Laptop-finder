@@ -51,7 +51,6 @@ def make_app_cfg(notification: dict | None = None) -> AppConfig:
         ],
         "exchange_rates": {"base_currency": "EUR", "rates": {"EUR": 1.0, "BAM": 0.51129}},
         "customs": {"enabled": True, "destination_country": "BA"},
-        "nanoreview": {"enabled": True},
         "scoring": {"default_profile": "Best Value Laptop"},
         "notification": {"enabled": True, "channels": ["console"]},
         # SearchProfile requires weights summing to a positive value (PRD §5.2,
@@ -122,8 +121,8 @@ class _ScoredStub:
 
     def __post_init__(self):
         self.component_scores = {
-            "nanoreview_cpu_score": self.cpu,
-            "nanoreview_gpu_score": self.gpu,
+            "cpu_score": self.cpu,
+            "gpu_score": self.gpu,
         }
 
 
@@ -201,8 +200,8 @@ def test_new_deal_console_delivery_and_formatting(caplog):
     assert "Lenovo ThinkPad T480" in text
     assert "750 BAM" in text
     assert "Deal Score: 91/100" in text
-    assert "NanoReview CPU Score: 68" in text
-    assert "NanoReview GPU Score: 35" in text
+    assert "CPU Score: 68" in text
+    assert "GPU Score: 35" in text
     assert "Matched profile: Best Value Laptop" in text
     assert "Event: new_deal" in text
     assert "https://www.olx.ba/detail/L1" in text
@@ -471,8 +470,8 @@ def test_formatter_includes_all_required_fields():
         "Title:",
         "Price: 750 BAM",
         "Deal Score: 88.4/100",
-        "NanoReview CPU Score: 68",
-        "NanoReview GPU Score: 35",
+        "CPU Score: 68",
+        "GPU Score: 35",
         "Reason:",
         "Location: Sarajevo",
         "Link: https://www.olx.ba/detail/L1",
@@ -485,8 +484,8 @@ def test_formatter_includes_all_required_fields():
 def test_formatter_handles_missing_hardware_scores():
     cand = make_candidate(cpu_score=None, gpu_score=None)
     msg = format_notification_message(cand)
-    assert "NanoReview CPU Score: N/A" in msg
-    assert "NanoReview GPU Score: N/A" in msg
+    assert "CPU Score: N/A" in msg
+    assert "GPU Score: N/A" in msg
 
 
 def test_format_price_variants():

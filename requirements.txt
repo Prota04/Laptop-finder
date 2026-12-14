@@ -28,7 +28,6 @@ python-telegram-bot==22.8
 # --- Testing libraries ---
 pytest==9.2.0
 pytest-asyncio==1.4.1
-respx==0.23.1
 pytest-cov==7.0.0
 
 # Note: SQLite is provided by the Python standard library (sqlite3).

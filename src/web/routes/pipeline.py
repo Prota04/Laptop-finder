@@ -49,16 +49,10 @@ def app_scheduler(request: Request) -> Any | None:
     storage = getattr(request.app.state, "storage", None)
     if cfg is None or storage is None:
         return None
-    from src.services.nanoreview_service import NanoReviewService
     from src.services.notification_service import NotificationService
     from src.services.scheduler import PipelineScheduler
 
-    scheduler = PipelineScheduler(
-        cfg,
-        storage,
-        nanoreview_service=NanoReviewService(cfg.nanoreview, storage),
-        notifier=NotificationService(cfg, storage),
-    )
+    scheduler = PipelineScheduler(cfg, storage, notifier=NotificationService(cfg, storage))
     request.app.state.scheduler = scheduler
     return scheduler
 
