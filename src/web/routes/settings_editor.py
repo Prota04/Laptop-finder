@@ -8,6 +8,7 @@ write via ``save_config()``'s atomic temp-file strategy, then hot-reload
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import parse_qsl, quote
 
@@ -17,12 +18,14 @@ from pydantic import ValidationError
 from starlette.datastructures import FormData
 
 from src.config import (
+    WEEKDAYS,
     WEIGHT_COMPONENTS,
     AppConfig,
     SearchProfile,
     load_config,
     save_config,
 )
+from src.services import digest
 from src.services.profile_presets import get_preset, tailored, unique_name
 from src.utils.places import place_names
 
@@ -417,12 +420,45 @@ async def general_settings_form(request: Request):
             "location_place": config.location.place or "",
             "location_mode": config.location.mode,
             "location_radius_km": config.location.radius_km,
+            "digest_frequency": config.notification.digest.frequency,
+            "digest_weekday": config.notification.digest.weekday,
+            "digest_hour": config.notification.digest.hour,
+            "digest_deals_per_profile": config.notification.digest.deals_per_profile,
         }
-    flash = request.query_params.get("flash", "")
+    return _general_page(request, config, form_data, flash=request.query_params.get("flash", ""))
+
+
+def _general_page(
+    request: Request,
+    config: AppConfig | None,
+    form_data: dict[str, Any],
+    *,
+    errors: list[str] | None = None,
+    flash: str = "",
+    status_code: int = 200,
+):
     return request.app.state.templates.TemplateResponse(
         request,
         "settings_general.html",
-        {"form_data": form_data, "errors": [], "flash": flash, "place_names": place_names()},
+        {
+            "form_data": form_data,
+            "errors": errors or [],
+            "flash": flash,
+            "place_names": place_names(),
+            "weekdays": WEEKDAYS,
+            "alerts_on": config.notification.enabled if config else True,
+            "digest_schedule": (
+                digest.schedule(
+                    config,
+                    getattr(request.app.state, "storage", None),
+                    datetime.now(timezone.utc),
+                )
+                if config
+                else {}
+            ),
+            "timezone": config.timezone if config else "",
+        },
+        status_code=status_code,
     )
 
 
@@ -448,6 +484,16 @@ async def general_settings_save(request: Request):
             val = _parse_number(form, fld, cast, errors)
             if val is not None:
                 notif_updates[fld] = val
+    if "digest_frequency" in form:
+        notif_updates["digest"] = {
+            **config.notification.digest.model_dump(),
+            "frequency": str(form.get("digest_frequency") or "off").strip(),
+            "weekday": str(form.get("digest_weekday") or "monday").strip(),
+        }
+        for fld in ("hour", "deals_per_profile"):
+            val = _parse_number(form, f"digest_{fld}", int, errors)
+            if val is not None:
+                notif_updates["digest"][fld] = val
     if notif_updates:
         updates["notification"] = notif_updates
 
@@ -468,12 +514,7 @@ async def general_settings_save(request: Request):
         except ValidationError as exc:
             errors = _format_validation_errors(exc)
     if errors:
-        return request.app.state.templates.TemplateResponse(
-            request,
-            "settings_general.html",
-            {"form_data": dict(form), "errors": errors, "flash": "", "place_names": place_names()},
-            status_code=422,
-        )
+        return _general_page(request, config, dict(form), errors=errors, status_code=422)
 
     _save_and_reload(request, new_cfg)
     return _redirect_with_flash(

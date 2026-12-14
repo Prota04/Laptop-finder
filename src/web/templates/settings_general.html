@@ -66,6 +66,57 @@
   </fieldset>
 
   <fieldset>
+    <legend>Deal Digest</legend>
+    <div class="fieldset-body">
+    <p class="muted">A daily or weekly message on the alert channels with each active
+      profile's best deals still listed. The first check at or after the chosen time
+      ({{ timezone }} time) sends it.</p>
+    <div class="form-grid">
+      <label>
+        Send
+        {% set freq = form_data.get('digest_frequency', 'off') %}
+        <select name="digest_frequency">
+          <option value="off" {{ 'selected' if freq == 'off' else '' }}>Never</option>
+          <option value="daily" {{ 'selected' if freq == 'daily' else '' }}>Daily</option>
+          <option value="weekly" {{ 'selected' if freq == 'weekly' else '' }}>Weekly</option>
+        </select>
+      </label>
+      <label>
+        Day (when weekly)
+        {% set weekday = form_data.get('digest_weekday', 'monday') %}
+        <select name="digest_weekday">
+          {% for day in weekdays %}
+          <option value="{{ day }}" {{ 'selected' if day == weekday else '' }}>{{ day|capitalize }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>
+        Time
+        {% set hour = form_data.get('digest_hour', 8)|string %}
+        <select name="digest_hour">
+          {% for h in range(24) %}
+          <option value="{{ h }}" {{ 'selected' if h|string == hour else '' }}>{{ '%02d:00'|format(h) }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>
+        Deals per profile
+        <input type="number" name="digest_deals_per_profile" min="1" max="10"
+               value="{{ form_data.get('digest_deals_per_profile', 5) }}">
+      </label>
+    </div>
+    {% if not alerts_on %}
+    <p class="meta">Alerts are switched off in config.json, so no digest is sent.</p>
+    {% elif digest_schedule.next or digest_schedule.last %}
+    <p class="meta">
+      {% if digest_schedule.next %}Next digest: {{ digest_schedule.next }}.{% endif %}
+      {% if digest_schedule.last %}Last sent: {{ digest_schedule.last }}.{% endif %}
+    </p>
+    {% endif %}
+    </div>
+  </fieldset>
+
+  <fieldset>
     <legend>Location</legend>
     <div class="fieldset-body">
     <p class="muted">Where you are. Leave the place empty to ignore location.

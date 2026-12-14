@@ -40,6 +40,7 @@
       <tr><th>Price drops</th><td>{{ yes_no(summary.notification.notify_price_drops) }} <span class="meta">from {{ summary.notification.min_price_drop_percent }}%</span></td></tr>
       <tr><th>Max per run / cooldown</th><td class="num" style="text-align:left">{{ summary.notification.max_notifications_per_run }} / {{ summary.notification.cooldown_hours }} h</td></tr>
       <tr><th>Channels</th><td>{{ summary.notification.channels|join(', ') }}</td></tr>
+      <tr><th>Digest</th><td>{{ summary.notification.digest }}{% if summary.notification.digest_schedule.next %} <span class="meta">next: {{ summary.notification.digest_schedule.next }}</span>{% endif %}</td></tr>
     </tbody></table>
   </section>
 
