@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% set active = 'profiles' %}
+{% set tab = 'yours' %}
 {% block title %}Profiles — Laptop Deal Tracker{% endblock %}
 {% block content %}
 <div class="page-head">
@@ -9,6 +10,7 @@
   </div>
   <div class="head-actions"><a href="/settings/profiles" class="btn btn-secondary">Edit profiles</a></div>
 </div>
+{% include "_profile_tabs.html" %}
 
 {% if profiles %}
 <div class="sheet-grid">
@@ -46,6 +48,6 @@
   {% endfor %}
 </div>
 {% else %}
-<div class="empty">No profiles configured. <a href="/settings/profiles/new">Create one</a>.</div>
+<div class="empty">No profiles configured. <a href="/profiles/choose">Answer three questions</a> to get one, <a href="/profiles/premade">pick a premade one</a> or <a href="/settings/profiles/new">make your own</a>.</div>
 {% endif %}
 {% endblock %}

@@ -43,7 +43,7 @@ from src.web.presenters import (
     weight_shares,
 )
 from src.web.routes import dashboard, deals, logs, pipeline, profiles, settings
-from src.web.routes import settings_editor
+from src.web.routes import profile_picker, settings_editor
 from src.web.routes.settings_editor import reload_config
 
 logger = logging.getLogger(__name__)
@@ -138,6 +138,7 @@ def create_app(
     app.include_router(dashboard.router)
     app.include_router(deals.router)
     app.include_router(profiles.router)
+    app.include_router(profile_picker.router)
     app.include_router(logs.router)
     app.include_router(settings.router)
     app.include_router(settings_editor.router)

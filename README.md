@@ -195,6 +195,32 @@ ignored and the other weights share the 100%.
 Inactive examples included in the default config: **Gaming Budget** (GPU-heavy,
 dedicated-GPU required) and **Student Basic** (cheap, RAM/storage-focused).
 
+#### Premade profiles and "Help me choose"
+
+You don't have to write a profile yourself. The dashboard's **Profiles** page
+has two more tabs:
+
+- **Help me choose** asks three questions: what the laptop is for, the most
+  you would pay, and what matters most (overall value, the lowest price, or
+  the most power for the money). It suggests a premade profile and two
+  alternatives, each fitted to your answers:
+  - your budget becomes the price ceiling;
+  - the floor drops to half the budget if the profile's own floor is higher;
+  - "lowest price" and "most power" set what a best deal means.
+- **Premade profiles** lists all of them: Best Value Laptop, Student Basic,
+  Cheapest Usable, Office & Business, Programming, Gaming Budget, Gaming
+  Performance, Photo & Video Editing, Apple MacBook (ads that name macOS or
+  a MacBook) and Most Power for the Money.
+
+**Add and turn on** copies a profile into `config.json` as a normal, active
+profile. You can edit it like your own, or open it in the profile editor
+first with **Customize**. If the name is taken, a number is added. Your own
+profiles are never changed, unless you tick "Turn off my other profiles".
+The catalog itself is in `src/services/profile_presets.py`.
+
+Battery life, weight and screen quality are not judged yet, so there is no
+travel or display-focused profile.
+
 ### How a listing is scored
 
 - Each weighted part gets 0–100. A part that can't be judged (unknown CPU or
@@ -345,6 +371,8 @@ reload, since the page's data is from before the check.
 | `/deals/compare?id=source/id&id=…` | **Compare** — two to four listings side by side; the best value in each row is green. |
 | `/deals/{source}/{listing_id}` | **Deal detail** — spec sheet with benchmark bars, each profile's score with its reasons tagged Good / Note / Warning / Error and a points breakdown, a price-history chart (with a table view), listing facts and the source link. Returns 404 for unknown listings. |
 | `/profiles` | Active and inactive search profiles: mode, alert score, filters and each weight's share. |
+| `/profiles/choose` | **Help me choose** — a three-question survey (use, budget, priority) that suggests premade profiles fitted to the answers. Query params: `use`, `budget`, `priority`. |
+| `/profiles/premade` | Every premade profile, marked when you already have one by that name. **Add and turn on** (POST `/profiles/premade/add`) copies one into the config; **Customize** opens it in the profile editor (`/settings/profiles/new?preset=…`). |
 | `/logs` | Recent runs with their status (`success`, `partial`, `failed`, …) and the warnings and errors each one reported. |
 | `/settings` | Summary of sources and notification thresholds. Secrets (Telegram token/chat id) are always masked. |
 | `/settings/profiles`, `/settings/general` | Editors for search profiles and general settings. Saved changes reach the running scheduler without a restart. |
@@ -465,6 +493,7 @@ storage uses `tmp_path` SQLite databases, and schedulers use fake clocks.
 │   │   ├── nanoreview_service.py         # Cached benchmark lookups
 │   │   ├── nanoreview_fallbacks.py       # Internal benchmark tables
 │   │   ├── scoring_engine.py   # Pure weighted scoring + explanations
+│   │   ├── profile_presets.py  # Premade profiles + the "help me choose" survey
 │   │   ├── notification_service.py        # Console/Telegram dispatch + dedupe
 │   │   └── notifier.py
 │   ├── storage/database.py     # Storage facade, schema v5 + migrations
@@ -475,7 +504,7 @@ storage uses `tmp_path` SQLite databases, and schedulers use fake clocks.
 │       ├── deal_queries.py     # Dashboard SQL
 │       ├── catalog.py          # Deals filters and their counts
 │       ├── presenters.py       # Status strip, score notes, links, price chart
-│       ├── routes/             # dashboard, deals, profiles, logs, settings, editors, run check
+│       ├── routes/             # dashboard, deals, profiles, premade profiles, logs, settings, editors, run check
 │       ├── templates/          # Jinja2 pages (base + 8 views + 404, shared macros)
 │       └── static/             # style.css, check-progress.js (the progress bar)
 └── tests/

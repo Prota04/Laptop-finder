@@ -871,3 +871,130 @@ async def test_dashboard_counts_deals_at_alert_level(client, storage):
     r = await client.get("/")
     assert "At alert level" in r.text
     assert "Recent runs" in r.text and "Score ≥ 75" in r.text
+
+
+# --------------------------------------------------------------------------- #
+# Premade profiles and the "help me choose" survey
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.asyncio
+async def test_survey_asks_three_questions(editor):
+    client, _, _ = editor
+    r = await client.get("/profiles/choose")
+    assert r.status_code == 200
+    for text in ("What will you use it for?", "The most you would pay", "What matters most?"):
+        assert text in r.text
+    assert "Recommended for you" not in r.text
+
+
+@pytest.mark.asyncio
+async def test_survey_recommends_a_profile_fitted_to_the_answers(editor):
+    client, _, _ = editor
+    r = await client.get(
+        "/profiles/choose", params={"use": "gaming", "budget": "1500", "priority": "power"}
+    )
+    assert r.status_code == 200
+    assert "Best match" in r.text
+    assert 'value="Gaming Performance (up to 1500 BAM)"' in r.text
+    assert "750–1500 BAM" in r.text
+    assert "Performance per price" in r.text
+    assert "Turn off my other profiles (1 on)" in r.text
+    assert "/settings/profiles/new?preset=gaming-performance&amp;budget=1500&amp;priority=power" in r.text
+
+
+@pytest.mark.asyncio
+async def test_survey_explains_a_missing_or_bad_budget(editor):
+    client, _, _ = editor
+    r = await client.get("/profiles/choose", params={"use": "gaming", "budget": "lots"})
+    assert r.status_code == 422
+    assert "is not a number" in r.text
+    r = await client.get("/profiles/choose", params={"use": "gaming", "budget": "50"})
+    assert "Enter a budget between 100 and 20000 BAM." in r.text
+    assert "Recommended for you" not in r.text
+
+
+@pytest.mark.asyncio
+async def test_premade_page_lists_every_preset_and_marks_those_you_have(editor):
+    from src.services.profile_presets import PRESETS
+
+    client, _, _ = editor
+    r = await client.get("/profiles/premade")
+    assert r.status_code == 200
+    for preset in PRESETS:
+        assert preset.name.replace("&", "&amp;") in r.text
+    assert r.text.count("In your profiles") == 1  # Best Value Laptop
+    assert r.text.count("Add and turn on") == len(PRESETS) - 1
+
+
+@pytest.mark.asyncio
+async def test_adding_a_fitted_preset_saves_it_turned_on(editor):
+    client, app, path = editor
+    r = await client.post(
+        "/profiles/premade/add",
+        data={"preset": "gaming-budget", "budget": "900", "priority": "cheap"},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+    assert r.headers["location"].startswith("/profiles?flash=")
+    profile = app.state.config.get_profile("Gaming Budget (up to 900 BAM)")
+    assert profile.active and profile.mode == "cheapest_acceptable"
+    assert (profile.filters.price_min, profile.filters.price_max) == (400, 900)
+    assert app.state.config.get_profile("Best Value Laptop").active  # others stay on
+    assert "Gaming Budget (up to 900 BAM)" in path.read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_adding_a_preset_can_turn_the_others_off(editor):
+    client, app, _ = editor
+    await client.post("/profiles/premade/add", data={"preset": "office", "pause_others": "on"})
+    cfg = app.state.config
+    assert [p.name for p in cfg.active_profiles] == ["Office & Business"]
+    assert cfg.scoring.default_profile == "Office & Business"
+
+
+@pytest.mark.asyncio
+async def test_adding_a_preset_you_have_keeps_both(editor):
+    client, app, _ = editor
+    await client.post("/profiles/premade/add", data={"preset": "best-value"})
+    names = [p.name for p in app.state.config.profiles]
+    assert names == ["Best Value Laptop", "PC/Mac '24", "Best Value Laptop 2"]
+    # The user's own profile is untouched.
+    assert app.state.config.get_profile("Best Value Laptop").mode == "cheapest_acceptable"
+
+
+@pytest.mark.asyncio
+async def test_adding_an_unknown_preset_changes_nothing(editor):
+    client, app, path = editor
+    before = path.read_text(encoding="utf-8")
+    r = await client.post(
+        "/profiles/premade/add", data={"preset": "nope"}, follow_redirects=False
+    )
+    assert r.status_code == 303 and "does+not+exist" in r.headers["location"].replace("%20", "+")
+    assert path.read_text(encoding="utf-8") == before
+    assert len(app.state.config.profiles) == 2
+
+
+@pytest.mark.asyncio
+async def test_customizing_a_preset_fills_in_the_new_profile_form(editor):
+    client, app, _ = editor
+    page = await client.get(
+        "/settings/profiles/new", params={"preset": "programming", "budget": "1200"}
+    )
+    assert page.status_code == 200
+    assert 'value="Programming (up to 1200 BAM)"' in page.text
+    data = _submitted(page.text)
+    assert data["price_max"] == ["1200.0"] and data["ram_min_gb"] == ["16"]
+    r = await client.post("/settings/profiles/save", data=data | {"is_new": "true"})
+    assert r.status_code == 303
+    assert app.state.config.get_profile("Programming (up to 1200 BAM)").active
+
+
+@pytest.mark.asyncio
+async def test_profiles_pages_share_tabs(editor):
+    client, _, _ = editor
+    for path in ("/profiles", "/profiles/choose", "/profiles/premade"):
+        r = await client.get(path)
+        assert 'aria-current="page">' in r.text
+        for label in ("Your profiles", "Help me choose", "Premade profiles"):
+            assert label in r.text, (path, label)

@@ -1,0 +1,117 @@
+{% extends "base.html" %}
+{% set active = 'profiles' %}
+{% set tab = 'choose' %}
+{% block title %}Help me choose — Profiles{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Search profiles</h1>
+    <p class="meta sub">Three questions, and a premade profile fitted to your answers.</p>
+  </div>
+</div>
+{% include "_profile_tabs.html" %}
+
+{% if errors %}
+<div class="banner banner-err" role="alert">
+  <span class="icon" aria-hidden="true">!</span>
+  <div><strong>Please check your answers.</strong>
+    <ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul>
+  </div>
+</div>
+{% endif %}
+
+<div class="choose-layout">
+  <form method="get" action="/profiles/choose" class="config-form survey">
+    <fieldset>
+      <legend>1 · What will you use it for?</legend>
+      <div class="fieldset-body choice-list">
+        {% for key, label, hint in uses %}
+        <label class="choice">
+          <input type="radio" name="use" value="{{ key }}" required{% if answers.use == key %} checked{% endif %}>
+          <span><strong>{{ label }}</strong><span class="meta">{{ hint }}</span></span>
+        </label>
+        {% endfor %}
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend>2 · The most you would pay</legend>
+      <div class="fieldset-body">
+        <label class="budget-field">
+          <span class="sr-only">Budget in BAM</span>
+          <input type="number" name="budget" min="100" max="20000" step="10" inputmode="numeric"
+                 value="{{ answers.budget_text }}" placeholder="e.g. 1200" required>
+          <span class="unit">BAM</span>
+        </label>
+        <p class="meta hint">Laptops above this price are left out.</p>
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend>3 · What matters most?</legend>
+      <div class="fieldset-body choice-list">
+        {% for key, label, hint in priorities %}
+        <label class="choice">
+          <input type="radio" name="priority" value="{{ key }}"{% if answers.priority == key %} checked{% endif %}>
+          <span><strong>{{ label }}</strong><span class="meta">{{ hint }}</span></span>
+        </label>
+        {% endfor %}
+      </div>
+    </fieldset>
+
+    <div class="form-footer">
+      <span class="meta">Nothing is saved until you add a profile.</span>
+      <div class="actions"><button type="submit" class="btn btn-primary">Show my profile</button></div>
+    </div>
+  </form>
+
+  <div class="choose-results">
+    {% if suggestions %}
+    <h2 class="results-head">Recommended for you</h2>
+    {% for s in suggestions %}
+    {% set p = s.profile %}
+    <section class="panel suggestion{{ ' best' if loop.first else '' }}" aria-labelledby="pick-{{ loop.index }}">
+      <div class="panel-head">
+        <h3 id="pick-{{ loop.index }}">{{ s.preset.name }}</h3>
+        {% if loop.first %}<span class="badge badge-ok">Best match</span>{% else %}<span class="badge">Also worth a look</span>{% endif %}
+      </div>
+      <div class="panel-body">
+        <p class="summary">{{ s.preset.summary }}</p>
+        <p class="meta">{{ s.why }}</p>
+      </div>
+      <table class="kv">
+        <tbody>
+          <tr><th>Best deal means</th><td>{{ mode_labels.get(p.mode, p.mode) }}</td></tr>
+          <tr><th>Must have</th><td><div class="chips">{% for x in filter_summary(p.filters) %}<span class="chip">{{ x }}</span>{% endfor %}</div></td></tr>
+          <tr><th>Weights</th><td class="meta">{% for label, share in weight_shares(p.weights) %}{{ label }} <span class="num">{{ '%.0f'|format(share) }}%</span>{% if not loop.last %} · {% endif %}{% endfor %}</td></tr>
+        </tbody>
+      </table>
+      <form method="post" action="/profiles/premade/add" class="add-form">
+        <input type="hidden" name="preset" value="{{ s.preset.key }}">
+        <input type="hidden" name="budget" value="{{ '%g'|format(budget) }}">
+        <input type="hidden" name="priority" value="{{ answers.priority }}">
+        <label class="name-field">
+          <span class="micro">Save as</span>
+          <input type="text" name="name" value="{{ s.name }}" required>
+        </label>
+        {% if active_names %}
+        <label class="checkbox-inline" title="Now on: {{ active_names|join(', ') }}">
+          <input type="checkbox" name="pause_others"> Turn off my other profiles ({{ active_names|length }} on)
+        </label>
+        {% endif %}
+        <div class="row-actions">
+          <a href="{{ s.customize_url }}" class="btn btn-secondary btn-sm">Customize first</a>
+          <button type="submit" class="btn btn-sm {{ 'btn-primary' if loop.first else 'btn-secondary' }}">Add and turn on</button>
+        </div>
+      </form>
+    </section>
+    {% endfor %}
+    {% else %}
+    <div class="empty">
+      Answer the questions to see which premade profile fits you, fitted to your budget.
+      Or <a href="/profiles/premade">browse all premade profiles</a>.
+    </div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}
