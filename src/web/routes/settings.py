@@ -1,4 +1,4 @@
-"""GET /settings — read-only config summary with secrets masked (PRD §20)."""
+"""GET /settings — read-only config summary."""
 
 from __future__ import annotations
 
@@ -10,13 +10,6 @@ from src.services import digest
 from src.web.presenters import location_text
 
 router = APIRouter()
-
-_MASK = "***masked***"
-
-
-def _mask(value: str | None) -> str:
-    return _MASK if value else "(not set)"
-
 
 def _digest_text(config) -> str:
     """'Weekly, Monday 08:00, 5 deals per profile' or 'Off'."""
@@ -33,8 +26,6 @@ async def settings_page(request: Request):
     summary: dict = {}
     if config is not None:
         n = config.notification
-        tg = n.telegram
-        creds = tg.resolve_credentials()
         summary = {
             "app_name": config.app_name,
             "version": config.version,
@@ -65,14 +56,6 @@ async def settings_page(request: Request):
                     getattr(request.app.state, "storage", None),
                     datetime.now(timezone.utc),
                 ),
-            },
-            # Only env-var *names* + a configured yes/no flag are shown; the
-            # actual token/chat id values are never rendered (PRD §20).
-            "telegram": {
-                "bot_token_env": tg.bot_token_env,
-                "chat_id_env": tg.chat_id_env,
-                "bot_token": _mask(creds[0]) if creds else "(not set)",
-                "chat_id": _mask(creds[1]) if creds else "(not set)",
             },
         }
     return request.app.state.templates.TemplateResponse(

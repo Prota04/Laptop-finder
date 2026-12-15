@@ -33,14 +33,13 @@ Integration notes (kept minimal on purpose)
   ones, so edited profiles and ageing listings show up in their scores
   (PRD §15). Only fetched listings can trigger a notification.
 * Notification channels belong to Module 9; this module only picks the
-  candidates and hands each to the injected notifier (sync or async method,
-  awaited transparently).
+  candidates and hands each to the injected notifier's ``notify`` (all at
+  once to ``notify_batch`` in batch mode).
 """
 
 from __future__ import annotations
 
 import asyncio
-import inspect
 import json
 import logging
 import math
@@ -521,8 +520,8 @@ class PipelineScheduler:
 
         # 9) Candidates + 11) send --------------------------------------------- #
         self._step("alerts")
-        await self._notification_phase(r, fetched_keys, new_keys, drops, dry_run=r.dry_run)
-        await self._digest_phase(r)
+        self._notification_phase(r, fetched_keys, new_keys, drops, dry_run=r.dry_run)
+        self._digest_phase(r)
 
         # 12) Older ads' pages, with what is left of the budget: they cannot
         # make an alert now, so they do not hold the alerts up. Their specs are
@@ -688,7 +687,7 @@ class PipelineScheduler:
         close = getattr(adapter, "aclose", None)
         if callable(close):
             try:
-                await _maybe_await(close())
+                await close()
             except Exception as exc:  # cleanup must not fail the run
                 log.warning("closing source adapter failed: %s", exc)
 
@@ -1189,7 +1188,7 @@ class PipelineScheduler:
 
     # -- notifications ------------------------------------------------------------------------ #
 
-    async def _notification_phase(
+    def _notification_phase(
         self,
         r: RunResult,
         fetched_keys: set[ListingKey],
@@ -1266,7 +1265,7 @@ class PipelineScheduler:
         over_cap, candidates = candidates[cap:], candidates[:cap]
         r.notification_candidates = candidates
 
-        undelivered = await self._deliver(r, candidates, dry_run=dry_run)
+        undelivered = self._deliver(r, candidates, dry_run=dry_run)
         if over_cap:
             r.warnings.append(
                 f"{len(over_cap)} alert(s) over the per-run cap of {cap}"
@@ -1276,7 +1275,7 @@ class PipelineScheduler:
         if undelivered is not None and read is not None:
             self._save_held(r, held, candidates, [*over_cap, *undelivered])
 
-    async def _deliver(
+    def _deliver(
         self, r: RunResult, candidates: Sequence[NotificationCandidate], *, dry_run: bool
     ) -> list[NotificationCandidate] | None:
         """Send the candidates; return those no channel delivered.
@@ -1304,13 +1303,13 @@ class PipelineScheduler:
 
         batch = getattr(self.notifier, "notify_batch", None)
         if cfg.batch_notifications and callable(batch):
-            return await self._send(r, batch, candidates, candidates)
+            return self._send(r, batch, candidates, candidates)
         undelivered: list[NotificationCandidate] = []
         for cand in candidates:
-            undelivered += await self._send(r, self._dispatch_notification, cand, [cand])
+            undelivered += self._send(r, self.notifier.notify, cand, [cand])
         return undelivered
 
-    async def _send(
+    def _send(
         self,
         r: RunResult,
         dispatch: Callable[[Any], Any],
@@ -1320,7 +1319,7 @@ class PipelineScheduler:
         """Dispatch ``payload``; return the candidates no channel delivered."""
         names = ", ".join(f"{c.listing.source}:{c.listing.listing_id}" for c in candidates)
         try:
-            outcome = await _maybe_await(dispatch(payload))
+            outcome = dispatch(payload)
         except Exception as exc:
             r.errors.append(f"notifier failed for {names}: {exc}")
             log.error("notifier error: %s", exc)
@@ -1410,7 +1409,7 @@ class PipelineScheduler:
 
     # -- digest ---------------------------------------------------------------- #
 
-    async def _digest_phase(self, r: RunResult) -> None:
+    def _digest_phase(self, r: RunResult) -> None:
         """Send the daily or weekly digest when its time has passed (``digest``)."""
         get_meta = getattr(self.storage, "get_meta", None)
         if r.dry_run or not callable(get_meta):
@@ -1450,7 +1449,7 @@ class PipelineScheduler:
             sections, frequency=cfg.digest.frequency, when=now.astimezone(tz)
         )
         try:
-            outcome = dict(await _maybe_await(send(text)) or {})
+            outcome = dict(send(text) or {})
         except Exception as exc:
             r.errors.append(f"digest not sent: {exc}")
             log.error("digest error: %s", exc)
@@ -1526,18 +1525,6 @@ class PipelineScheduler:
             log.warning("notification history check failed: %s", exc)
             return False
 
-    def _dispatch_notification(self, cand: NotificationCandidate) -> Any:
-        n = self.notifier
-        if callable(n) and not inspect.isclass(n):
-            return n(cand)
-        for meth in ("notify", "send", "send_batch", "notify_all"):
-            fn = getattr(n, meth, None)
-            if callable(fn):
-                return fn(cand)
-        raise TypeError(
-            "notifier exposes none of notify/send/send_batch/notify_all/__call__"
-        )
-
     def _log_notification(self, cand: NotificationCandidate) -> None:
         writer = getattr(self.storage, "log_notification", None)
         if not callable(writer):
@@ -1597,12 +1584,6 @@ def _parse_problems(r: RunResult) -> list[str]:
     """Run-log lines about listings that could not be read (PRD §15, §17)."""
     reasons = Counter(e.reason for e in r.parse_errors)
     return [f"warning: {n} listing(s) skipped: {reason}" for reason, n in reasons.most_common()]
-
-
-async def _maybe_await(value: Any) -> Any:
-    if inspect.isawaitable(value):
-        return await value
-    return value
 
 
 # --------------------------------------------------------------------------- #

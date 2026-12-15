@@ -273,16 +273,13 @@ class TestNotificationSection:
         with pytest.raises(ConfigError, match="channels"):
             load_config(write_config(base_config_dict))
 
-    def test_telegram_credentials_from_env(self, monkeypatch) -> None:
-        monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
-        monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
-        cfg = AppConfig.model_validate(
-            {"profiles": [{"name": "Best Value Laptop", "weights": {"ram": 100}}]}
-        )
-        assert cfg.notification.telegram.resolve_credentials() is None
-        monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "tok")
-        monkeypatch.setenv("TELEGRAM_CHAT_ID", "123")
-        assert cfg.notification.telegram.resolve_credentials() == ("tok", "123")
+    def test_telegram_settings_are_refused(self, base_config_dict, write_config) -> None:
+        base_config_dict["notification"]["channels"] = ["console", "telegram"]
+        base_config_dict["notification"]["telegram"] = {"bot_token_env": "TELEGRAM_BOT_TOKEN"}
+        with pytest.raises(ConfigError) as exc:
+            load_config(write_config(base_config_dict))
+        assert "notification.channels" in str(exc.value)
+        assert "notification.telegram" in str(exc.value)
 
 
 # --------------------------------------------------------------------------- #

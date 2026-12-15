@@ -2,23 +2,13 @@
 
 Open tasks in order of importance, most important first. Finished tasks are under [Done](#done).
 
-## 1. Remove Telegram
-
-- [ ] Remove Telegram entirely: the channel and everything that exists only for it. Not a refactor.
-  - `src/services/notification_service.py`: Telegram delivery and its credentials lookup, the HTTP client handling (`_get_client`, `_maybe_async_cm`, `_default_http_client_factory`), and the fake Telegram transport that production code switches to when it detects pytest (`_is_offline_test_environment`, `_OfflineTelegramTransport`).
-  - With the console as the only channel, the notifier needs no async path. Replace `notify` (it returns either a result or a coroutine), its aliases `send` / `send_batch` / `notify_all_async` and `_dispatch_sync` with one entry point, and have the scheduler call it directly instead of trying four method names (`src/services/scheduler.py:1529-1539`).
-  - `src/config.py`: `TelegramChannelConfig`, `"telegram"` among the channels, and the missing-credentials warning. `config.json`: the `telegram` section and channel. Decide whether a config that still has a `telegram` key fails with a clear error or is ignored.
-  - `requirements.txt`: `python-telegram-bot` (never imported).
-  - The settings page's Telegram panel (`src/web/routes/settings.py`, `src/web/templates/settings.html`), the README (setup, notifications, the troubleshooting row), the Telegram comments in `src/utils/formatters.py` and `src/utils/logger.py`, and the Telegram tests (`test_notification_service.py`, `test_digest.py`, `test_config.py` and others).
-  - Afterwards, alerts and the digest only print to the console and the log file.
-
-## 2. Bugs
+## 1. Bugs
 
 - [ ] Two tests fail because they read the live `config.json`, which the dashboard rewrites (`tests/unit/test_config.py:26-31, 251-255`; with the interval set to 30 in the dashboard: 2 failed, 1127 passed). Point the `repo_config_path` fixture at a copy in `tests/fixtures/config.json`.
-- [ ] Two processes can run checks at the same time. The run lock is an `asyncio.Lock` (`src/services/scheduler.py:351`), which only works inside one process, so `python main.py` plus `python main.py --web-only` (which also gets a scheduler, `main.py:113`) can both check OLX at once, doubling the requests. Profile edits made in the web process never reach the loop process, and its next check retires the new profile's scores (`retire_other_profiles`). Fix: an `fcntl.flock` lock file next to the database around `run_once` and `rescore`, skipping the check while another process holds it; and say in the README that settings changes reach a running loop only with `--with-web`.
+- [ ] Two processes can run checks at the same time. The run lock is an `asyncio.Lock` (`src/services/scheduler.py:350`), which only works inside one process, so `python main.py` plus `python main.py --web-only` (which also gets a scheduler, `main.py:110`) can both check OLX at once, doubling the requests. Profile edits made in the web process never reach the loop process, and its next check retires the new profile's scores (`retire_other_profiles`). Fix: an `fcntl.flock` lock file next to the database around `run_once` and `rescore`, skipping the check while another process holds it; and say in the README that settings changes reach a running loop only with `--with-web`.
 - [ ] Run Check drops repeated filters: `dict(parse_qsl(...))` in `src/web/routes/pipeline.py:35` keeps only the last value of each parameter, so `/deals?ram=le8&ram=12-16` comes back as `/deals?ram=12-16`. Keep the list of pairs instead.
 
-## 3. Deal quality
+## 2. Deal quality
 
 - [ ] New ads in a low budget may now score too well (a follow-up to the market price score, see Done → Scoring). New laptops with a given CPU usually ask far more than used ones (median about 1,750 BAM for a Ryzen 5 5625U class with 16 GB / 512 GB, against about 890 BAM used), so the few new ones under a 1,000 BAM limit all look like bargains: in Programming they went from 1 to 11 of the top 20, from 44 of its 260 ads. Partly true, partly what the model can't see (cheaper chassis, screen, brand line). Screen size and OS are rarely stated (OS in 22% of ads), so they can't tell it yet.
 - [ ] Many listings have an unknown CPU. Find it for all, or almost all, of them:
@@ -29,20 +19,20 @@ Open tasks in order of importance, most important first. Finished tasks are unde
 - [ ] Detect reposted and duplicate ads (shops post the same laptop several times); the fingerprint code exists, so group the copies on the dashboard.
 - [ ] Decide how to treat promoted ads. The PRD says they shouldn't count as normal deals, but about a quarter of in-budget ads are promoted shop ads.
 
-## 4. Code health
+## 3. Code health
 
-- [ ] The "don't alert twice" rule is in two places, with different rules. The scheduler skips any ad already alerted under any profile, and its look-alike duplicates (`src/services/scheduler.py:1497-1510`); the notifier checks again, per profile (`src/services/notification_service.py:309-390`). The scheduler's stricter rule always runs first, so the notifier's check never changes anything, yet the README describes the per-profile rule. Keep the scheduler's rule, cut `_should_send` down to the "notifications enabled" check, and fix the README. (Easier once Telegram is gone.)
+- [ ] The "don't alert twice" rule is in two places, with different rules. The scheduler skips any ad already alerted under any profile, and its look-alike duplicates (`PipelineScheduler._already_notified`); the notifier checks again, per profile (`NotificationService._should_send`). The scheduler's stricter rule always runs first, so the notifier's check never changes anything, yet the README describes the per-profile rule. Keep the scheduler's rule, cut `_should_send` down to the "notifications enabled" check, and fix the README.
 - [ ] The scheduler checks whether a storage method exists before calling it, in 24 places (`getattr(self.storage, "held_alerts", None)` …), so that the partial `DictStorage` test fake works. A renamed method then turns its feature off without a warning: rename `held_alerts` and owed alerts are never sent, while the tests on `DictStorage` still pass. Call the methods directly and use the real `Storage(tmp_path)` in those tests (`test_scheduler.py` already does in 36 places).
 
-## 5. Cleanup
+## 4. Cleanup
 
 - [ ] Delete the unused sync HTTP path and converters, which only tests call: `guarded_get`, the sync `client`, `reset_run_state`, `to_domain` and its lazy `RawListingDomain` import (`src/sources/base.py`); the `@rate_limit` decorator, `acquire_sync` and the sync `with` support (`src/utils/rate_limit.py`); the domain `RawListing` (`src/models/domain.py:96`) and the parser branch that reads it. About 210 lines.
 - [ ] Delete the empty scaffold files: `src/main.py` (it only raises `NotImplementedError`), `src/api/`, `src/adapters/`, `src/services/parser.py`, `src/services/notifier.py`, `src/models/listing.py`, `src/models/profile.py`, `src/models/score.py`. Drop `api/` and `notifier.py` from the README's file tree.
-- [ ] Delete unused functions and options: `run_pipeline_once` (`src/services/scheduler.py:1646`), the scheduler's `profile_modes` / `default_mode` options (never passed), `Storage.last_notification_at`, `Storage.top_scores` (only tests call it), and the `/run-check` route alias (nothing posts to it).
+- [ ] Delete unused functions and options: `run_pipeline_once` (`src/services/scheduler.py:1627`), the scheduler's `profile_modes` / `default_mode` options (never passed), `Storage.last_notification_at`, `Storage.top_scores` (only tests call it), and the `/run-check` route alias (nothing posts to it).
 - [ ] Drop the `requests` and `lxml` dependencies: only `scripts/update_benchmarks.py` uses them, and `httpx.Client` and BeautifulSoup's built-in `"html.parser"` do the same.
 - [ ] Remove the scratch files from the project folder (`diagnose_*.py`, `probe_*.html`, `extract_card.py`, `test_nuxt_parser_v2.py`).
 
-## 6. Features and speed
+## 5. Features and speed
 
 - [ ] In "Strict" location mode, filter by place on OLX itself (its search accepts `cities` / `canton`).
 - [ ] The pre-check that skips ad pages now rules out 28% of them instead of 52%: until the page names the hardware, any price may turn out a bargain. A best case that keeps a CPU the title names in part (an "i5" stays an i5) would rule out more.
@@ -51,7 +41,7 @@ Open tasks in order of importance, most important first. Finished tasks are unde
 - [ ] Make `max_pages`, `older_pages_per_run` and the request delay editable on the settings page.
 - [ ] Have the app in multiple languages (English and Serbian): the dashboard, alerts and the digest, with the language chosen in the settings. (Only score explanations have a language setting so far: `scoring.explanation_language`, `en` or `rs`.)
 
-## 7. Someday
+## 6. Someday
 
 - [ ] Full spec lookup by the exact laptop model (from the title or description, if given). If that works, also score things that come with the laptop, such as battery life and screen quality. (Blocked: needs an online catalog. Icecat's open API answered no tried code without an account, and Lenovo PSREF refuses scripted requests.)
 - [ ] Read ad pages between checks: a separate paced job that reads a few every minute, so a check itself only searches, scores and alerts. (Probably not needed now: alerts no longer wait for older ads' pages, and the time cap keeps checks short. A second job would also share OLX's pace with the checks.)
@@ -71,7 +61,7 @@ Open tasks in order of importance, most important first. Finished tasks are unde
 
 ### Hardware detection
 
-- [x] Find the GPU the same way as the CPU (see 3. Deal quality). (Title, characteristics and description: done. The laptop model: a dedicated GPU from other ads for the same exact code, built-in graphics from the CPU taken from other ads.)
+- [x] Find the GPU the same way as the CPU (see 2. Deal quality). (Title, characteristics and description: done. The laptop model: a dedicated GPU from other ads for the same exact code, built-in graphics from the CPU taken from other ads.)
 
 ### Profiles
 
@@ -82,6 +72,7 @@ Open tasks in order of importance, most important first. Finished tasks are unde
 
 - [x] Deals cut by the per-run alert cap (5) are never sent later, because only new listings are alerted. Send them in a later run, or send one summary message. (They are held and sent by later checks while they still qualify; so are alerts no channel could deliver.)
 - [x] A daily or weekly digest of the best deals still listed. (Settings → General → Deal Digest: daily or weekly, at a chosen hour, each active profile's best deals; off by default.)
+- [x] Remove Telegram entirely. (The notifier is console-only and synchronous: `notify`, `notify_batch` and `send_digest`, which the scheduler calls directly. Gone: the Telegram delivery, its HTTP client handling and the fake transport production code used under pytest, `TelegramChannelConfig`, the settings page's credentials panel, the digest's 4,000-character cap, `python-telegram-bot`. A config that still names Telegram is refused with an error that names the key. Alerts and the digest now go to the terminal and `logs/app.log` only.)
 
 ### Fetching
 

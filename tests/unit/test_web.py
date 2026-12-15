@@ -191,19 +191,6 @@ async def test_logs_page(client):
 
 
 @pytest.mark.asyncio
-async def test_settings_masks_secrets(monkeypatch, storage, config):
-    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123456:SECRET-TOKEN-VALUE")
-    monkeypatch.setenv("TELEGRAM_CHAT_ID", "987654321")
-    app = create_app(storage=storage, config=config)
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://x") as c:
-        r = await c.get("/settings")
-    assert r.status_code == 200
-    assert "masked" in r.text.lower()
-    assert "123456:SECRET-TOKEN-VALUE" not in r.text
-    assert "987654321" not in r.text
-
-
-@pytest.mark.asyncio
 async def test_deals_combined_profile_and_min_score_filter(client):
     """Regression guard for the 10A combined-filter bug (profile scoping of
     the latest-score sub-select). Seeded score 82.5 > 50 must be visible."""

@@ -1,12 +1,11 @@
 """Shared test doubles for Module 8 (Scheduler / Pipeline Orchestrator).
 
-No network, no real OLX/Telegram, no disk DB unless a test opts
+No network, no real OLX, no disk DB unless a test opts
 into temporary SQLite via :class:`src.storage.database.Storage`.
 """
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 from src.config import AppConfig
@@ -235,16 +234,7 @@ class RecordingNotifier:
 
 class FailingNotifier:
     def notify(self, candidate: Any) -> None:
-        raise RuntimeError("telegram offline")
-
-
-class AsyncNotifier:
-    def __init__(self) -> None:
-        self.sent: list[Any] = []
-
-    async def notify(self, candidate: Any) -> None:
-        await asyncio.sleep(0)
-        self.sent.append(candidate)
+        raise RuntimeError("notifier offline")
 
 
 def build_config(base: dict, *, sources: list[dict] | None = None) -> AppConfig:

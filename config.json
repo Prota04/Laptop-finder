@@ -78,13 +78,8 @@
     "batch_notifications": false,
     "cooldown_hours": 24.0,
     "channels": [
-      "console",
-      "telegram"
-    ],
-    "telegram": {
-      "bot_token_env": "TELEGRAM_BOT_TOKEN",
-      "chat_id_env": "TELEGRAM_CHAT_ID"
-    }
+      "console"
+    ]
   },
   "location": {
     "mode": "area",

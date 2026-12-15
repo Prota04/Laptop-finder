@@ -162,7 +162,7 @@ class TestLogger:
         assert [r["message"] for r in _read_log_lines(fresh_logging)] == ["one", "two"]
 
     def test_request_urls_are_not_logged(self, fresh_logging):
-        """httpx logs every URL at INFO; Telegram's contain the bot token."""
+        """httpx logs every request URL at INFO."""
         setup_logging(FakeLoggingConfig(console_output=False),
                       log_dir_override=fresh_logging)
         assert not logging.getLogger("httpx").isEnabledFor(logging.INFO)

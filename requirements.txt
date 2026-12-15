@@ -22,9 +22,6 @@ Jinja2==3.1.6
 # --- Configuration & data validation ---
 pydantic==2.13.4
 
-# --- Notifications (optional Telegram notification, PRD §22/§27) ---
-python-telegram-bot==22.8
-
 # --- Testing libraries ---
 pytest==9.2.0
 pytest-asyncio==1.4.1
