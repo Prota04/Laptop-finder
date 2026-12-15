@@ -398,10 +398,15 @@ async def test_pipeline_run_success(storage, config):
     app = create_app(storage=storage, config=config, scheduler=fake_sched)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://x") as c:
-        r = await c.post("/pipeline/run", headers={"referer": "http://x/logs?flash=old"}, follow_redirects=False)
+        r = await c.post(
+            "/pipeline/run",
+            headers={"referer": "http://x/deals?ram=le8&flash=old&ram=12-16"},
+            follow_redirects=False,
+        )
         assert r.status_code == 303
-        # Straight back to the page, which shows the progress; no stale message.
-        assert r.headers["location"] == "/logs"
+        # Straight back to the page, which shows the progress; no stale message,
+        # and repeated filters are all kept.
+        assert r.headers["location"] == "/deals?ram=le8&ram=12-16"
         await app.state.check_task
         assert fake_sched.called is True
 
