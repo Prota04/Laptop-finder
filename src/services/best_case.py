@@ -9,22 +9,27 @@ leave open came out as well as possible:
   GPU the ad calls integrated scores at most :data:`INTEGRATED_GPU_CEILING`
   (Apple's are left uncapped);
 * unknown RAM and storage large, of the fastest type and solid-state;
-* full confidence, as if the page named every part.
+* full confidence, as if the page named every part;
+* the price as low as can be for what the page may reveal: the market side
+  of the price score (what ads with the same hardware ask) at its best.
 
 What the ad does state stays as it is: the price, the RAM and storage it
-names, the condition, the age, the seller. If even this best case is
+names, the condition, the age, the seller. So the budget side of the price
+score stays as it is too. If even this best case is
 excluded by every active profile, or stays under each profile's alert
 score, the page cannot make the ad a deal and is not read.
 """
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Sequence
 
 from src.config import SearchProfile
 from src.models.domain import CpuSpecs, GpuSpecs, Listing
+from src.services.market_price import PriceJudgement
 from src.services.scoring_engine import ScoringEngine
 
 __all__ = ["INTEGRATED_GPU_CEILING", "ProfileBar", "best_case", "could_be_a_deal"]
@@ -63,6 +68,15 @@ class _Ceilings:
 
     def get_gpu_score(self, name: str) -> float:
         return _CEILINGS.get(name, TOP_SCORE)
+
+
+class _AnyPriceABargain:
+    """The market side of the price score at its best: until the page names
+    the hardware, the price may turn out low for what the ad has. (The best
+    case's top CPU would make any real fit say so anyway.)"""
+
+    def judge(self, listing: Listing, price_eur: float | None, cpu: Any, gpu: Any) -> PriceJudgement:
+        return PriceJudgement(100.0, math.inf)
 
 
 def _says_integrated(listing: Listing) -> bool:
@@ -110,9 +124,9 @@ def could_be_a_deal(
     keep: set[tuple[str, str]] = set()
     for bar in bars:
         optimistic = [best_case(l, bar.profile) for l in listings]
-        result = ScoringEngine(bar.profile, _Ceilings(), app_config).score(
-            optimistic, mode=bar.mode, now=now
-        )
+        result = ScoringEngine(
+            bar.profile, _Ceilings(), app_config, market=_AnyPriceABargain()
+        ).score(optimistic, mode=bar.mode, now=now)
         # Without a price ceiling, prices are ranked against the dearest ad in
         # the batch, which a batch of these ads alone cannot stand for: only
         # the filters can rule an ad out then.

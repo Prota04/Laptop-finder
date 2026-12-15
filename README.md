@@ -121,12 +121,17 @@ Each run then reads:
    An ad whose page could not make it a deal is skipped. The ad is scored
    as if the page came out as well as possible: the CPU and GPU at the top
    of the benchmark scale (an integrated GPU at most 50, Apple's uncapped),
-   unknown RAM and storage large and fast, and full confidence. What the ad
-   does state stays: its price, the RAM and storage it names, its condition
-   and age. If that best case still fails every active profile's filters,
-   or stays under each profile's alert score, the page is not read. On
-   December 2026 data this skipped 40% of the page reads. The ad is checked
-   again on every run, so a price drop can make its page worth reading.
+   unknown RAM and storage large and fast, full confidence, and its price
+   as low as can be for that hardware (the market side of the price score,
+   see [How a listing is scored](#how-a-listing-is-scored), at its best).
+   What the ad does state stays: its price, the RAM and storage it names,
+   its condition and age. If that best case still fails every active
+   profile's filters, or stays under each profile's alert score, the page
+   is not read. On December 2026 data this skipped 28% of the page reads
+   (52% before prices were compared with similar ads: an ad near the top
+   of a budget can now be a deal if its hardware turns out strong). The ad
+   is checked again on every run, so a price drop can make its page worth
+   reading.
 
 With the defaults, a run makes about three search requests, 5 seconds apart. OLX
 serves only the first 50 pages (2,400 ads) of a search, so the price range has
@@ -284,6 +289,27 @@ travel or display-focused profile.
   `gpu_score` and `minimum_*_score`.
 - Each weighted part gets 0–100. A part that can't be judged (unknown CPU or
   GPU, RAM not stated) is left out and its weight goes to the others.
+- **Price** (`price_value`) asks two things:
+  - Two thirds of it: is the price low for what the ad has? Each check
+    learns what ads ask for given hardware from all the ads it scores: the
+    CPU and GPU scores, RAM, storage, new or used, Apple or not
+    (`src/services/market_price.py`). An ad priced like that gets 50; one a
+    typical miss cheaper (about 24% on December 2026 data) 75, and two or
+    more 100; dearer ones lose points the same way. The explanation says
+    how it compares: "Strong price: 281 EUR is 38% below what ads with
+    similar hardware ask (about 453 EUR)."
+  - The other third: where the price sits in the profile's budget, 100 at
+    its minimum and 0 at its maximum. Without a maximum, the dearest ad
+    scored stands in for it.
+
+  With the same hardware the cheaper ad still wins, but a dearer ad with
+  clearly better hardware can now beat a cheap weak one. Before, only the
+  budget counted, and in any budget the cheapest ads took the top places:
+  on December 2026 data, 18 of the top 20 in a 500–1000 KM profile came
+  from its cheapest third and none from its dearest; now 7 and 10. An ad
+  whose CPU is unknown counts as priced like similar ads, and with fewer
+  than 200 priced ads with a known CPU to learn from, the budget alone
+  decides. The `cheapest_acceptable` mode still sorts by price.
 - **Confidence** drops for every unknown part (CPU or GPU −30 points, other
   specs −15, a benchmark score −5 for a listed model, −10 for an estimate). Below 60% the
   score shrinks with it, down to half at 0%, so a listing nothing is known
@@ -654,6 +680,7 @@ storage uses `tmp_path` SQLite databases, and schedulers use fake clocks.
 │   │   ├── model_inference.py  # CPU/GPU taken from other ads for the same laptop
 │   │   ├── hardware_benchmarks.py        # CPU/GPU scores: hand-set figures, benchmarks.json, estimates
 │   │   ├── scoring_engine.py   # Pure weighted scoring + explanations
+│   │   ├── market_price.py     # What ads with the same hardware ask (the price score's market side)
 │   │   ├── profile_presets.py  # Premade profiles + the "help me choose" survey
 │   │   ├── notification_service.py        # Console/Telegram dispatch + dedupe
 │   │   ├── digest.py           # When the daily/weekly deal digest is due, and its deals

@@ -22,8 +22,10 @@ NOW = datetime(2026, 12, 14, 12, 0, tzinfo=timezone.utc)
 def config(base_config_dict, *profiles) -> AppConfig:
     """Profiles priced 1000–2000 KM, scored half on price, half on the GPU.
 
-    The price score falls from 100 at 1000 KM to 0 at 2000 KM, so an ad's
-    best case is ``price score / 2 + GPU ceiling / 2``; alerts start at 75.
+    The price score's budget side falls from 100 at 1000 KM to 0 at 2000 KM;
+    its market side, two thirds of it, is at its best (100) until the page
+    names the hardware. So an ad's best case is
+    ``(200 + budget points) / 6 + GPU ceiling / 2``; alerts start at 75.
     """
     data = copy.deepcopy(base_config_dict)
     base = {
@@ -106,11 +108,11 @@ class TestCouldBeADeal:
     @pytest.mark.parametrize(
         ("price", "integrated", "expected"),
         [
-            (1200, False, True),   # best case 90
-            (1500, False, True),   # 75: exactly the alert score
-            (1800, False, False),  # 60
-            (1200, True, False),   # 65: the GPU can be at most an integrated one
-            (1000, True, True),    # 75
+            (1200, False, True),   # best case 97
+            (2000, False, True),   # 83: the top of the budget, but the page may name hardware worth far more
+            (1000, True, True),    # 75: exactly the alert score
+            (1100, True, False),   # 73: the GPU can be at most an integrated one
+            (1500, True, False),   # 67
         ],
     )
     def test_best_case_against_the_alert_score(self, base_config_dict, price, integrated, expected):
@@ -134,7 +136,7 @@ class TestCouldBeADeal:
 
     def test_any_profile_is_enough(self, base_config_dict):
         cfg = config(base_config_dict, {"name": "Lenient", "notify_min_score": 55})
-        assert worth(cfg, ad(cfg, "Lenovo IdeaPad 16GB 512GB", 1800))  # 60 >= 55
+        assert worth(cfg, ad(cfg, "Lenovo IdeaPad 16GB 512GB", 1500, integrated=True))  # 67: < 75, >= 55
 
     def test_a_profile_without_a_price_ceiling_rules_out_by_filters_only(self, base_config_dict):
         data = copy.deepcopy(base_config_dict)
@@ -156,8 +158,9 @@ class TestAdPageStep:
     @pytest.mark.asyncio
     async def test_ads_that_cannot_be_deals_give_their_place_to_ones_that_can(self, base_config_dict, tmp_path):
         st = Storage(tmp_path / "p.db")
-        # Budget 1000–2500 KM, half price, half CPU, alerts from 75:
-        # at 2400 KM the best case is 53, at 1500 KM it is 83.
+        base_config_dict["notification"]["minimum_score"] = 90
+        # Budget 1000–2500 KM, half price, half CPU, alerts from 90:
+        # at 2400 KM the best case is 84, at 1500 KM it is 94.
         adapter = PageAdapter(
             listings=[raw("NEW", "HP 250R Core 7", 2400, hours_old=1), raw("OLD", "Dell Core 5", 1500, hours_old=5)],
             pages={"NEW": {}, "OLD": {}},

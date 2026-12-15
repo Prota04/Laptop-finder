@@ -43,6 +43,7 @@ import asyncio
 import inspect
 import json
 import logging
+import math
 import uuid
 from collections import Counter
 from dataclasses import dataclass, field
@@ -60,12 +61,14 @@ from .listing_parser import ListingParser, ParseError, ParseResult, parser_versi
 from .model_inference import ModelEvidence, borrow_hardware
 from .hardware_benchmarks import BenchmarkMatch, benchmark_score
 from .best_case import ProfileBar, could_be_a_deal
+from .market_price import MIN_ADS, MarketPrices
 from .run_progress import RunProgress
 from .scoring_engine import (
     ExcludedListing,
     ScoredListing,
     ScoringEngine,
     ScoringResult,
+    market_prices,
     score_listings,
 )
 
@@ -1066,6 +1069,7 @@ class PipelineScheduler:
                 retire([p.name for p in self.config.active_profiles])
             except Exception as exc:  # defensive
                 r.warnings.append(f"scores of inactive profiles not retired: {exc}")
+        market = self._market_prices(r, listings, provider) if self.config.active_profiles else None
         for profile in self.config.active_profiles:
             mode = self.profile_modes.get(profile.name) or self.default_mode or profile.mode
             try:
@@ -1076,6 +1080,7 @@ class PipelineScheduler:
                     app_config=self.config,
                     mode=mode,
                     now=self._now_fn(),
+                    market=market,
                 )
             except Exception as exc:
                 r.errors.append(f"scoring failed for profile '{profile.name}': {exc}")
@@ -1093,6 +1098,30 @@ class PipelineScheduler:
             r.scored_count += sr.scored_count
             r.excluded_count += sr.excluded_count
             self._save_score_history(r, sr, profile, provider)
+
+    def _market_prices(
+        self, r: RunResult, listings: Sequence[Listing], provider: Any
+    ) -> MarketPrices | None:
+        """What ads with the same hardware ask, learnt from this check's ads
+        (every active one), so prices are judged against it; None judges them
+        by each profile's budget alone."""
+        try:
+            market = market_prices(listings, provider)
+        except Exception as exc:  # defensive: the budget can still judge prices
+            r.warnings.append(f"market prices not worked out, prices judged by budget alone: {exc}")
+            log.exception("market prices could not be fitted")
+            return None
+        if market is None:
+            log.info(
+                "market prices: fewer than %d priced ads with a known CPU, prices judged by budget alone",
+                MIN_ADS,
+            )
+        else:
+            log.info(
+                "market prices: learnt from %d ads, typical miss ±%.0f%%",
+                market.ads, (math.exp(market.typical_miss) - 1.0) * 100.0,
+            )
+        return market
 
     def _save_score_history(
         self, r: RunResult, sr: ScoringResult, profile: SearchProfile, provider: Any

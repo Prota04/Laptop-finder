@@ -5,8 +5,8 @@ objects against a :class:`~src.config.SearchProfile`.
 
 Contract
 --------
-``score_listings(listings, profile, hardware_provider=None, app_config=None)
--> ScoringResult``
+``score_listings(listings, profile, hardware_provider=None, app_config=None,
+market=None) -> ScoringResult``
 
 Pipeline per listing:
 
@@ -20,6 +20,13 @@ Pipeline per listing:
    condition, freshness, and distance when a location is configured.
    CPU/GPU come from the injected *provider* only (in a check, the built-in
    benchmark table, :mod:`src.services.hardware_benchmarks`).
+   price_value asks two things. Two thirds of it (:data:`MARKET_SHARE`):
+   is the price low for what the ad has, against what ads with the same
+   hardware ask (:mod:`src.services.market_price`, fitted on the stored ads
+   and passed in as *market*)? The other third: where does it sit in the
+   profile's budget, 100 at its minimum and 0 at its maximum? Without a
+   market the budget alone decides, as it did before the market existed;
+   an ad the market cannot judge (no CPU score) counts as fairly priced.
 3. **Weighted score** (§11.3) using profile weights. Missing components
    have their weight redistributed proportionally across known components.
 4. **Confidence** (§11.7): starts from the parser-supplied listing confidence
@@ -71,6 +78,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from src.config import ExchangeRatesConfig, LocationConfig, ProfileFilters, SearchProfile
 from src.models.domain import Listing
+from src.services.market_price import MarketPrices, PriceJudgement, Sample
 from src.services.spec_normalizer import ram_generation
 from src.utils.places import Place, find_place, place_distance_km, selection_label
 
@@ -123,6 +131,17 @@ _FULL_TRUST_CONFIDENCE_DEFAULT = 0.6
 _ZERO_CONFIDENCE_FACTOR_DEFAULT = 0.5
 
 _LOCAL_CURRENCIES = {"BAM", "EUR"}
+
+#: Share of the price score that compares the price with what ads with the
+#: same hardware ask; the rest is where it sits in the profile's budget.
+MARKET_SHARE = 2.0 / 3.0
+#: The market points an ad gets when the market cannot judge it (no CPU
+#: score): as if it were priced like similar ads.
+MARKET_NEUTRAL = 50.0
+#: A price at most this share of what similar ads ask is called strong, and
+#: one at least ``_HIGH_PRICE`` times it high.
+_STRONG_PRICE = 0.85
+_HIGH_PRICE = 1.15
 
 
 def _utcnow() -> datetime:
@@ -189,6 +208,26 @@ _ESTIMATE_PENALTY = {"exact": 0.05, "family": 0.10}
 def _estimate_penalty(reply: Any) -> float:
     """Penalty for an approximate score (a plain number counts as exact data)."""
     return _ESTIMATE_PENALTY.get(getattr(reply, "tier", None) or "", 0.0)
+
+
+def _lookup_hardware(
+    provider: Any | None, kind: str, name: str | None
+) -> tuple[float | None, float, str | None]:
+    """Ask ``provider`` for a CPU or GPU score: (score, confidence penalty
+    for an approximate score, its tier)."""
+    if not name or provider is None:
+        return None, 0.0, None
+    getter = getattr(provider, f"get_{kind}_score", None)
+    if callable(getter):
+        reply = getter(name)
+    elif callable(provider):
+        reply = provider(kind, name)
+    else:
+        return None, 0.0, None
+    score, _url = _extract_score(reply)
+    if score is None:
+        return None, 0.0, None
+    return score, _estimate_penalty(reply), getattr(reply, "tier", None)
 
 
 # --------------------------------------------------------------------------- #
@@ -615,9 +654,13 @@ class ScoringEngine:
         profile: SearchProfile,
         hardware_provider: Any | None = None,
         app_config: Any | None = None,
+        market: Any | None = None,
     ) -> None:
         self.profile = profile
         self.provider = hardware_provider
+        #: What ads with the same hardware ask (:class:`MarketPrices`, or
+        #: anything with its ``judge``); None judges prices by the budget alone.
+        self.market = market
         self.fx: ExchangeRatesConfig | None = getattr(app_config, "exchange_rates", None)
         scoring_cfg = getattr(app_config, "scoring", None)
         self.missing_spec_penalty = float(
@@ -668,19 +711,7 @@ class ScoringEngine:
 
     def _hardware_score(self, kind: str, name: str | None) -> tuple[float | None, float, str | None]:
         """Return (score, confidence penalty for an approximate score, its tier)."""
-        if not name or self.provider is None:
-            return None, 0.0, None
-        getter = getattr(self.provider, f"get_{kind}_score", None)
-        if callable(getter):
-            reply = getter(name)
-        elif callable(self.provider):
-            reply = self.provider(kind, name)
-        else:
-            return None, 0.0, None
-        score, _url = _extract_score(reply)
-        if score is None:
-            return None, 0.0, None
-        return score, _estimate_penalty(reply), getattr(reply, "tier", None)
+        return _lookup_hardware(self.provider, kind, name)
 
     # -- main entry ----------------------------------------------------------- #
 
@@ -797,8 +828,12 @@ class ScoringEngine:
         cpu_s, cpu_penalty, cpu_tier = self._hardware_score("cpu", specs.cpu.normalized_name)
         gpu_s, gpu_penalty, gpu_tier = self._hardware_score("gpu", specs.gpu.normalized_name)
         fresh_raw = _freshness_raw(listing.posted_at, now)
+        budget_points = _price_score(price_eur, lo, hi)
+        judgement: PriceJudgement | None = None
+        if self.market is not None and price_eur is not None:
+            judgement = self.market.judge(listing, price_eur, cpu_s, gpu_s)
         comps: dict[str, float | None] = {
-            "price_value": _price_score(price_eur, lo, hi),
+            "price_value": self._price_value(budget_points, judgement),
             "cpu_score": cpu_s,
             "gpu_score": gpu_s,
             "ram": _ram_score(specs.ram_gb, specs.ram_type, specs.ram_speed_mts),
@@ -813,6 +848,8 @@ class ScoringEngine:
             "gpu_estimated": gpu_penalty,
             "cpu_tier": cpu_tier,
             "gpu_tier": gpu_tier,
+            "price_budget_points": budget_points,
+            "price_expected_eur": judgement.expected_eur if judgement is not None else None,
         }
         if self.location is not None:
             where = self.location.locate(listing)
@@ -821,6 +858,15 @@ class ScoringEngine:
             flags["place"] = where
             flags["distance_km"] = None if km is None else round(km, 1)
         return comps, flags
+
+    def _price_value(self, budget_points: float | None, judgement: PriceJudgement | None) -> float | None:
+        """Blend what similar ads ask with where the price sits in the budget."""
+        if budget_points is None:
+            return None
+        if self.market is None:
+            return budget_points
+        market_points = judgement.points if judgement is not None else MARKET_NEUTRAL
+        return round(MARKET_SHARE * market_points + (1.0 - MARKET_SHARE) * budget_points, 1)
 
     def _performance_score(self, cpu: float | None, gpu: float | None) -> float | None:
         w_cpu, w_gpu = PERFORMANCE_BLEND[self.use_case]
@@ -899,8 +945,21 @@ class ScoringEngine:
     ) -> list[str]:
         why: list[str] = []
         if price_eur is not None:
-            pv = comps.get("price_value")
-            if pv is not None and pv >= 70:
+            expected = flags.get("price_expected_eur")
+            budget = flags.get("price_budget_points")
+            if expected is not None and math.isfinite(expected) and expected > 0:
+                ratio = price_eur / expected
+                like = f"what ads with similar hardware ask (about {expected:.0f} EUR)"
+                if ratio <= _STRONG_PRICE:
+                    why.append(f"Strong price: {price_eur:.0f} EUR is {1 - ratio:.0%} below {like}.")
+                elif ratio >= _HIGH_PRICE:
+                    why.append(f"High price: {price_eur:.0f} EUR is {ratio - 1:.0%} above {like}.")
+                else:
+                    why.append(f"Fair price: {price_eur:.0f} EUR is close to {like}.")
+            elif self.market is not None and expected is None:
+                why.append(f"Price {price_eur:.0f} EUR is within budget; with the CPU unknown, "
+                           "it is not compared with similar ads.")
+            elif budget is not None and budget >= 70:
                 why.append(f"Strong price: {price_eur:.0f} EUR near the bottom of the budget range.")
             else:
                 why.append(f"Price {price_eur:.0f} EUR is within budget.")
@@ -1023,18 +1082,38 @@ def score_listings(
     now: datetime | None = None,
     allow_sponsored: bool = False,
     allow_missing_price: bool = False,
+    market: Any | None = None,
 ) -> ScoringResult:
     """Score and rank ``listings`` for ``profile`` (pure, offline, deterministic).
 
     See module docstring for modes and integration notes. ``hardware_provider``
     answers hardware scores (protocol :class:`ScoreProvider`); the engine
-    itself looks nothing up.
+    itself looks nothing up. ``market`` says what ads with the same hardware
+    ask (see :func:`market_prices`); without it prices are judged by the
+    budget alone.
     """
-    engine = ScoringEngine(profile, hardware_provider=hardware_provider, app_config=app_config)
+    engine = ScoringEngine(
+        profile, hardware_provider=hardware_provider, app_config=app_config, market=market
+    )
     return engine.score(
         listings,
         mode=mode,
         now=now,
         allow_sponsored=allow_sponsored,
         allow_missing_price=allow_missing_price,
+    )
+
+
+def market_prices(listings: Sequence[Listing], hardware_provider: Any | None) -> MarketPrices | None:
+    """What ads with the same hardware ask, learnt from ``listings`` (the
+    active ads); None with too few priced ads with a known CPU. Hardware
+    scores come from ``hardware_provider``, as when scoring."""
+    return MarketPrices.fit(
+        Sample(
+            listing,
+            _listing_effective_eur(listing),
+            _lookup_hardware(hardware_provider, "cpu", listing.parsed_specs.cpu.normalized_name)[0],
+            _lookup_hardware(hardware_provider, "gpu", listing.parsed_specs.gpu.normalized_name)[0],
+        )
+        for listing in listings
     )
