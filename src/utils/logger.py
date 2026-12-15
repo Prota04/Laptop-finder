@@ -26,8 +26,7 @@ Output targets (per PRD §17/§18 and the project task spec):
 Only the app's own loggers are configured — "olx_tracker" and "src", the
 parent of every ``logging.getLogger(__name__)`` — never the global root logger,
 so third-party noise (uvicorn, sqlite) stays under normal control. httpx is the
-exception: it is kept quiet because it logs request URLs, and Telegram's
-contain the bot token (PRD §19).
+exception: it is kept quiet because it logs every request URL at INFO.
 """
 
 from __future__ import annotations

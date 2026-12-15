@@ -1,8 +1,7 @@
 """Unit tests for Module 9: Notification Service (PRD §13, §14, §21.8).
 
 Fully offline: in-memory fake storage (plus real SQLite where row-level
-history matters), httpx.MockTransport for every Telegram call — no real
-network requests, ever.
+history matters).
 """
 
 from __future__ import annotations
@@ -12,7 +11,6 @@ from dataclasses import dataclass, field as dc_field
 from datetime import datetime, timezone
 from typing import Any
 
-import httpx
 import pytest
 
 from src.config import AppConfig
@@ -171,16 +169,6 @@ class FakeStorage:
         )
 
 
-def tg_client(handler) -> httpx.AsyncClient:
-    return httpx.AsyncClient(transport=httpx.MockTransport(handler))
-
-
-@pytest.fixture()
-def telegram_env(monkeypatch):
-    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "1234:TESTTOKEN")
-    monkeypatch.setenv("TELEGRAM_CHAT_ID", "-100987654321")
-
-
 # --------------------------------------------------------------------------- #
 # (a) New deal candidate is formatted and sent to console
 # --------------------------------------------------------------------------- #
@@ -222,13 +210,12 @@ def test_duplicate_new_deal_is_skipped():
     assert store.rows == []  # nothing re-logged
 
 
-@pytest.mark.asyncio
-async def test_duplicate_batch_skips_only_the_seen_one():
+def test_duplicate_batch_skips_only_the_seen_one():
     store = FakeStorage(notified_ids={"L1"})
     svc = NotificationService(make_app_cfg(), store, channels=["console"])
     c1 = make_candidate("new_deal", listing=make_listing("L1"))
     c2 = make_candidate("new_deal", listing=make_listing("L2"))
-    report = await svc.notify_all([c1, c2])
+    report = svc.notify([c1, c2])
     assert report.sent_count == 1
     assert report.skipped_duplicate == [c1]
 
@@ -255,171 +242,34 @@ def test_price_drop_bypasses_duplicate_suppression():
 
 
 # --------------------------------------------------------------------------- #
-# (d) Telegram channel failure is logged but does not crash
-# --------------------------------------------------------------------------- #
-
-
-@pytest.mark.asyncio
-async def test_telegram_http_error_logged_no_crash(telegram_env, caplog):
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(500, json={"ok": False})
-
-    store = FakeStorage()
-    async with NotificationService(
-        make_app_cfg(), store, channels=["telegram"], http_client=tg_client(handler)
-    ) as svc:
-        with caplog.at_level(logging.ERROR, logger="olx_tracker.notifier"):
-            report = await svc.notify_all([make_candidate()])
-    assert report.sent_count == 0
-    assert report.failed and report.failed[0].final_score == 82.5
-    assert "HTTP 500" in caplog.text
-    assert store.rows == []
-
-
-@pytest.mark.asyncio
-async def test_telegram_network_exception_logged_no_crash(telegram_env, caplog):
-    def handler(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError("telegram unreachable", request=request)
-
-    async with NotificationService(
-        make_app_cfg(), FakeStorage(), channels=["telegram"],
-        http_client=tg_client(handler),
-    ) as svc:
-        with caplog.at_level(logging.ERROR, logger="olx_tracker.notifier"):
-            report = await svc.notify_all([make_candidate()])
-    assert report.failed
-    assert "telegram delivery error" in caplog.text
-
-
-@pytest.mark.asyncio
-async def test_channel_failure_console_still_delivers(telegram_env, caplog):
-    """Multi-channel isolation: telegram dies, console still sends + logs."""
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectTimeout("timeout", request=request)
-
-    store = FakeStorage()
-    async with NotificationService(
-        make_app_cfg(), store, channels=["telegram", "console"],
-        http_client=tg_client(handler),
-    ) as svc:
-        with caplog.at_level(logging.INFO, logger="olx_tracker.notifier"):
-            report = await svc.notify_all([make_candidate()])
-    assert report.sent_count == 1
-    assert report.channels_used == {"console": 1}
-    assert any(r["channel"] == "console" for r in store.rows)
-
-
-# --------------------------------------------------------------------------- #
-# (f) Console-only when Telegram is not configured (creds missing)
-# --------------------------------------------------------------------------- #
-
-
-@pytest.mark.asyncio
-async def test_telegram_unconfigured_falls_back_to_console(monkeypatch, caplog):
-    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
-    monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
-    store = FakeStorage()
-    svc = NotificationService(
-        make_app_cfg({"channels": ["console", "telegram"]}), store
-    )
-    with caplog.at_level(logging.WARNING, logger="olx_tracker.notifier"):
-        report = await svc.notify_all([make_candidate()])
-    assert report.sent_count == 1
-    assert report.channels_used == {"console": 1}
-    assert "credentials are not configured" in caplog.text
-    assert all(r["channel"] == "console" for r in store.rows)
-
-
-# --------------------------------------------------------------------------- #
-# (e) Notification history is saved after successful send
-# --------------------------------------------------------------------------- #
-
-
-@pytest.mark.asyncio
-async def test_telegram_success_sends_payload_and_logs_history(telegram_env):
-    seen: list[httpx.Request] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen.append(request)
-        return httpx.Response(200, json={"ok": True})
-
-    store = FakeStorage()
-    async with NotificationService(
-        make_app_cfg(), store, channels=["telegram"], http_client=tg_client(handler)
-    ) as svc:
-        report = await svc.notify_all([make_candidate(score=91.0)])
-
-    assert report.sent_count == 1
-    assert report.channels_used == {"telegram": 1}
-    assert len(seen) == 1
-    assert seen[0].url.path == "/bot1234:TESTTOKEN/sendMessage"
-    import json as _json
-
-    body = _json.loads(seen[0].content)
-    assert body["chat_id"] == "-100987654321"
-    assert "New OLX Deal Found" in body["text"]
-    assert "Deal Score: 91/100" in body["text"]
-    # history written exactly once, per delivered channel
-    assert len(store.rows) == 1
-    row = store.rows[0]
-    assert row["listing_id"] == "L1"
-    assert row["channel"] == "telegram"
-    assert row["profile_name"] == "Best Value Laptop"
-    assert row["score"] == pytest.approx(91.0)
-    assert row["price_bam"] == pytest.approx(750.0)
-    assert row["reason"] == "new_deal"
-
-
-def test_sync_notify_returns_coroutine_when_telegram_enabled(telegram_env):
-    """The scheduler awaits whatever notify() returns — coroutine accepted."""
-    svc = NotificationService(make_app_cfg(), FakeStorage(), channels=["telegram"])
-    result = svc.notify(make_candidate())
-    assert hasattr(result, "__await__")
-
-    async def _run():
-        return await result
-
-    report = _run_report(_run())
-    assert report.sent_count == 1
-
-
-def _run_report(coro):
-    import asyncio
-
-    return asyncio.run(coro)
-
-
-# --------------------------------------------------------------------------- #
 # Real SQLite integration: composite-key duplicate suppression semantics
 # --------------------------------------------------------------------------- #
 
 
-@pytest.mark.asyncio
-async def test_sqlite_history_roundtrip_and_per_profile_scope(tmp_path):
+def test_sqlite_history_roundtrip_and_per_profile_scope(tmp_path):
     db = Storage(tmp_path / "notifs.db")
     try:
         svc = NotificationService(make_app_cfg(), db, channels=["console"])
         l1 = make_listing("L1")
-        assert (await svc.notify_all([make_candidate(listing=l1)])).sent_count == 1
+        assert svc.notify(make_candidate(listing=l1)).sent_count == 1
         assert db.was_notified("L1")
 
         # same listing id, DIFFERENT source must not be suppressed
         other_src = make_listing("L1", source="ekupi_ba")
-        rep = await svc.notify_all([make_candidate(listing=other_src)])
+        rep = svc.notify([make_candidate(listing=other_src)])
         assert rep.sent_count == 1, "composite (source, listing_id) key respected"
 
         # same listing + same profile => duplicate, skipped
-        rep2 = await svc.notify_all([make_candidate(listing=l1)])
+        rep2 = svc.notify([make_candidate(listing=l1)])
         assert rep2.sent_count == 0
         assert len(rep2.skipped_duplicate) == 1
 
         # price drop always re-notifies
-        rep3 = await svc.notify_all([make_candidate("price_drop", listing=l1)])
+        rep3 = svc.notify([make_candidate("price_drop", listing=l1)])
         assert rep3.sent_count == 1
 
         # different profile on same listing gets its own alert
-        rep4 = await svc.notify_all(
+        rep4 = svc.notify(
             [make_candidate(listing=l1, profile_name="Gaming Laptop")]
         )
         assert rep4.sent_count == 1
@@ -430,12 +280,6 @@ async def test_sqlite_history_roundtrip_and_per_profile_scope(tmp_path):
 # --------------------------------------------------------------------------- #
 # Scheduler interface compatibility + config plumbing
 # --------------------------------------------------------------------------- #
-
-
-def test_exposes_scheduler_notifier_methods():
-    svc = NotificationService(make_app_cfg(), FakeStorage())
-    for name in ("notify", "send", "send_batch", "notify_all"):
-        assert callable(getattr(svc, name)), name
 
 
 def test_disabled_notifications_skip_everything():
@@ -513,35 +357,7 @@ def test_format_age(minutes, expected):
     assert format_age(NOW - timedelta(minutes=minutes), NOW) == expected
 
 
-@pytest.mark.asyncio
-async def test_failed_channel_is_reported_even_if_another_delivered(telegram_env):
-    async with NotificationService(
-        make_app_cfg(), FakeStorage(), channels=["console", "telegram"],
-        http_client=tg_client(lambda request: httpx.Response(500)),
-    ) as svc:
-        report = await svc.notify_all([make_candidate()])
-    assert report.sent_count == 1
-    assert report.channels_failed == {"telegram": 1}
-
-
-@pytest.mark.asyncio
-async def test_overlong_telegram_message_is_cut(telegram_env):
-    bodies = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        bodies.append(request.read())
-        return httpx.Response(200, json={"ok": True})
-
-    async with NotificationService(
-        make_app_cfg(), FakeStorage(), channels=["telegram"], http_client=tg_client(handler)
-    ) as svc:
-        await svc.notify_batch([make_candidate(listing=make_listing(f"L{i}")) for i in range(60)])
-    import json
-
-    assert len(json.loads(bodies[0])["text"]) == 4096
-
-
-def test_config_update_changes_the_channels():
+def test_config_update_applies_new_settings():
     svc = NotificationService(make_app_cfg(), FakeStorage())
-    svc.update_config(make_app_cfg({"channels": ["telegram"]}))
-    assert svc.channels == ["telegram"]
+    svc.update_config(make_app_cfg({"enabled": False}))
+    assert svc.notify(make_candidate()).sent_count == 0

@@ -145,16 +145,6 @@ def test_digest_message():
     assert "No active search profiles." in format_deal_digest([], frequency="daily", when=when)
 
 
-def test_long_digest_is_cut_and_says_how_much_was_left_out():
-    deals = [scored(str(i), 90 - i, title="x" * 150) for i in range(10)]
-    sections = [digest.DigestSection("A", deals[:5]), digest.DigestSection("B", deals[5:])]
-    text = format_deal_digest(sections, frequency="daily", when=local(2026, 12, 14, 8), max_chars=900)
-    assert len(text) <= 900
-    assert "1. 90/100" in text
-    shown = text.count("/100 ·")
-    assert text.endswith(f"…and {10 - shown} more; the dashboard lists them all.")
-
-
 # --------------------------------------------------------------------------- #
 # A check sends it
 # --------------------------------------------------------------------------- #
@@ -170,7 +160,7 @@ class DigestNotifier(RecordingNotifier):
 
     def send_digest(self, text: str) -> dict[str, bool]:
         self.digests.append(text)
-        return {"telegram": self.delivers}
+        return {"console": self.delivers}
 
 
 @pytest.fixture()
@@ -337,22 +327,8 @@ async def test_real_service_logs_the_digest_and_writes_no_history(base_config_di
     assert {lid: len(db.notification_history(lid)) for lid in ("L1", "L2")} == alerts
 
 
-@pytest.mark.asyncio
-async def test_service_reports_each_channel(base_config_dict, db, monkeypatch):
-    import httpx
-
+def test_service_reports_each_channel(base_config_dict, db):
     from src.services.notification_service import NotificationService
 
-    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "1:abc")
-    monkeypatch.setenv("TELEGRAM_CHAT_ID", "42")
-    sent: list[dict] = []
-
-    def telegram(request: httpx.Request) -> httpx.Response:
-        sent.append(__import__("json").loads(request.content))
-        return httpx.Response(500)
-
-    cfg = digest_cfg(base_config_dict)
-    async with httpx.AsyncClient(transport=httpx.MockTransport(telegram)) as client:
-        service = NotificationService(cfg, db, channels=["console", "telegram"], http_client=client)
-        assert await service.send_digest("hello") == {"console": True, "telegram": False}
-    assert sent == [{"chat_id": "42", "text": "hello"}]
+    service = NotificationService(digest_cfg(base_config_dict), db, channels=["console", "email"])
+    assert service.send_digest("hello") == {"console": True}  # email is not implemented

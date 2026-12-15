@@ -146,10 +146,6 @@ def format_notification_digest(candidates: Sequence[Any]) -> str:
     return "\n".join(lines)
 
 
-#: Telegram's limit is 4096 characters; keep a margin.
-DIGEST_MAX_CHARS = 4000
-
-
 def _place(listing: Any, scored: Any) -> str | None:
     """'Tuzla, 12 km away', 'Tuzla' or None."""
     place = getattr(listing, "location", None)
@@ -184,38 +180,20 @@ def format_deal_digest(
     *,
     frequency: str,
     when: datetime,
-    max_chars: int = DIGEST_MAX_CHARS,
 ) -> str:
     """The daily or weekly digest: each profile's best deals still listed.
 
     ``sections`` hold ``profile_name`` and ``deals`` (scored listings, best
-    first). ``when`` is the local time it is sent. Deals that would make the
-    message longer than ``max_chars`` are left out and counted at the end.
+    first). ``when`` is the local time it is sent.
     """
     kind = "Weekly" if frequency == "weekly" else "Daily"
     head = f"{kind} digest: best laptop deals still listed\n{when:%A} {when.day} {when:%B %Y}"
     if not sections:
         return head + "\n\nNo active search profiles."
     parts = [head]
-    length = len(head)
-    left_out = 0
-    room = max_chars - 60  # space for the "left out" line
     for section in sections:
         deals = list(getattr(section, "deals", []))
         name = getattr(section, "profile_name", "?")
-        block = name if deals else f"{name}\nNothing listed fits this profile right now."
-        if left_out or length + len(block) + 2 > room:
-            left_out += len(deals)
-            continue
-        parts.append(block)
-        length += len(block) + 2
-        for rank, scored in enumerate(deals, 1):
-            entry = _digest_entry(rank, scored, when)
-            if left_out or length + len(entry) + 2 > room:
-                left_out += 1
-                continue
-            parts.append(entry)
-            length += len(entry) + 2
-    if left_out:
-        parts.append(f"…and {left_out} more; the dashboard lists them all.")
+        parts.append(name if deals else f"{name}\nNothing listed fits this profile right now.")
+        parts += [_digest_entry(rank, scored, when) for rank, scored in enumerate(deals, 1)]
     return "\n\n".join(parts)

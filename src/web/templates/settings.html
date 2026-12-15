@@ -1,7 +1,6 @@
 {% extends "base.html" %}
 {% set active = 'settings' %}
 {% block title %}Settings — Laptop Deal Tracker{% endblock %}
-{% macro secret(v) %}{% if 'masked' in v %}<span class="badge badge-ok">Set</span> <span class="meta">value masked</span>{% else %}<span class="badge badge-warn">Not set</span>{% endif %}{% endmacro %}
 {% macro yes_no(v) %}{% if v %}<span class="badge badge-ok">Yes</span>{% else %}<span class="badge">No</span>{% endif %}{% endmacro %}
 {% block content %}
 <div class="page-head">
@@ -51,16 +50,6 @@
       <tbody>{% for s in summary.enabled_sources %}<tr><td>{{ s.name }}</td><td>{{ s.adapter }}</td><td>{{ s.category }}</td></tr>{% endfor %}</tbody>
     </table>
     {% else %}<div class="panel-body muted">No enabled sources configured.</div>{% endif %}
-  </section>
-
-  <section class="panel" aria-labelledby="tg-h">
-    <div class="panel-head"><h2 id="tg-h">Telegram credentials</h2><span class="meta">Masked; read from the environment</span></div>
-    <table class="kv"><tbody>
-      <tr><th>Bot token variable</th><td><code>{{ summary.telegram.bot_token_env }}</code></td></tr>
-      <tr><th>Chat id variable</th><td><code>{{ summary.telegram.chat_id_env }}</code></td></tr>
-      <tr><th>Bot token</th><td>{{ secret(summary.telegram.bot_token) }}</td></tr>
-      <tr><th>Chat id</th><td>{{ secret(summary.telegram.chat_id) }}</td></tr>
-    </tbody></table>
   </section>
 </div>
 {% else %}

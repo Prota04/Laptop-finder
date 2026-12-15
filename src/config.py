@@ -351,30 +351,8 @@ class SearchProfile(BaseModel):
         return self
 
 
-class TelegramChannelConfig(BaseModel):
-    """Telegram credentials are referenced by env-var *name*, never stored in
-    config.json (PRD §20 privacy/security)."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    bot_token_env: str = "TELEGRAM_BOT_TOKEN"
-    chat_id_env: str = "TELEGRAM_CHAT_ID"
-
-    def resolve_credentials(self) -> tuple[str, str] | None:
-        """Return (bot_token, chat_id) from the environment, or None if unset.
-
-        This is credential plumbing, not notification logic — the Notifier
-        module decides what to send.
-        """
-        token = os.environ.get(self.bot_token_env, "").strip()
-        chat_id = os.environ.get(self.chat_id_env, "").strip()
-        if token and chat_id:
-            return token, chat_id
-        return None
-
-
-NotificationChannel = Literal["console", "telegram", "desktop", "email", "webhook"]
-_IMPLEMENTED_CHANNELS = ("console", "telegram")
+NotificationChannel = Literal["console", "desktop", "email", "webhook"]
+_IMPLEMENTED_CHANNELS = ("console",)
 
 WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 Weekday = Literal["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
@@ -411,7 +389,6 @@ class NotificationConfig(BaseModel):
     batch_notifications: bool = False
     cooldown_hours: float = Field(default=24.0, ge=0)
     channels: list[NotificationChannel] = Field(default_factory=lambda: ["console"])
-    telegram: TelegramChannelConfig = Field(default_factory=TelegramChannelConfig)
     digest: DigestConfig = Field(default_factory=DigestConfig)
 
     @model_validator(mode="before")
@@ -589,15 +566,6 @@ class AppConfig(BaseModel):
         pdupes = sorted({n for n in pnames if pnames.count(n) > 1})
         if pdupes:
             errors.append(f"duplicate profile names: {pdupes}")
-
-        if "telegram" in self.notification.channels:
-            if self.notification.telegram.resolve_credentials() is None:
-                logger.warning(
-                    "notification channel 'telegram' enabled but %s/%s are not set in the "
-                    "environment; the Notifier module should skip or degrade this channel.",
-                    self.notification.telegram.bot_token_env,
-                    self.notification.telegram.chat_id_env,
-                )
 
         unsupported = [c for c in self.notification.channels if c not in _IMPLEMENTED_CHANNELS]
         if unsupported:
@@ -829,7 +797,6 @@ __all__ = [
     "ScoringConfig",
     "SearchProfile",
     "SourceConfig",
-    "TelegramChannelConfig",
     "WEEKDAYS",
     "WEIGHT_COMPONENTS",
     "load_config",

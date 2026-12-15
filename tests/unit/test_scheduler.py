@@ -1,8 +1,7 @@
 """Unit tests for Module 8: Scheduler / Pipeline Orchestrator (PRD §21.7).
 
 Fully offline: fake adapters, in-memory DictStorage or temporary SQLite,
-and fake notifiers. No network, no real OLX,
-no Telegram, no persistent DB.
+and fake notifiers. No network, no real OLX, no persistent DB.
 """
 
 from __future__ import annotations
@@ -30,7 +29,6 @@ from src.storage.database import Storage
 from src.sources.olx_adapter import OlxAdapter
 
 from tests.fakes.scheduler_fakes import (
-    AsyncNotifier,
     DictStorage,
     FailingNotifier,
     FakeAdapter,
@@ -647,25 +645,11 @@ async def test_notifier_failure_recorded_run_completes(base_config_dict):
 
     result = await sched.run_once()
 
-    assert any("telegram offline" in e for e in result.errors)
+    assert any("notifier offline" in e for e in result.errors)
     assert result.status == "partial"
     assert result.finished_at is not None
     assert result.notifications_sent == 0
     assert len(result.notification_candidates) >= 1
-
-
-@pytest.mark.asyncio
-async def test_async_notifier_is_awaited(base_config_dict):
-    cfg = make_app_cfg(base_config_dict)
-    storage = DictStorage()
-    notifier = AsyncNotifier()
-    sched = scheduler_for(cfg, storage,
-                          adapters={"olx_ba": FakeAdapter(listings=[make_raw_listing("L1", "T480", 600)])},
-                          notifier=notifier,
-                          score_provider_factory=provider_map({"intel core i5-8350u": 65.0}))
-    result = await sched.run_once()
-    assert result.notifications_sent >= 1
-    assert len(notifier.sent) == result.notifications_sent
 
 
 @pytest.mark.asyncio

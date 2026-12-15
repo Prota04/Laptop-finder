@@ -135,7 +135,6 @@ async def _amain(args: argparse.Namespace) -> int:  # pragma: no cover - manual 
             sched.shutdown(wait=False)
         return 0
     finally:
-        await scheduler.notifier.aclose()
         storage.close()
 
 

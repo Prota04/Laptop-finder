@@ -375,7 +375,7 @@ class TestNotificationLog:
         assert store.was_notified("12345") is False
         store.log_notification("12345", "P", "console", 80.0, 750.0, reason="new")
         assert store.was_notified("12345") is True
-        assert store.was_notified("12345", channel="telegram") is False
+        assert store.was_notified("12345", channel="email") is False
         assert store.was_notified("12345", channel="console") is True
         assert store.last_notification_at("12345") is not None
         assert store.last_notification_at("nope") is None

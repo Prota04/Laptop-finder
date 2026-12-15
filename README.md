@@ -7,8 +7,8 @@ Automated laptop deal tracker for the Bosnian market (extensible to others).
 This application continuously monitors classified-listing sources for used and
 refurbished laptops, scores their hardware from **PassMark benchmarks kept offline**,
 ranks every listing with a **weighted scoring engine** per search profile,
-persists everything in **SQLite**, alerts you through **Telegram / console**
-notifications when a genuine deal appears, and serves a **FastAPI web
+persists everything in **SQLite**, alerts you on the **console** when a
+genuine deal appears, and serves a **FastAPI web
 dashboard** for browsing deals and run logs and editing profiles and settings.
 
 Key features:
@@ -19,14 +19,13 @@ Key features:
 - **Location** — pick where you are like on OLX (the whole country, a canton or region, or some places in one); keep only ads from there or also from a radius around it, and score nearer ads higher.
 - **SQLite persistence** — listings, parsed specs, scores, price history, notification history and run logs with versioned schema migrations.
 - **FastAPI web dashboard** — server-rendered Jinja2 pages: overview, filterable deals table, deal detail, logs, and editors for profiles and settings.
-- **Notifications** — console and Telegram channels, duplicate suppression per `(source, listing_id, profile)`, price-drop re-alerts, minimum-score thresholds and per-run caps.
+- **Notifications** — console alerts (the terminal and the log file), duplicate suppression per `(source, listing_id, profile)`, price-drop re-alerts, minimum-score thresholds and per-run caps.
 
 ## 2. Prerequisites
 
 - **Python 3.12+** (developed and tested on 3.12; `requirements.txt` targets it)
 - **SQLite 3** (bundled with Python's standard library — no separate install needed)
 - **Internet connection** (for reading the sources; scoring needs none)
-- Optional: a [Telegram bot token](https://core.telegram.org/bots/api#authorizing-your-bot) if you want Telegram notifications
 
 ## 3. Installation
 
@@ -385,11 +384,7 @@ log says so).
     "notify_price_drops": true,
     "min_price_drop_percent": 5.0,
     "max_notifications_per_run": 5,
-    "channels": ["console", "telegram"],
-    "telegram": {
-      "bot_token_env": "TELEGRAM_BOT_TOKEN",
-      "chat_id_env": "TELEGRAM_CHAT_ID"
-    },
+    "channels": ["console"],
     "digest": {
       "frequency": "weekly",
       "weekday": "monday",
@@ -400,9 +395,8 @@ log says so).
 }
 ```
 
-The bot token and chat id are **never stored in config files** — set them as
-environment variables (`export TELEGRAM_BOT_TOKEN="123456:ABC..."`). If they
-are unset, delivery automatically falls back to the console channel.
+Alerts and the digest go to the console: the terminal the app runs in, and
+the log file (`logs/app.log`).
 
 Each profile can set its own `notify_min_score`; otherwise `minimum_score`
 applies. `batch_notifications: true` sends one summary per run instead of one
@@ -435,8 +429,6 @@ set it under **Settings → General → Deal Digest**.
   later alert about the same laptop. Dry runs and switched-off alerts send no
   digest. If no channel delivers it, the next check tries again; if a profile
   could not be scored, it waits for a check that scores them all.
-- A long digest is cut to fit Telegram's message limit; the last line says how
-  many deals were left out.
 
 ### Location
 
@@ -557,7 +549,7 @@ reload, since the page's data is from before the check.
 | `/profiles/choose` | **Help me choose** — a three-question survey (use, budget, priority) that suggests premade profiles fitted to the answers. Query params: `use`, `budget`, `priority`. |
 | `/profiles/premade` | Every premade profile, marked when you already have one by that name. **Add and turn on** (POST `/profiles/premade/add`) copies one into the config; **Customize** opens it in the profile editor (`/settings/profiles/new?preset=…`). |
 | `/logs` | Recent runs with their status (`success`, `partial`, `failed`, …) and the warnings and errors each one reported. |
-| `/settings` | Summary of sources and notification thresholds. Secrets (Telegram token/chat id) are always masked. |
+| `/settings` | Summary of sources and notification thresholds. |
 | `/settings/profiles`, `/settings/general` | Editors for search profiles and general settings (check interval, alert thresholds, deal digest, location). The digest section shows when the next digest goes and when the last one went. Saved changes reach the running scheduler without a restart. |
 | `/pipeline/run` (POST) | The **Run Check** button: starts one pipeline run in the background and returns to the page, which shows its progress. Refused while a check runs. |
 | `/pipeline/status` | JSON: whether a check is running, its progress, how the last one ended and the status strip's values. The page asks every second during a check, every 15 seconds otherwise. |
@@ -578,8 +570,8 @@ sources/adapters ──► parser / spec normalizer ──► benchmark table �
 - **Multi-source adapter pattern** — every site implements
   `src/sources/base.BaseSourceAdapter`; the scheduler instantiates adapters
   from the `ADAPTER_REGISTRY` keyed by `adapter_type` in config.
-- **Async I/O fetching** — `httpx.AsyncClient` throughout (adapters,
-  Telegram), with injectable clients for offline testing.
+- **Async I/O fetching** — `httpx.AsyncClient` in the adapters, with
+  injectable clients for offline testing.
 - **Honest fetching** — requests carry the configured `user_agent`. If a source
   refuses or answers with a bot-check page, the app does not try to get around
   it and leaves that source alone for 6 hours.
@@ -682,7 +674,7 @@ storage uses `tmp_path` SQLite databases, and schedulers use fake clocks.
 │   │   ├── scoring_engine.py   # Pure weighted scoring + explanations
 │   │   ├── market_price.py     # What ads with the same hardware ask (the price score's market side)
 │   │   ├── profile_presets.py  # Premade profiles + the "help me choose" survey
-│   │   ├── notification_service.py        # Console/Telegram dispatch + dedupe
+│   │   ├── notification_service.py        # Console alerts + dedupe
 │   │   ├── digest.py           # When the daily/weekly deal digest is due, and its deals
 │   │   └── notifier.py
 │   ├── storage/database.py     # Storage facade, schema v6 + migrations
@@ -713,7 +705,6 @@ storage uses `tmp_path` SQLite databases, and schedulers use fake clocks.
 | A CPU or GPU shows "—" for its score | Neither PassMark's lists nor the estimates know it (the deal page says so). If PassMark has listed it since, run `python scripts/update_benchmarks.py`. Otherwise add it to `CPU_EXACT_SCORES` / `GPU_EXACT_SCORES` in `src/services/hardware_benchmarks.py`, under the key `benchmark_key()` gives its name (`"Apple M1 GPU"` → `"apple m1"`). A figure there also overrides a wrong one from PassMark. |
 | `benchmark dataset … not found` (or `unreadable`) in the logs | `data/benchmarks.json` is missing or damaged, so every hardware score is an estimate. Restore it with `git checkout data/benchmarks.json`, or rebuild it with `python scripts/update_benchmarks.py`. |
 | `update_benchmarks.py` says `answered HTTP 403` or `only N CPUs read` | PassMark refused the request or changed its page; the old file was kept. Try again later, or save the two list pages from a browser and pass them with `--from-html`. |
-| Telegram `HTTP 401 Unauthorized` | Bad/expired bot token. Re-check `TELEGRAM_BOT_TOKEN` (`python -c "import os;print(os.environ.get('TELEGRAM_BOT_TOKEN'))"`), and confirm the bot was messaged once so `TELEGRAM_CHAT_ID` is valid. Delivery falls back to console meanwhile. |
 | "blocked during fetch" / "blocked the app" in the logs | OLX refused the automated request. The app does not get around this (PRD §3.1) and asks again after 6 hours or a restart. Ask OLX for permission or API access. |
 | Config error mentioning "weights must sum to a positive value" | Every active profile needs non-empty `weights` summing > 0 (intentional PRD §5.2 rule). |
 | Dashboard shows "No deals found." everywhere | Expected on a fresh DB — run `python main.py --run-now` once (or wait for the scheduler loop). |
@@ -730,7 +721,7 @@ Licensed under the **MIT License** (placeholder — see `LICENSE`, to be added).
 
 ## 13. Roadmap
 
-- 📱 Mobile push notifications (ntfy/Pushover channels alongside Telegram)
+- 📱 Mobile push notifications (ntfy/Pushover channels)
 - 📈 Price-history graphs on the deal detail page
 - 🐳 Docker containerization (one-command scheduler + dashboard image)
 - 🔌 Full implementations of the **eBay**, **ekupi.ba** and **laptopi.ba** adapters
