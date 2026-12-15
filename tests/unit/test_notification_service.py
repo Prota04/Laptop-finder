@@ -128,26 +128,8 @@ class _ScoredStub:
 class FakeStorage:
     """In-memory stand-in exposing the scheduler-compatible history API."""
 
-    notified_ids: set[str] = dc_field(default_factory=set)
     rows: list[dict] = dc_field(default_factory=list)
-    raise_on_check: bool = False
     raise_on_write: bool = False
-
-    def was_notified(
-        self, listing_id: str, channel: str | None = None, source: str | None = None
-    ) -> bool:
-        if self.raise_on_check:
-            raise RuntimeError("db locked")
-        if source is not None:
-            return any(
-                r["listing_id"] == listing_id and r.get("source") == source
-                for r in self.rows
-            )
-        return listing_id in self.notified_ids
-
-    def notification_history(self, listing_id: str) -> list[dict]:
-        """Row-level history scoped to one listing id (mirrors real Storage)."""
-        return [r for r in self.rows if r["listing_id"] == listing_id]
 
     def log_notification(
         self, listing_id, profile_name, channel, score, price_bam, reason="new",
@@ -155,7 +137,6 @@ class FakeStorage:
     ):
         if self.raise_on_write:
             raise RuntimeError("disk full")
-        self.notified_ids.add(listing_id)
         self.rows.append(
             {
                 "listing_id": listing_id,
@@ -197,82 +178,21 @@ def test_new_deal_console_delivery_and_formatting(caplog):
 
 
 # --------------------------------------------------------------------------- #
-# (b) Duplicate candidate is skipped (history checked)
+# (b) Duplicates are the scheduler's job: the service sends what it is handed
 # --------------------------------------------------------------------------- #
 
 
-def test_duplicate_new_deal_is_skipped():
-    store = FakeStorage(notified_ids={"L1"})
-    svc = NotificationService(make_app_cfg(), store, channels=["console"])
-    report = svc.notify(make_candidate("new_deal"))
-    assert report.sent_count == 0
-    assert len(report.skipped_duplicate) == 1
-    assert store.rows == []  # nothing re-logged
-
-
-def test_duplicate_batch_skips_only_the_seen_one():
-    store = FakeStorage(notified_ids={"L1"})
-    svc = NotificationService(make_app_cfg(), store, channels=["console"])
-    c1 = make_candidate("new_deal", listing=make_listing("L1"))
-    c2 = make_candidate("new_deal", listing=make_listing("L2"))
-    report = svc.notify([c1, c2])
-    assert report.sent_count == 1
-    assert report.skipped_duplicate == [c1]
-
-
-def test_history_check_failure_does_not_crash():
-    store = FakeStorage(raise_on_check=True)
-    svc = NotificationService(make_app_cfg(), store, channels=["console"])
-    report = svc.notify(make_candidate())
-    # check error is swallowed; delivery proceeds
-    assert report.sent_count == 1
-
-
-# --------------------------------------------------------------------------- #
-# (c) Price drop candidate is sent even if previously notified
-# --------------------------------------------------------------------------- #
-
-
-def test_price_drop_bypasses_duplicate_suppression():
-    store = FakeStorage(notified_ids={"L1"})
-    svc = NotificationService(make_app_cfg(), store, channels=["console"])
-    report = svc.notify(make_candidate("price_drop"))
-    assert report.sent_count == 1
-    assert store.rows[-1]["reason"] == "price_drop"
-
-
-# --------------------------------------------------------------------------- #
-# Real SQLite integration: composite-key duplicate suppression semantics
-# --------------------------------------------------------------------------- #
-
-
-def test_sqlite_history_roundtrip_and_per_profile_scope(tmp_path):
+def test_sends_what_it_is_handed_and_records_it(tmp_path):
     db = Storage(tmp_path / "notifs.db")
     try:
         svc = NotificationService(make_app_cfg(), db, channels=["console"])
         l1 = make_listing("L1")
-        assert svc.notify(make_candidate(listing=l1)).sent_count == 1
-        assert db.was_notified("L1")
-
-        # same listing id, DIFFERENT source must not be suppressed
-        other_src = make_listing("L1", source="ekupi_ba")
-        rep = svc.notify([make_candidate(listing=other_src)])
-        assert rep.sent_count == 1, "composite (source, listing_id) key respected"
-
-        # same listing + same profile => duplicate, skipped
-        rep2 = svc.notify([make_candidate(listing=l1)])
-        assert rep2.sent_count == 0
-        assert len(rep2.skipped_duplicate) == 1
-
-        # price drop always re-notifies
-        rep3 = svc.notify([make_candidate("price_drop", listing=l1)])
-        assert rep3.sent_count == 1
-
-        # different profile on same listing gets its own alert
-        rep4 = svc.notify(
-            [make_candidate(listing=l1, profile_name="Gaming Laptop")]
-        )
-        assert rep4.sent_count == 1
+        for event in ("new_deal", "new_deal", "price_drop"):
+            assert svc.notify(make_candidate(event, listing=l1)).sent_count == 1
+        assert db.was_notified("L1", source="olx_ba")
+        assert [r["reason"] for r in db.notification_history("L1")] == [
+            "new_deal", "new_deal", "price_drop"
+        ]
     finally:
         db.close()
 

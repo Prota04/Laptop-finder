@@ -15,7 +15,6 @@ None open.
 
 ## 3. Code health
 
-- [ ] The "don't alert twice" rule is in two places, with different rules. The scheduler skips any ad already alerted under any profile, and its look-alike duplicates (`PipelineScheduler._already_notified`); the notifier checks again, per profile (`NotificationService._should_send`). The scheduler's stricter rule always runs first, so the notifier's check never changes anything, yet the README describes the per-profile rule. Keep the scheduler's rule, cut `_should_send` down to the "notifications enabled" check, and fix the README.
 - [ ] The scheduler checks whether a storage method exists before calling it, in 24 places (`getattr(self.storage, "held_alerts", None)` …), so that the partial `DictStorage` test fake works. A renamed method then turns its feature off without a warning: rename `held_alerts` and owed alerts are never sent, while the tests on `DictStorage` still pass. Call the methods directly and use the real `Storage(tmp_path)` in those tests (`test_scheduler.py` already does in 36 places).
 
 ## 4. Cleanup
@@ -66,6 +65,7 @@ None open.
 
 ### Alerts
 
+- [x] Keep the "don't alert twice" rule in one place. (The scheduler's: an ad already announced under any profile, or a look-alike of one, is not announced again; a price drop is, once per cooldown. `NotificationService._should_send`, a per-profile check that never changed anything after the scheduler's, is gone; the service only checks that alerts are on. The README now describes the scheduler's rule.)
 - [x] Deals cut by the per-run alert cap (5) are never sent later, because only new listings are alerted. Send them in a later run, or send one summary message. (They are held and sent by later checks while they still qualify; so are alerts no channel could deliver.)
 - [x] A daily or weekly digest of the best deals still listed. (Settings → General → Deal Digest: daily or weekly, at a chosen hour, each active profile's best deals; off by default.)
 - [x] Remove Telegram entirely. (The notifier is console-only and synchronous: `notify`, `notify_batch` and `send_digest`, which the scheduler calls directly. Gone: the Telegram delivery, its HTTP client handling and the fake transport production code used under pytest, `TelegramChannelConfig`, the settings page's credentials panel, the digest's 4,000-character cap, `python-telegram-bot`. A config that still names Telegram is refused with an error that names the key. Alerts and the digest now go to the terminal and `logs/app.log` only.)

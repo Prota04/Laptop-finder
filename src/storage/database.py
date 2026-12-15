@@ -893,8 +893,7 @@ class Storage:
 
     def notification_history(self, listing_id: str) -> list[dict[str, Any]]:
         """All notification rows for one listing id (any source), oldest
-        first. Used by the Notifier to scope duplicate suppression by
-        ``(source, listing_id)`` and profile."""
+        first. The scheduler reads it to space out price-drop alerts."""
         conn = self._require_conn()
         with self._lock:
             rows = conn.execute(
