@@ -19,7 +19,7 @@ Key features:
 - **Location** — pick where you are like on OLX (the whole country, a canton or region, or some places in one); keep only ads from there or also from a radius around it, and score nearer ads higher.
 - **SQLite persistence** — listings, parsed specs, scores, price history, notification history and run logs with versioned schema migrations.
 - **FastAPI web dashboard** — server-rendered Jinja2 pages: overview, filterable deals table, deal detail, logs, and editors for profiles and settings.
-- **Notifications** — console alerts (the terminal and the log file), duplicate suppression per `(source, listing_id, profile)`, price-drop re-alerts, minimum-score thresholds and per-run caps.
+- **Notifications** — console alerts (the terminal and the log file), each ad announced once (under the profile it suits best, never again for another profile or as a repost), price-drop re-alerts, minimum-score thresholds and per-run caps.
 
 ## 2. Prerequisites
 
@@ -403,6 +403,11 @@ the log file (`logs/app.log`).
 Each profile can set its own `notify_min_score`; otherwise `minimum_score`
 applies. `batch_notifications: true` sends one summary per run instead of one
 message per deal.
+
+An ad is announced once, under the profile it suits best. It is not announced
+again for another profile, nor when it is posted again (the same title, price
+and place). Only a price drop of at least `min_price_drop_percent` announces it
+again, at most once per `cooldown_hours`.
 
 A check sends at most `max_notifications_per_run` alerts, best first. Deals
 over that cap, and alerts no channel could deliver, are **held**: a later check

@@ -1140,6 +1140,23 @@ async def test_seen_listing_can_be_announced_when_allowed(base_config_dict, db):
 
 
 @pytest.mark.asyncio
+async def test_ad_announced_for_one_profile_is_not_announced_for_another(base_config_dict, db):
+    listing = [make_raw_listing("L1", "ThinkPad T480", 600)]
+
+    def only(name: str) -> AppConfig:
+        return make_app_cfg(
+            {**base_config_dict, "scoring": {"default_profile": name}},
+            profiles=[profile_dict(name=name)],
+            notification={"minimum_score": 0.0, "notify_only_new_listings": False},
+        )
+
+    first = await sqlite_scheduler(only("Office"), db, listing, notifier=RecordingNotifier()).run_once()
+    assert [c.profile_name for c in first.notification_candidates] == ["Office"]
+    second = await sqlite_scheduler(only("Gaming"), db, listing, notifier=RecordingNotifier()).run_once()
+    assert second.notification_candidates == []
+
+
+@pytest.mark.asyncio
 async def test_repost_of_an_announced_ad_is_not_announced_again(base_config_dict, db):
     cfg = make_app_cfg(base_config_dict, notification={"minimum_score": 0.0})
     for listing_id, title in (("L1", "ThinkPad T480"), ("L2", "Thinkpad T480!")):
