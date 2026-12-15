@@ -14,6 +14,7 @@
     <div class="meta one-line">
       {% if d.is_new %}<span class="badge badge-new">New</span> {% endif %}
       {{ (d.condition or 'unknown')|capitalize }}{% if d.location %} · {{ d.location }}{% endif %}
+      {%- if d.copies %} · <span title="The same title, price and place in {{ d.copies + 1 }} ads; the others are listed on its page">Posted {{ d.copies + 1 }} times</span>{% endif %}
     </div>
     {% if explain and d.explanation %}<div class="meta clamp-2" style="margin-top:2px">{{ d.explanation }}</div>{% endif %}
   </td>
