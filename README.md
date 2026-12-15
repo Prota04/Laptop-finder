@@ -291,9 +291,11 @@ travel or display-focused profile.
 - **Price** (`price_value`) asks two things:
   - Two thirds of it: is the price low for what the ad has? Each check
     learns what ads ask for given hardware from all the ads it scores: the
-    CPU and GPU scores, RAM, storage, new or used, Apple or not
+    CPU and GPU scores, RAM, storage, new or used, Apple or not, and a
+    budget line (Aspire, Vivobook, HP 250...) or a business one (ThinkPad,
+    EliteBook, ProBook...) named in the title
     (`src/services/market_price.py`). An ad priced like that gets 50; one a
-    typical miss cheaper (about 24% on December 2026 data) 75, and two or
+    typical miss cheaper (about 20% on December 2026 data) 75, and two or
     more 100; dearer ones lose points the same way. The explanation says
     how it compares: "Strong price: 281 EUR is 38% below what ads with
     similar hardware ask (about 453 EUR)."

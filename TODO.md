@@ -8,7 +8,6 @@ None open.
 
 ## 2. Deal quality
 
-- [ ] New ads in a low budget may now score too well (a follow-up to the market price score, see Done → Scoring). New laptops with a given CPU usually ask far more than used ones (median about 1,750 BAM for a Ryzen 5 5625U class with 16 GB / 512 GB, against about 890 BAM used), so the few new ones under a 1,000 BAM limit all look like bargains: in Programming they went from 1 to 11 of the top 20, from 44 of its 260 ads. Partly true, partly what the model can't see (cheaper chassis, screen, brand line). Screen size and OS are rarely stated (OS in 22% of ads), so they can't tell it yet.
 - [ ] Many listings have an unknown CPU. Find it for all, or almost all, of them:
   - [x] from the listing itself (title);
   - [x] from the "karakteristike" (characteristics) tab or the description of the ad, which often name the CPU when the title doesn't;
@@ -56,6 +55,7 @@ None open.
 - [x] Integrated GPUs are not all the same: score them by the actual model, not as one "integrated" class.
 - [x] Judge RAM by its type (DDR4, DDR5 or other) and, to a lesser extent, by its speed (MT/s).
 - [x] Within any budget the cheapest ads won, even over a dearer ad in the same budget with clearly better hardware. (The price score was a straight line across the profile's budget, so it spanned 0–100 in any budget while hardware scores differ far less there. Now two thirds of it compare the price with what ads with the same hardware ask, learnt each check from the stored ads, `src/services/market_price.py`, and one third is still the budget line. On December 2026 data, in Programming (500–1000 BAM) the top 20 went from 18 cheapest-third ads and none from the dearest third to 7 and 10; an i5-13500H at 900 BAM went from 116th to 11th.)
+- [x] Check whether new ads in a low budget score too well. (Partly. The price model didn't know the laptop line: new budget-line ads (Aspire, Vivobook, HP 250/255, V15) came out 12% under their market and new business ones (ThinkPad, ProBook, Yoga...) 12% over it. The fit now reads the line from the title, `src/services/market_price.py`: every line within 2%, typical miss ±22% → ±20%; in Best Value new budget-line ads fell about 126 places on average. New ads still hold 12 of Programming's top 20: they ask well under new laptops of the same line and hardware. A shift per exact model line (`laptop_models`) would narrow the miss to ±18% but barely moves the top 20 (12 → 9).)
 
 ### Hardware detection
 
