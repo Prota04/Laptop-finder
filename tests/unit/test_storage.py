@@ -424,6 +424,23 @@ class TestRunLogs:
             assert len(store.recent_runs(limit=100)) == 3
 
 
+class TestAtomicWrites:
+    def test_failed_write_saves_nothing(self, store, monkeypatch) -> None:
+        import sqlite3
+
+        def locked(*_args, **_kwargs):
+            raise sqlite3.OperationalError("database is locked")
+
+        listing = make_listing()
+        with monkeypatch.context() as m:
+            m.setattr(store, "_record_price", locked)
+            with pytest.raises(StorageError):
+                store.upsert_listing(listing)
+        # A half-saved row would make the next check see the ad as unchanged, never new.
+        assert store.get_listing(listing.listing_id, listing.source) is None
+        assert store.upsert_listing(listing) == "new"
+
+
 class TestConcurrencySmoke:
     def test_two_threads_write_safely(self, store) -> None:
         import threading

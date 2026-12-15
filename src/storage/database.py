@@ -30,7 +30,7 @@ import sqlite3
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Iterator, Mapping
 
 from src.models.domain import AdDetails, Listing, PricePoint, RunLogEntry, ScoreResult
 
@@ -218,7 +218,7 @@ class Storage:
             self._conn = sqlite3.connect(
                 str(self._db_path),
                 check_same_thread=False,
-                isolation_level=None,  # autocommit; transactions via `with conn`
+                isolation_level=None,  # autocommit; write transactions via _tx()
             )
             self._conn.row_factory = sqlite3.Row
             self._conn.execute("PRAGMA journal_mode=WAL")
@@ -351,6 +351,25 @@ class Storage:
             raise StorageError("storage is closed")
         return self._conn
 
+    @contextlib.contextmanager
+    def _tx(self) -> Iterator[sqlite3.Connection]:
+        """One write transaction: all of its statements are saved, or none.
+
+        The connection is in autocommit mode, where ``with conn:`` groups
+        nothing. IMMEDIATE takes the write lock at the start, so another
+        process cannot change a row between a read and the write based on it.
+        """
+        with self._lock:
+            conn = self._require_conn()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield conn
+                conn.execute("COMMIT")
+            except BaseException:
+                if conn.in_transaction:  # SQLite may have rolled back already
+                    conn.execute("ROLLBACK")
+                raise
+
     # ------------------------------------------------------------------ #
     # Listings
     # ------------------------------------------------------------------ #
@@ -380,7 +399,7 @@ class Storage:
             else 1 if listing.ships_to_target_country else 0
         )
         try:
-            with self._lock, conn:
+            with self._tx():
                 existing = conn.execute(
                     "SELECT price_bam FROM listings WHERE source = ? AND listing_id = ?",
                     (listing.source, listing.listing_id),
@@ -538,7 +557,7 @@ class Storage:
         """
         conn = self._require_conn()
         try:
-            with self._lock, conn:
+            with self._tx():
                 conn.execute(
                     "UPDATE listings SET parsed_specs_json=?, confidence=?, listing_json=?, "
                     "description=? WHERE source=? AND listing_id=?",
@@ -562,7 +581,7 @@ class Storage:
         """Keep what an ad's own page said; a later read replaces it."""
         conn = self._require_conn()
         try:
-            with self._lock, conn:
+            with self._tx():
                 conn.execute(
                     "INSERT INTO ad_details(source, listing_id, fetched_at, found, attributes_json, description) "
                     "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(source, listing_id) DO UPDATE SET "
@@ -627,7 +646,7 @@ class Storage:
             logger.warning("mark_missing_inactive(%s) called with empty id set; skipping", source)
             return 0
         try:
-            with self._lock, conn:
+            with self._tx():
                 gone: list[tuple[str, str]] = []
                 for src in {s for s, _ in seen}:
                     query = "SELECT source, listing_id FROM listings WHERE is_active = 1"
@@ -685,7 +704,7 @@ class Storage:
     def set_meta(self, key: str, value: str) -> None:
         conn = self._require_conn()
         try:
-            with self._lock, conn:
+            with self._tx():
                 conn.execute(
                     "INSERT INTO meta(key, value) VALUES(?, ?) "
                     "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -758,7 +777,7 @@ class Storage:
         )
         scored_at = result.scored_at.isoformat(timespec="seconds")
         try:
-            with self._lock, conn:
+            with self._tx():
                 current = conn.execute(
                     "SELECT id, final_score, confidence, explanation, components_json FROM scores "
                     "WHERE source=? AND listing_id=? AND profile_name=? AND is_current=1 "
@@ -802,7 +821,7 @@ class Storage:
         """
         conn = self._require_conn()
         try:
-            with self._lock, conn:
+            with self._tx():
                 conn.executemany(
                     "UPDATE scores SET is_current=0 "
                     "WHERE source=? AND listing_id=? AND profile_name=? AND is_current=1",
@@ -817,7 +836,7 @@ class Storage:
         names = list(active_names)
         marks = ",".join("?" * len(names))
         try:
-            with self._lock, conn:
+            with self._tx():
                 conn.execute(
                     f"UPDATE scores SET is_current=0 WHERE is_current=1 "
                     f"AND profile_name NOT IN ({marks})",
@@ -912,7 +931,7 @@ class Storage:
         callers keep working; multi-source callers should always pass it."""
         conn = self._require_conn()
         try:
-            with self._lock, conn:
+            with self._tx():
                 conn.execute(
                     """INSERT INTO notifications
                        (listing_id, source, profile_name, channel, score,
@@ -964,7 +983,7 @@ class Storage:
             for a in alerts
         ]
         try:
-            with self._lock, conn:
+            with self._tx():
                 conn.execute("DELETE FROM held_alerts")
                 conn.executemany(
                     "INSERT OR REPLACE INTO held_alerts "
@@ -982,7 +1001,7 @@ class Storage:
     def log_run(self, entry: RunLogEntry) -> None:
         conn = self._require_conn()
         try:
-            with self._lock, conn:
+            with self._tx():
                 conn.execute(
                     """INSERT INTO run_logs (
                         started_at, finished_at, status, listings_fetched, listings_new,
