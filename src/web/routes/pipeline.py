@@ -25,18 +25,15 @@ def _redirect_back(request: Request, msg: str | None = None, is_error: bool = Fa
     """Back to the page the request came from, with an optional message."""
     referer = request.headers.get("referer", "")
     path = "/"
-    query_dict: dict[str, str] = {}
+    query: list[tuple[str, str]] = []  # pairs: filters such as ram= repeat
     if referer:
         parsed = urlparse(referer)
         if parsed.path:
             path = "/" + parsed.path.lstrip("/")  # "//host" would leave the site
-        if parsed.query:
-            query_dict = dict(parse_qsl(parsed.query))
-            query_dict.pop("flash", None)
-            query_dict.pop("error", None)
+        query = [(k, v) for k, v in parse_qsl(parsed.query) if k not in ("flash", "error")]
     if msg:
-        query_dict["error" if is_error else "flash"] = msg
-    query_str = urlencode(query_dict)
+        query.append(("error" if is_error else "flash", msg))
+    query_str = urlencode(query)
     return RedirectResponse(f"{path}?{query_str}" if query_str else path, status_code=303)
 
 

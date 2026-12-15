@@ -4,7 +4,7 @@ Open tasks in order of importance, most important first. Finished tasks are unde
 
 ## 1. Bugs
 
-- [ ] Run Check drops repeated filters: `dict(parse_qsl(...))` in `src/web/routes/pipeline.py:35` keeps only the last value of each parameter, so `/deals?ram=le8&ram=12-16` comes back as `/deals?ram=12-16`. Keep the list of pairs instead.
+None open.
 
 ## 2. Deal quality
 
@@ -101,3 +101,4 @@ Where a check's time goes: about 3 search pages and the ad pages, 5 seconds apar
 - [x] Add `*.db.bak` to `.gitignore` so database backups can't be committed by accident.
 - [x] Two tests failed because they read the live `config.json`, which the dashboard rewrites. (The `repo_config_path` fixture now points at a copy of the shipped config in `tests/fixtures/config.json`; so does the parser tests' `app` fixture, which read `config.json` from the working directory.)
 - [x] Two processes could run checks at the same time (`python main.py` beside `python main.py --web-only`): the run lock only worked inside one process. (Checks and re-scoring also lock a file next to the database, `deals.db.lock`, and are skipped while another process holds it; Linux and macOS only. The README says settings changes reach a running loop only with `--with-web`.)
+- [x] Run Check dropped repeated filters: `/deals?ram=le8&ram=12-16` came back as `/deals?ram=12-16`. (`_redirect_back` in `src/web/routes/pipeline.py` keeps the query as a list of pairs.)
