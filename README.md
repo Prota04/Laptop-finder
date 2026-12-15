@@ -4,7 +4,7 @@ Automated laptop deal tracker for the Bosnian market (extensible to others).
 
 ## 1. Overview
 
-This application continuously monitors classified-listing sources for used and
+This application continuously monitors classified-listing sources for new, used and
 refurbished laptops, scores their hardware from **PassMark benchmarks kept offline**,
 ranks every listing with a **weighted scoring engine** per search profile,
 persists everything in **SQLite**, alerts you on the **console** when a
