@@ -4,7 +4,6 @@ Open tasks in order of importance, most important first. Finished tasks are unde
 
 ## 1. Bugs
 
-- [ ] Two tests fail because they read the live `config.json`, which the dashboard rewrites (`tests/unit/test_config.py:26-31, 251-255`; with the interval set to 30 in the dashboard: 2 failed, 1127 passed). Point the `repo_config_path` fixture at a copy in `tests/fixtures/config.json`.
 - [ ] Two processes can run checks at the same time. The run lock is an `asyncio.Lock` (`src/services/scheduler.py:350`), which only works inside one process, so `python main.py` plus `python main.py --web-only` (which also gets a scheduler, `main.py:110`) can both check OLX at once, doubling the requests. Profile edits made in the web process never reach the loop process, and its next check retires the new profile's scores (`retire_other_profiles`). Fix: an `fcntl.flock` lock file next to the database around `run_once` and `rescore`, skipping the check while another process holds it; and say in the README that settings changes reach a running loop only with `--with-web`.
 - [ ] Run Check drops repeated filters: `dict(parse_qsl(...))` in `src/web/routes/pipeline.py:35` keeps only the last value of each parameter, so `/deals?ram=le8&ram=12-16` comes back as `/deals?ram=12-16`. Keep the list of pairs instead.
 
@@ -101,3 +100,4 @@ Where a check's time goes: about 3 search pages and the ad pages, 5 seconds apar
 ### Housekeeping
 
 - [x] Add `*.db.bak` to `.gitignore` so database backups can't be committed by accident.
+- [x] Two tests failed because they read the live `config.json`, which the dashboard rewrites. (The `repo_config_path` fixture now points at a copy of the shipped config in `tests/fixtures/config.json`; so does the parser tests' `app` fixture, which read `config.json` from the working directory.)
