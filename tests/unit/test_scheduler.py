@@ -1463,6 +1463,33 @@ async def test_rescore_waits_for_a_running_check(base_config_dict, db):
 
 
 @pytest.mark.asyncio
+async def test_check_and_rescore_skip_while_another_process_holds_the_lock(
+    base_config_dict, db, tmp_path
+):
+    fcntl = pytest.importorskip("fcntl")
+    lock = tmp_path / "deals.db.lock"
+    adapter = FakeAdapter(listings=two_raw())
+    scheduler = PipelineScheduler(
+        make_app_cfg(base_config_dict), db,
+        adapter_factory=adapter_map_factory({"olx_ba": adapter}),
+        now_fn=lambda: NOW, lock_path=lock,
+    )
+    with open(lock, "a") as other:  # flock treats a second open file like another process
+        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        check = await scheduler.run_once()
+        rescore = await scheduler.rescore()
+    assert check.status == "skipped" and adapter.fetch_calls == 0
+    assert any("another process is running a check" in e for e in check.errors)
+    assert rescore.status == "failed" and rescore.scored_count == 0
+    assert any("another process is running a check" in e for e in rescore.errors)
+    # Released: both run, and they release the lock again.
+    assert (await scheduler.run_once()).status == "success"
+    assert (await scheduler.rescore()).status == "success"
+    with open(lock, "a") as other:
+        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+@pytest.mark.asyncio
 async def test_rescore_scores_hardware_from_the_benchmark_table(base_config_dict, db):
     cfg = make_app_cfg(base_config_dict)
     scheduler = sqlite_scheduler(cfg, db, two_raw())

@@ -46,7 +46,10 @@ def _build_services(config_path: str):
         _under_root(cfg.database.path), max_recent_runs=cfg.logging.max_recent_runs
     )
     notifier = NotificationService(cfg, storage)
-    scheduler = PipelineScheduler(cfg, storage, notifier=notifier)
+    db = storage.db_path
+    scheduler = PipelineScheduler(
+        cfg, storage, notifier=notifier, lock_path=db.with_name(db.name + ".lock")
+    )
     return cfg, storage, scheduler
 
 

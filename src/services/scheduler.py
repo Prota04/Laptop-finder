@@ -19,7 +19,8 @@ Design rules
   :func:`start_loop` is a thin APScheduler wrapper (untested by design).
 * **Concurrency safety.** Overlapping ``run_once`` calls return an
   immediately-aborted ``RunResult`` (``status="skipped"``) rather than
-  corrupting storage.
+  corrupting storage. With a ``lock_path`` this holds across processes too
+  (``python main.py`` beside ``python main.py --web-only``).
 
 Integration notes (kept minimal on purpose)
 -------------------------------------------
@@ -40,6 +41,7 @@ Integration notes (kept minimal on purpose)
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import math
@@ -47,7 +49,13 @@ import uuid
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Literal, Mapping, Sequence
+from pathlib import Path
+from typing import Any, Callable, Iterator, Literal, Mapping, Sequence
+
+try:
+    import fcntl
+except ImportError:  # shortcut: no lock file on Windows, upgrade with msvcrt.locking if it runs there
+    fcntl = None
 
 from ..config import AppConfig, SearchProfile, SourceConfig, load_config
 from ..models.domain import AdDetails, Listing, RunLogEntry, ScoreResult
@@ -72,6 +80,23 @@ from .scoring_engine import (
 )
 
 log = logging.getLogger(__name__)
+
+
+@contextlib.contextmanager
+def _process_lock(path: Path | None) -> Iterator[bool]:
+    """Hold the lock file at ``path`` for the block; yields False when another
+    process holds it. Without a path (or fcntl) it always yields True."""
+    if path is None or fcntl is None:
+        yield True
+        return
+    with open(path, "a") as fh:  # closing the file releases the lock
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            held = True
+        except BlockingIOError:
+            held = False
+        yield held
+
 
 __all__ = [
     "ADAPTER_REGISTRY",
@@ -336,6 +361,7 @@ class PipelineScheduler:
         profile_modes: Mapping[str, str] | None = None,
         default_mode: str | None = None,
         now_fn: Callable[[], datetime] | None = None,
+        lock_path: Path | None = None,
     ) -> None:
         self.config = config
         self.storage = storage
@@ -348,6 +374,8 @@ class PipelineScheduler:
         self.loop: Any | None = None  # the APScheduler, once start_loop() ran
         self._now_fn = now_fn or _utcnow
         self._run_lock = asyncio.Lock()
+        #: A file every process on the same database locks around a check.
+        self._lock_path = lock_path
         self._paused_until: dict[str, datetime] = {}
         self.active_run_id: str | None = None
         #: How far the check in progress is (None between checks).
@@ -386,38 +414,47 @@ class PipelineScheduler:
     async def run_once(
         self, *, dry_run: bool = False, run_id: str | None = None
     ) -> RunResult:
-        """Execute one full pipeline cycle. Overlapping calls are refused."""
+        """Execute one full pipeline cycle. Overlapping calls are refused,
+        also from another process on the same database."""
         if self._run_lock.locked():
-            result = RunResult(
-                run_id=run_id or self._new_run_id(),
-                started_at=self._now_fn(),
-                dry_run=dry_run,
-                status="skipped",
-            )
-            result.errors.append(
-                "run aborted: another pipeline run is already in progress "
-                "(overlap protection)"
-            )
-            result.finished_at = self._now_fn()
-            log.warning("scheduler overlap: run %s skipped", result.run_id)
-            return result
+            return self._skipped(run_id, dry_run, "another pipeline run is already in progress")
 
         async with self._run_lock:
-            return await self._run_guarded(dry_run=dry_run, run_id=run_id)
+            with _process_lock(self._lock_path) as held:
+                if not held:
+                    return self._skipped(run_id, dry_run, "another process is running a check")
+                return await self._run_guarded(dry_run=dry_run, run_id=run_id)
+
+    def _skipped(self, run_id: str | None, dry_run: bool, reason: str) -> RunResult:
+        result = RunResult(
+            run_id=run_id or self._new_run_id(),
+            started_at=self._now_fn(),
+            dry_run=dry_run,
+            status="skipped",
+        )
+        result.errors.append(f"run aborted: {reason} (overlap protection)")
+        result.finished_at = self._now_fn()
+        log.warning("scheduler overlap: run %s skipped: %s", result.run_id, reason)
+        return result
 
     async def rescore(self) -> RunResult:
         """Score the stored active ads again with the current settings, as after
         a change of location. Nothing is fetched and no alert is sent. A check
-        in progress is waited for first.
+        in progress in this process is waited for first; one in another
+        process makes it give up.
         """
         async with self._run_lock:
             r = RunResult(run_id=self._new_run_id(), started_at=self._now_fn())
-            try:
-                listings = self._stored_listings(r, set(), borrow=True)
-                self._score_phase(r, listings, self._build_score_provider())
-            except Exception as exc:  # defensive: scoring records its own failures
-                log.exception("re-scoring stored ads failed")
-                r.errors.append(f"re-scoring failed: {exc}")
+            with _process_lock(self._lock_path) as held:
+                if not held:
+                    r.errors.append("re-scoring skipped: another process is running a check")
+                else:
+                    try:
+                        listings = self._stored_listings(r, set(), borrow=True)
+                        self._score_phase(r, listings, self._build_score_provider())
+                    except Exception as exc:  # defensive: scoring records its own failures
+                        log.exception("re-scoring stored ads failed")
+                        r.errors.append(f"re-scoring failed: {exc}")
             if r.errors:
                 r.status = "failed"
             r.finished_at = self._now_fn()

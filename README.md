@@ -515,6 +515,12 @@ python main.py --with-web
 Useful flags: `--config path/to/config.json`, `--host`, `--port`. Stop any
 long-running mode with `Ctrl+C`.
 
+Run one of the long-running modes at a time. A check started while another
+process is checking the same database is skipped (a lock file next to the
+database, Linux and macOS only). Settings changed on the dashboard reach only
+the process that serves it: for the monitoring loop to use them, run it with
+`--with-web` rather than `python main.py` beside `--web-only`.
+
 ## 6. Web Dashboard
 
 Server-rendered, no login (binds to `127.0.0.1` by default). It can change
