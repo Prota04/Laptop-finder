@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "macros.html" import promoted_badge %}
 {% set active = 'deals' %}
 {% block title %}{{ listing.title }} — Deal detail{% endblock %}
 
@@ -20,6 +21,7 @@
   <p class="meta" style="margin-top:6px">
     {% if listing.status != 'active' %}<span class="badge badge-err">{{ listing.status|capitalize }}</span>{% endif %}
     <span class="badge">{{ (listing.condition or 'unknown')|capitalize }}</span>
+    {{ promoted_badge(promoted) }}
     {% if listing.location %} {{ listing.location }} ·{% endif %}
     listed {{ age_display or '—' }} ago · last seen {{ listing.last_seen_at|local_time }}
   </p>
