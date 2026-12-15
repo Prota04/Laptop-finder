@@ -32,6 +32,18 @@ class TestScoreNotes:
         assert [level for level, _ in notes] == ["ok", "note", "warn", "warn"]
         assert notes[0][1] == "Strong price: 792 EUR near the bottom of the budget range."
 
+    @pytest.mark.parametrize(
+        ("sentence", "level"),
+        [
+            ("Strong price: 281 EUR is 38% below what ads with similar hardware ask (about 453 EUR).", "ok"),
+            ("Fair price: 435 EUR is close to what ads with similar hardware ask (about 461 EUR).", "note"),
+            ("High price: 520 EUR is 22% above what ads with similar hardware ask (about 426 EUR).", "warn"),
+            ("Price 358 EUR is within budget; with the CPU unknown, it is not compared with similar ads.", "warn"),
+        ],
+    )
+    def test_how_the_price_compares_with_similar_ads(self, sentence, level):
+        assert score_notes(sentence) == [(level, sentence)]
+
     def test_lowered_score_with_little_known_is_an_error(self):
         [(level, _)] = score_notes("Score lowered from 70 to 40: confidence is only 10%.", confidence=0.1)
         assert level == "err"

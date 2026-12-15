@@ -321,7 +321,7 @@ def weight_shares(weights: Mapping[str, float]) -> list[tuple[str, float]]:
 _SENTENCE_END = re.compile(r"(?<=[.!])\s+(?=[A-Z0-9])")
 _WARN_WORDS = (
     "unknown", "missing", "weak", "old ", "reduced", "lowered", "no numeric price",
-    "not scored", "neutral",
+    "not scored", "neutral", "high price",
 )
 _GOOD_WORDS = ("strong", "meets", "improves", "recent", "fast ", "at your location")
 

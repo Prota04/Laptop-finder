@@ -493,6 +493,58 @@ async def test_score_provider_factory_failure_degrades_to_none(base_config_dict)
 
 
 # --------------------------------------------------------------------------- #
+# Prices against what ads with the same hardware ask
+# --------------------------------------------------------------------------- #
+
+
+def _price_reasons(result) -> dict[str, str]:
+    return {sl.listing.listing_id: sl.reasons[0] for pr in result.profile_results for sl in pr.scored}
+
+
+@pytest.mark.asyncio
+async def test_a_check_judges_prices_against_its_own_ads(base_config_dict, monkeypatch):
+    from tests.unit.test_market_price import FixedMarket
+
+    learnt_from: list[list[str]] = []
+
+    def fake_fit(listings, provider):
+        learnt_from.append(sorted(l.listing_id for l in listings))
+        return FixedMarket(ratio=0.5)
+
+    monkeypatch.setattr("src.services.scheduler.market_prices", fake_fit)
+    sched = scheduler_for(make_app_cfg(base_config_dict), DictStorage(),
+                          adapters={"olx_ba": FakeAdapter(listings=two_raw())})
+    result = await sched.run_once()
+    assert learnt_from == [["L1", "L2"]]  # once per check, from every ad, for all profiles
+    for reason in _price_reasons(result).values():
+        assert reason.startswith("Strong price:") and "50% below what ads with similar hardware ask" in reason
+
+
+@pytest.mark.asyncio
+async def test_when_the_market_cannot_be_worked_out_the_budget_judges(base_config_dict, monkeypatch):
+    def broken(listings, provider):
+        raise RuntimeError("fit broke")
+
+    monkeypatch.setattr("src.services.scheduler.market_prices", broken)
+    sched = scheduler_for(make_app_cfg(base_config_dict), DictStorage(),
+                          adapters={"olx_ba": FakeAdapter(listings=two_raw())})
+    result = await sched.run_once()
+    assert result.scored_count == 2
+    assert any("market prices not worked out" in w for w in result.warnings)
+    assert not any("similar hardware" in r for r in _price_reasons(result).values())
+
+
+@pytest.mark.asyncio
+async def test_with_too_few_ads_the_budget_judges(base_config_dict):
+    sched = scheduler_for(make_app_cfg(base_config_dict), DictStorage(),
+                          adapters={"olx_ba": FakeAdapter(listings=two_raw())})
+    result = await sched.run_once()
+    assert result.scored_count == 2
+    assert not any("market" in w for w in result.warnings)
+    assert not any("similar hardware" in r for r in _price_reasons(result).values())
+
+
+# --------------------------------------------------------------------------- #
 # (h) Notification candidates & thresholds
 # --------------------------------------------------------------------------- #
 
