@@ -232,6 +232,17 @@
         </tbody>
       </table>
     </section>
+    {% if copies %}
+    <section class="panel" aria-labelledby="copies-h">
+      <div class="panel-head"><h2 id="copies-h">Posted {{ copies|length + 1 }} times</h2></div>
+      <div class="panel-body"><p class="meta">The same title, price and place in other ads:</p></div>
+      <table class="kv">
+        <tbody>{% for c in copies %}
+          <tr><th style="text-transform:none;letter-spacing:0;font-size:13px"><a href="/deals/{{ c.source }}/{{ c.listing_id }}">Ad {{ c.listing_id }}</a></th><td>{{ (c.posted_at or c.first_seen_at)|local_time }}</td></tr>
+        {% endfor %}</tbody>
+      </table>
+    </section>
+    {% endif %}
     {% if scores|length > 1 %}
     <section class="panel" aria-labelledby="profiles-h">
       <div class="panel-head"><h2 id="profiles-h">By profile</h2></div>

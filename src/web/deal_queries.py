@@ -33,6 +33,7 @@ _DEAL_SELECT = """
 SELECT
     l.listing_id,
     l.source,
+    l.fingerprint,
     l.title,
     l.url,
     l.location,
@@ -156,7 +157,9 @@ def fetch_deals(
     """Each listing with its current score, sorted server-side.
 
     Without ``profile_name``, a listing scored by several profiles is shown
-    with its best score. ``limit=None`` returns every match.
+    with its best score. Copies of one ad (the same title, price and place,
+    as shops post it again) are one row, the first in the sort order, whose
+    ``copies`` says how many more there are. ``limit=None`` returns every match.
 
     Returns fully-materialised dicts (specs parsed, age humanized) ready for
     template rendering. Empty DB → empty list.
@@ -184,7 +187,8 @@ def fetch_deals(
     if not include_inactive:
         where_parts.append("l.is_active = 1")
     where = ("WHERE " + " AND ".join(where_parts)) if where_parts else ""
-    params.append(-1 if limit is None else max(1, min(int(limit), 500)))
+    params.append(-1)  # copies are grouped below, so the limit applies there
+    cap = None if limit is None else max(1, min(int(limit), 500))
 
     sql = _DEAL_SELECT.format(
         profile_filter=profile_filter, where=where, order=sort_col, direction=direction
@@ -197,8 +201,18 @@ def fetch_deals(
 
     now = datetime.now(timezone.utc)
     deals: list[dict[str, Any]] = []
+    kept: dict[str, dict[str, Any]] = {}  # fingerprint -> the row shown for it
     for row in rows:
+        fingerprint = row["fingerprint"]
+        if fingerprint in kept:
+            kept[fingerprint]["copies"] += 1
+            continue
+        if cap is not None and len(deals) >= cap:
+            continue  # past the limit: only the copies of rows kept still count
         d = dict(row)
+        d["copies"] = 0
+        if fingerprint:
+            kept[fingerprint] = d
         specs = parse_specs(d.get("parsed_specs_json"))
         d["specs"] = specs
         cpu = specs.get("cpu") or {}

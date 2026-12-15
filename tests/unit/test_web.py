@@ -686,10 +686,11 @@ async def test_empty_score_filter_is_accepted(client):
     assert TITLE in r.text
 
 
-def _scored(storage, listing_id, *, price, age_hours, profiles):
+def _scored(storage, listing_id, *, price, age_hours, profiles, title=None):
     now = datetime.now(timezone.utc)
     storage.upsert_listing(Listing(
-        listing_id=listing_id, title=listing_id, price=price, posted_at=now - timedelta(hours=age_hours),
+        listing_id=listing_id, title=title or listing_id, price=price,
+        posted_at=now - timedelta(hours=age_hours),
     ))
     for profile, score in profiles.items():
         storage.save_score(ScoreResult(
@@ -714,6 +715,29 @@ def test_deals_are_sorted_by_real_age_and_price(storage):
     assert order(sort_by="score") == ["old", "mid", "new"]  # best score among the profiles
     storage.retire_scores("B", [("olx_ba", "old")])
     assert order(sort_by="score") == ["mid", "new", "old"]
+
+
+@pytest.mark.asyncio
+async def test_copies_of_one_ad_are_one_row(storage, config):
+    from src.web.deal_queries import fetch_deals
+
+    title = "HP 255 G10 R5-7530U 16GB 512GB"
+    for listing_id, score in (("c1", 60), ("c2", 80), ("c3", 70)):
+        _scored(storage, listing_id, title=title, price=899, age_hours=1, profiles={PROFILE: score})
+    _scored(storage, "other", title=title, price=949, age_hours=1, profiles={PROFILE: 75})  # another price
+
+    # The best copy stands for all three, and copies past the limit still count.
+    deals = fetch_deals(storage, limit=2)
+    assert [(d["listing_id"], d["copies"]) for d in deals] == [("c2", 2), ("other", 0)]
+    assert len(fetch_deals(storage, limit=None)) == 2
+
+    app = create_app(storage=storage, config=config)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://x") as c:
+        assert (await c.get("/deals")).text.count("Posted 3 times") == 1
+        page = (await c.get("/deals/olx_ba/c2")).text
+        assert "Posted 3 times" in page
+        assert 'href="/deals/olx_ba/c1"' in page and 'href="/deals/olx_ba/c3"' in page
+        assert 'id="copies-h"' in page and 'id="copies-h"' not in (await c.get("/deals/olx_ba/other")).text
 
 
 @pytest.mark.asyncio

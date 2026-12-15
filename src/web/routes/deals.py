@@ -235,6 +235,25 @@ def _current_scores(storage: Any, source: str, listing_id: str) -> list[dict]:
     return scores
 
 
+def _copies(storage: Any, listing: dict) -> list[dict]:
+    """The other active ads with the same title, price and place (the same ad
+    posted again), newest first."""
+    if not listing.get("fingerprint"):
+        return []
+    try:
+        conn = storage._require_conn()  # noqa: SLF001 — read-only reuse
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            """SELECT source, listing_id, posted_at, first_seen_at FROM listings
+               WHERE fingerprint = ? AND is_active = 1 AND NOT (source = ? AND listing_id = ?)
+               ORDER BY COALESCE(posted_at, first_seen_at) DESC""",
+            (listing["fingerprint"], listing["source"], listing["listing_id"]),
+        ).fetchall()
+    except Exception:
+        return []
+    return [dict(r) for r in rows]
+
+
 def _price_history(storage: Any, source: str, listing_id: str) -> list[dict]:
     try:
         return [
@@ -353,6 +372,7 @@ async def deal_detail_page(request: Request, source: str, listing_id: str):
             "cpu": specs.get("cpu") or {},
             "gpu": specs.get("gpu") or {},
             "scores": _current_scores(storage, source, listing_id),
+            "copies": _copies(storage, listing),
             "price_history": price_history,
             "chart": price_chart(price_history),
             "price_drop": (highest - price) if highest and price is not None and price < highest else None,
