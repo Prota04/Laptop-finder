@@ -8,6 +8,9 @@ None open.
 
 ## 2. Deal quality
 
+- [ ] Look up every ad that names an exact model code in the maker's catalog (HP PartSurfer, Icecat), not only those with no CPU: the catalogs give what ads rarely state, such as the battery, the display, the build quality and other parts. Stays on the `spec-catalog-lookup` branch: PR #45 is merged only once this is done.
+  - [ ] Find out how often the catalog and the ad disagree, on which parts, and whether to trust the catalog or the ad. Until that is known, take the worse of the two for a part they disagree on, and lower the confidence by half of what a missing part costs.
+  - [ ] Add Apple MacBooks, as the catalogs cover only HP, ASUS, Lenovo and Acer: keep the specs of every model locally (there are few).
 - [ ] Many listings have an unknown CPU. Find it for all, or almost all, of them:
   - [x] from the listing itself (title);
   - [x] from the "karakteristike" (characteristics) tab or the description of the ad, which often name the CPU when the title doesn't;
