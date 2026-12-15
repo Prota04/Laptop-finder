@@ -119,6 +119,10 @@ class TestFit:
         no_price = [s._replace(price_eur=None) for s in ads[10:20]]
         assert MarketPrices.fit(no_cpu + no_price + ads[20:]) is None
 
+    def test_ads_priced_exactly_alike_teach_nothing(self):
+        same = [Sample(ad(f"S{i}", 50), 400.0, 50.0, 10.0) for i in range(MIN_ADS)]
+        assert MarketPrices.fit(same) is None
+
     def test_junk_prices_and_parts_do_not_move_it(self, market):
         clean = the_market()
         junk = (

@@ -707,12 +707,6 @@ class ScoringEngine:
                 return key
         return DEFAULT_USE_CASE
 
-    # -- hardware ------------------------------------------------------------ #
-
-    def _hardware_score(self, kind: str, name: str | None) -> tuple[float | None, float, str | None]:
-        """Return (score, confidence penalty for an approximate score, its tier)."""
-        return _lookup_hardware(self.provider, kind, name)
-
     # -- main entry ----------------------------------------------------------- #
 
     def score(
@@ -825,8 +819,8 @@ class ScoringEngine:
         now: datetime,
     ) -> tuple[dict[str, float | None], dict[str, Any]]:
         specs = listing.parsed_specs
-        cpu_s, cpu_penalty, cpu_tier = self._hardware_score("cpu", specs.cpu.normalized_name)
-        gpu_s, gpu_penalty, gpu_tier = self._hardware_score("gpu", specs.gpu.normalized_name)
+        cpu_s, cpu_penalty, cpu_tier = _lookup_hardware(self.provider, "cpu", specs.cpu.normalized_name)
+        gpu_s, gpu_penalty, gpu_tier = _lookup_hardware(self.provider, "gpu", specs.gpu.normalized_name)
         fresh_raw = _freshness_raw(listing.posted_at, now)
         budget_points = _price_score(price_eur, lo, hi)
         judgement: PriceJudgement | None = None

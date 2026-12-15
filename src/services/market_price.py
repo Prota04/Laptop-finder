@@ -24,6 +24,10 @@ guide, and the price is judged by the budget alone.
 On December 2026 data (2,396 ads) the fit explains about 80% of the spread
 in log prices, every group of ads (new or used, budget, gaming, Apple) comes
 out within a few percent of its market, and the typical miss is about ±24%.
+
+shortcut: in a low budget the few new ads all look like bargains (new
+laptops with the same CPU usually ask far more, and the screen or brand line
+is unseen); add those inputs once ads state them often enough.
 """
 
 from __future__ import annotations
@@ -36,7 +40,6 @@ from typing import Iterable, NamedTuple
 from src.models.domain import Listing
 
 __all__ = [
-    "FEATURES",
     "MIN_ADS",
     "MarketPrices",
     "PriceJudgement",
@@ -53,11 +56,6 @@ OUTLIER_MISSES = 2.5
 #: Points per typical miss below (or above) what similar ads ask: 50 is the
 #: same price, 100 is two typical misses below it, 0 two above.
 POINTS_PER_MISS = 25.0
-
-FEATURES = (
-    "constant", "cpu", "gpu", "log2 ram", "log2 storage",
-    "new", "refurbished", "apple", "new x cpu", "new x gpu",
-)
 
 
 class PriceJudgement(NamedTuple):
@@ -182,9 +180,9 @@ class MarketPrices:
         coefficients = _least_squares(rows, targets)
         misses = _misses(coefficients, rows, targets)
         spread = statistics.pstdev(misses)
-        kept = [i for i, e in enumerate(misses) if abs(e) <= OUTLIER_MISSES * spread]
-        if len(kept) < len(usable) // 2:  # not a market but noise
+        if not spread > 0.0:  # every price explained exactly: no misses to judge by
             return None
+        kept = [i for i, e in enumerate(misses) if abs(e) <= OUTLIER_MISSES * spread]
         rows = [rows[i] for i in kept]
         targets = [targets[i] for i in kept]
         coefficients = _least_squares(rows, targets)
