@@ -12,7 +12,6 @@ None open.
   - [x] from the listing itself (title);
   - [x] from the "karakteristike" (characteristics) tab or the description of the ad, which often name the CPU when the title doesn't;
   - [x] from the laptop model named in the listing. (Taken from other ads for the same exact code or model line, `src/services/model_inference.py`: 589 of the 1,341 active ads with no CPU model got one in December 2026.)
-- [ ] Decide how to treat promoted ads. The PRD says they shouldn't count as normal deals, but about a quarter of in-budget ads are promoted shop ads.
 
 ## 3. Code health
 
@@ -93,6 +92,7 @@ Where a check's time goes: about 3 search pages and the ad pages, 5 seconds apar
 ### Dashboard and settings
 
 - [x] Group reposted ads: shops post the same laptop several times (124 groups, 295 of 3,943 active ads in December 2026; one shop posts each laptop 6 times). (Ads with the same fingerprint, title, price and place, are one row on the deals page and the overview, the best copy in the sort order, marked "Posted 6 times"; its page lists the other copies. `fetch_deals` in `src/web/deal_queries.py`.)
+- [x] Decide how to treat promoted ads: the same as any other ad, marked "Promoted" in the deal rows and on the ad's page. (The PRD says they shouldn't count as normal deals. In December 2026 they were 219 of 3,943 active ads (6%, not a quarter), asked 14% less than similar ads, and held 3 of Best Value's 4 ads at alert level, at real prices. OLX's promotion level is kept as `sponsored_level`; `is_sponsored`, which scoring drops, stays unset for OLX ads.)
 - [x] A progress bar for the check in progress: which step it is on (searching, reading ad pages, scoring, alerting) and how far along.
 - [x] Price history chart per listing (the data is already stored).
 

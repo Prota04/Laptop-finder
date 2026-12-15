@@ -686,11 +686,11 @@ async def test_empty_score_filter_is_accepted(client):
     assert TITLE in r.text
 
 
-def _scored(storage, listing_id, *, price, age_hours, profiles, title=None):
+def _scored(storage, listing_id, *, price, age_hours, profiles, title=None, **listing):
     now = datetime.now(timezone.utc)
     storage.upsert_listing(Listing(
         listing_id=listing_id, title=title or listing_id, price=price,
-        posted_at=now - timedelta(hours=age_hours),
+        posted_at=now - timedelta(hours=age_hours), **listing,
     ))
     for profile, score in profiles.items():
         storage.save_score(ScoreResult(
@@ -738,6 +738,21 @@ async def test_copies_of_one_ad_are_one_row(storage, config):
         assert "Posted 3 times" in page
         assert 'href="/deals/olx_ba/c1"' in page and 'href="/deals/olx_ba/c3"' in page
         assert 'id="copies-h"' in page and 'id="copies-h"' not in (await c.get("/deals/olx_ba/other")).text
+
+
+@pytest.mark.asyncio
+async def test_promoted_ads_are_marked(storage, config):
+    _scored(storage, "promo", price=900, age_hours=1, profiles={PROFILE: 80},
+            raw_attributes={"sponsored_level": "2"})
+    _scored(storage, "plain", price=800, age_hours=1, profiles={PROFILE: 70},
+            raw_attributes={"sponsored_level": "0"})
+    app = create_app(storage=storage, config=config)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://x") as c:
+        rows = _soup((await c.get("/deals")).text).select("tbody tr")
+        badges = {r.select_one(".title-cell a").text: [b.text for b in r.select(".badge")] for r in rows}
+        assert badges == {"promo": ["New", "Promoted"], "plain": ["New"]}
+        assert ">Promoted<" in (await c.get("/deals/olx_ba/promo")).text
+        assert ">Promoted<" not in (await c.get("/deals/olx_ba/plain")).text
 
 
 @pytest.mark.asyncio

@@ -45,6 +45,7 @@ SELECT
     l.currency,
     l.total_price_normalized,
     l.condition,
+    CAST(json_extract(l.listing_json, '$.raw_attributes.sponsored_level') AS INTEGER) AS promoted,
     s.confidence,
     l.parsed_specs_json,
     s.profile_name,

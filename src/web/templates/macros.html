@@ -1,4 +1,8 @@
 {# One listing as a dense table row; turns into a card under 768px. #}
+{% macro promoted_badge(level) -%}
+{% if level %}<span class="badge" title="The seller paid OLX to show this ad higher{{ ', on the home page too' if level >= 2 else '' }}. It is scored like any other ad.">Promoted</span>{% endif %}
+{%- endmacro %}
+
 {% macro deal_row(d, full_trust, alert_score, compare=false, explain=false) -%}
 {% set conf_level = confidence_level(d.confidence, full_trust) %}
 <tr>
@@ -13,6 +17,7 @@
     <a href="/deals/{{ d.source }}/{{ d.listing_id }}" class="clamp-2">{{ d.title }}</a>
     <div class="meta one-line">
       {% if d.is_new %}<span class="badge badge-new">New</span> {% endif %}
+      {% if d.promoted %}{{ promoted_badge(d.promoted) }} {% endif %}
       {{ (d.condition or 'unknown')|capitalize }}{% if d.location %} · {{ d.location }}{% endif %}
       {%- if d.copies %} · <span title="The same title, price and place in {{ d.copies + 1 }} ads; the others are listed on its page">Posted {{ d.copies + 1 }} times</span>{% endif %}
     </div>
