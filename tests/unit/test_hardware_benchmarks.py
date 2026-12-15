@@ -1,29 +1,211 @@
-"""The built-in benchmark table: every CPU and GPU score comes from it."""
+"""CPU and GPU scores: hand-set figures, then data/benchmarks.json, then estimates."""
 
 from __future__ import annotations
 
+import json
+import logging
+
 import pytest
 
-from src.services.hardware_benchmarks import benchmark_score
+from src.services import hardware_benchmarks as hb
+from src.services.hardware_benchmarks import (
+    BenchmarkDataset,
+    benchmark_key,
+    benchmark_score,
+    dataset,
+    load_dataset,
+    lookup_keys,
+    use_dataset,
+)
+from src.services.scoring_engine import _estimate_penalty
 
 
-class TestLookups:
-    def test_a_listed_model(self):
+@pytest.fixture(autouse=True)
+def default_dataset():
+    yield
+    use_dataset(None)  # back to data/benchmarks.json
+
+
+def with_data(cpus=None, gpus=None) -> None:
+    use_dataset(BenchmarkDataset(cpus or {}, gpus or {}))
+
+
+class TestKeys:
+    """PassMark's names and the app's own reduce to the same key."""
+
+    @pytest.mark.parametrize(
+        ("passmark", "app", "key"),
+        [
+            ("Intel Core i5-1235U @ 1.30GHz", "Intel Core i5-1235U", "intel core i5-1235u"),
+            ("Intel(R) Core(TM) i7-8550U CPU @ 1.80GHz", "Intel Core i7-8550U", "intel core i7-8550u"),
+            ("AMD Ryzen 5 PRO 5650U", "AMD Ryzen 5 5650U", "amd ryzen 5 5650u"),
+            ("AMD Ryzen 7 8845HS w/ Radeon 780M Graphics", "AMD Ryzen 7 8845HS", "amd ryzen 7 8845hs"),
+            ("AMD Ryzen AI Max+ 395", "AMD Ryzen AI Max 395", "amd ryzen ai max 395"),
+            ("Apple M1 Pro 10 Core 3200 MHz", "Apple M1 Pro", "apple m1 pro"),
+            ("Intel Pentium Silver N5030 @ 1.10GHz", "Intel Pentium N5030", "intel n5030"),
+            ("Intel Celeron N4500 @ 1.10GHz", "Intel N4500", "intel n4500"),
+            ("Intel Core i3-N305", "Intel N305", "intel n305"),
+            ("Intel Xeon E3-1505M v5 @ 2.80GHz", "Intel Xeon E3-1505MV5", "intel xeon e3-1505mv5"),
+            ("Qualcomm Snapdragon X Elite - X1E-78-100", "Qualcomm Snapdragon X Elite X1E-78-100",
+             "qualcomm snapdragon x elite x1e78100"),
+        ],
+    )
+    def test_cpu(self, passmark, app, key):
+        assert benchmark_key("cpu", passmark) == benchmark_key("cpu", app) == key
+
+    @pytest.mark.parametrize(
+        ("passmark", "app", "key"),
+        [
+            ("GeForce RTX 4060 Laptop GPU", "NVIDIA GeForce RTX 4060 Laptop", "nvidia geforce rtx 4060 laptop gpu"),
+            ("GeForce GTX 1650 (Mobile)", "NVIDIA GeForce GTX 1650 Laptop", "nvidia geforce gtx 1650 laptop gpu"),
+            ("Intel Iris Xe", "Intel Iris Xe Graphics", "intel iris xe"),
+            ("Intel HD 520", "Intel HD Graphics 520", "intel hd 520"),
+            ("Intel UHD Graphics 620", "Intel UHD Graphics 620", "intel uhd 620"),
+            ("Radeon 780M", "AMD Radeon 780M", "amd radeon 780m"),
+            ("Radeon Vega 8", "AMD Radeon Vega 8 Graphics", "amd radeon vega 8"),
+            ("Intel Arc 140V GPU", "Intel Arc 140V", "intel arc 140v"),
+            ("Intel Graphics", "Intel Graphics", "intel graphics"),
+        ],
+    )
+    def test_gpu(self, passmark, app, key):
+        assert benchmark_key("gpu", passmark) == benchmark_key("gpu", app) == key
+
+    @pytest.mark.parametrize(
+        ("name", "key"),
+        [
+            ("GeForce RTX 4060", "nvidia geforce rtx 4060"),                    # the desktop card
+            ("GeForce GTX 1650 with Max-Q Design", "nvidia geforce gtx 1650 max-q"),
+            ("RTX 2000 Ada Generation Laptop GPU", "nvidia rtx 2000 ada laptop gpu"),
+            ("GeForce RTX 3050 6GB Laptop GPU", "nvidia geforce rtx 3050 laptop gpu"),
+        ],
+    )
+    def test_gpu_builds(self, name, key):
+        assert benchmark_key("gpu", name) == key
+
+    @pytest.mark.parametrize("name", ["", "   ", None])
+    def test_empty(self, name):
+        assert benchmark_key("cpu", name) is None
+
+
+class TestLaptopGpus:
+    """A GPU in a laptop ad is the laptop part."""
+
+    def test_order(self):
+        assert lookup_keys("gpu", "nvidia geforce rtx 4060 laptop gpu") == (
+            "nvidia geforce rtx 4060 laptop gpu", "nvidia geforce rtx 4060", "nvidia geforce rtx 4060 max-q")
+
+    def test_the_laptop_entry_before_the_desktop_card(self):
+        with_data(gpus={"nvidia geforce rtx 4060 laptop gpu": 68.5, "nvidia geforce rtx 4060": 75.0})
+        match = benchmark_score("gpu", "NVIDIA GeForce RTX 4060 Laptop")
+        assert (match.score, match.matched_key) == (68.5, "nvidia geforce rtx 4060 laptop gpu")
+
+    def test_a_name_without_laptop_still_finds_the_laptop_entry(self):
+        with_data(gpus={"nvidia rtx a2000 laptop gpu": 40.7, "nvidia rtx a2000": 51.0})
+        assert benchmark_score("gpu", "NVIDIA RTX A2000").score == 40.7
+
+    def test_the_plain_entry_before_max_q(self):
+        with_data(gpus={"nvidia geforce gtx 1650 ti": 33.8, "nvidia geforce gtx 1650 ti max-q": 30.2})
+        assert benchmark_score("gpu", "NVIDIA GeForce GTX 1650 Ti Laptop").score == 33.8
+
+    def test_max_q_last(self):
+        with_data(gpus={"nvidia geforce gtx 1080 max-q": 49.7})
+        assert benchmark_score("gpu", "NVIDIA GeForce GTX 1080 Laptop").score == 49.7
+
+    def test_quadro_t_is_the_nvidia_t(self):
+        with_data(gpus={"nvidia t1200 laptop gpu": 34.9})
+        assert benchmark_score("gpu", "NVIDIA Quadro T1200").score == 34.9
+
+
+class TestPrecedence:
+    """Hand-set figure > data/benchmarks.json > estimate > unknown."""
+
+    def test_a_hand_set_figure_wins(self, monkeypatch):
+        monkeypatch.setitem(hb.CPU_EXACT_SCORES, "intel core i5-8250u", 99.0)
+        with_data(cpus={"intel core i5-8250u": 21.7})
         match = benchmark_score("cpu", "Intel Core i5-8250U")
-        assert (match.score, match.matched_key, match.tier) == (34.0, "i5-8250u", "exact")
+        assert (match.score, match.tier) == (99.0, "exact")
 
-    def test_an_estimate_from_the_family(self):
+    def test_then_the_dataset(self):
+        with_data(cpus={"intel core i5-1334u": 40.0})
+        match = benchmark_score("cpu", "Intel Core i5-1334U")
+        assert (match.score, match.matched_key, match.tier) == (40.0, "intel core i5-1334u", "exact")
+
+    def test_then_an_estimate(self):
+        with_data()
         match = benchmark_score("cpu", "Intel Core i5-1334U")
         assert match.tier == "family" and 0 < match.score <= 100
 
-    def test_a_listed_gpu(self):
-        match = benchmark_score("gpu", "Intel Iris Xe Graphics")
-        assert (match.score, match.tier) == (14.0, "exact")
-
     @pytest.mark.parametrize(("kind", "name"), [("cpu", ""), ("cpu", None), ("cpu", "   "),
                                                 ("cpu", "Mystery Chip 9000"), ("gpu", "Some Graphics")])
-    def test_unknown_names(self, kind, name):
+    def test_then_unknown(self, kind, name):
         assert benchmark_score(kind, name) is None
+
+    def test_a_listed_model_costs_less_confidence_than_an_estimate(self):
+        with_data(cpus={"intel core i5-8250u": 21.7})
+        listed = benchmark_score("cpu", "Intel Core i5-8250U")
+        estimated = benchmark_score("cpu", "Intel Core i5 8th Gen")
+        assert (_estimate_penalty(listed), _estimate_penalty(estimated)) == (0.05, 0.10)
+
+    def test_hand_set_gpus_fill_what_passmark_lacks(self):
+        with_data()
+        match = benchmark_score("gpu", "Apple M1 GPU")
+        assert (match.matched_key, match.tier) == ("apple m1", "exact")
+
+
+class TestLoading:
+    def test_read_once(self, tmp_path):
+        path = tmp_path / "benchmarks.json"
+        path.write_text(json.dumps({"meta": {}, "cpus": {"intel core i5-8250u": 21.7}, "gpus": {}}))
+        use_dataset(path)
+        first = dataset()
+        path.write_text(json.dumps({"meta": {}, "cpus": {"intel core i5-8250u": 50.0}, "gpus": {}}))
+        assert dataset() is first
+        assert benchmark_score("cpu", "Intel Core i5-8250U").score == 21.7
+
+    def test_a_missing_file(self, tmp_path, caplog):
+        use_dataset(tmp_path / "nowhere.json")
+        with caplog.at_level(logging.WARNING):
+            match = benchmark_score("cpu", "Intel Core i5-8250U")
+        assert match.tier == "family"                     # estimated instead
+        assert benchmark_score("gpu", "Apple M1 GPU").tier == "exact"
+        assert "not found" in caplog.text
+
+    @pytest.mark.parametrize("content", ["{not json", "[]", '{"cpus": [], "gpus": {}}'])
+    def test_a_malformed_file(self, tmp_path, caplog, content):
+        path = tmp_path / "benchmarks.json"
+        path.write_text(content)
+        with caplog.at_level(logging.WARNING):
+            data = load_dataset(path)
+        assert (dict(data.cpus), dict(data.gpus)) == ({}, {})
+        assert caplog.records
+
+    def test_bad_entries_are_skipped(self, tmp_path, caplog):
+        path = tmp_path / "benchmarks.json"
+        path.write_text(json.dumps({"cpus": {"a": 21.7, "b": 150, "c": "fast", "d": True}, "gpus": {"e": 0}}))
+        with caplog.at_level(logging.WARNING):
+            data = load_dataset(path)
+        assert (dict(data.cpus), dict(data.gpus)) == ({"a": 21.7}, {"e": 0.0})
+        assert "skipped 3" in caplog.text
+
+
+class TestCommittedDataset:
+    """data/benchmarks.json as committed."""
+
+    def test_size_and_range(self):
+        data = load_dataset()
+        assert len(data.cpus) > 1000 and len(data.gpus) > 500
+        assert all(0.0 <= v <= 100.0 for table in (data.cpus, data.gpus) for v in table.values())
+
+    @pytest.mark.parametrize("cpu", ["Intel Core i5-8350U", "Intel Core i5-1135G7", "Intel Core i5-1235U",
+                                     "AMD Ryzen 5 5600H", "Apple M1"])
+    def test_common_cpus_sit_mid_scale(self, cpu):
+        match = benchmark_score("cpu", cpu)
+        assert match.tier == "exact" and 20.0 <= match.score <= 65.0
+
+    def test_common_cpus_are_spread_out(self):
+        scores = [benchmark_score("cpu", c).score for c in
+                  ("Intel Core i5-8350U", "Intel Core i5-1135G7", "Intel Core i5-1235U", "AMD Ryzen 5 5600H")]
+        assert scores == sorted(scores) and scores[-1] - scores[0] > 20
 
 
 class TestOrder:
@@ -50,7 +232,7 @@ class TestOrder:
     @pytest.mark.parametrize(
         ("better", "worse"),
         [
-            ("NVIDIA GeForce RTX 3050 Ti Laptop", "NVIDIA GeForce RTX 3050 Laptop"),
+            ("NVIDIA GeForce RTX 3060 Laptop", "NVIDIA GeForce RTX 3050 Ti Laptop"),
             ("NVIDIA GeForce GTX 1650 Laptop", "Intel Iris Xe Graphics"),
             ("NVIDIA GeForce RTX 5060 Laptop", "NVIDIA GeForce RTX 4050 Laptop"),
             ("Intel Iris Xe Graphics", "Intel HD Graphics 520"),
