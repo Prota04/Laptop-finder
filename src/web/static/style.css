@@ -230,6 +230,11 @@ table, .num, input[type="number"] { font-variant-numeric: tabular-nums; }
 .badge-err  { color: var(--err);  background: var(--err-bg);  border-color: var(--err-line); }
 .badge-note { color: var(--note); background: var(--note-bg); border-color: var(--note-line); }
 .badge-new  { color: var(--on-primary); background: var(--primary); border-color: var(--primary); }
+/* A badge that is also a button: clicking it changes the state it shows. */
+.badge-toggle { font-family: inherit; line-height: 1; margin: 0; cursor: pointer; }
+.badge-toggle:hover { border-color: var(--border-strong); background: var(--surface-hover); color: var(--text); }
+.badge-toggle.badge-ok:hover { border-color: var(--ok); background: var(--ok-bg); color: var(--ok); }
+.panel-head .row-actions { align-items: center; }
 
 /* Score: green once it reaches the alert threshold, neutral below. */
 .score {

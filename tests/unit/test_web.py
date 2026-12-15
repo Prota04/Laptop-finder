@@ -565,6 +565,95 @@ async def test_bad_number_keeps_what_was_typed(editor):
     assert values["weight_price_value"] == ["77"]
 
 
+# --- turning a profile on or off from its badge on /profiles ---------------- #
+
+
+def _badge_form(html: str, profile: str):
+    """The badge's form on /profiles for ``profile``: (action, fields, button)."""
+    from bs4 import BeautifulSoup
+    from urllib.parse import unquote
+
+    for form in BeautifulSoup(html, "lxml").select("form[action$='/active']"):
+        if unquote(form["action"]) == f"/profiles/{profile}/active":
+            fields = {i["name"]: i["value"] for i in form.select("input[name]")}
+            return form["action"], fields, form.select_one("button")
+    raise AssertionError(f"no badge form for {profile!r}")
+
+
+@pytest.mark.asyncio
+async def test_clicking_the_badge_turns_a_profile_on(editor):
+    import json
+
+    client, app, path = editor
+    page = await client.get("/profiles")
+    action, fields, button = _badge_form(page.text, "PC/Mac '24")
+    assert button.get_text(strip=True) == "Inactive" and fields == {"active": "true"}
+
+    r = await client.post(action, data=fields, follow_redirects=False)
+    assert r.status_code == 303
+    assert r.headers["location"].startswith("/profiles?flash=")
+    assert app.state.config.get_profile("PC/Mac '24").active
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert [p["active"] for p in saved["profiles"]] == [True, True]
+
+    shown = await client.get(r.headers["location"])
+    assert "Turned &#39;PC/Mac &#39;24&#39; on. It is used from the next check." in shown.text
+    _, fields, button = _badge_form(shown.text, "PC/Mac '24")
+    assert button.get_text(strip=True) == "Active" and fields == {"active": "false"}
+
+
+@pytest.mark.asyncio
+async def test_turning_the_last_profile_off_says_nothing_is_scored(editor):
+    client, app, _ = editor
+    page = await client.get("/profiles")
+    action, fields, _ = _badge_form(page.text, "Best Value Laptop")
+    r = await client.post(action, data=fields, follow_redirects=True)
+    assert not app.state.config.get_profile("Best Value Laptop").active
+    assert "No profile is on now, so checks score nothing." in r.text
+    # The rest of the profile is kept as it was.
+    assert app.state.config.get_profile("Best Value Laptop").notify_min_score == 66
+
+
+@pytest.mark.asyncio
+async def test_a_repeated_click_changes_nothing(editor):
+    client, app, path = editor
+    before = path.read_text(encoding="utf-8")
+    r = await client.post("/profiles/Best Value Laptop/active", data={"active": "true"},
+                          follow_redirects=True)
+    assert "is already on" in r.text
+    assert path.read_text(encoding="utf-8") == before
+    assert app.state.config.get_profile("Best Value Laptop").active
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("url", "data", "message"),
+    [
+        ("/profiles/Nobody/active", {"active": "true"}, "Profile &#39;Nobody&#39; not found."),
+        ("/profiles/Best Value Laptop/active", {"active": "maybe"}, "turn the profile on or off"),
+        ("/profiles/Best Value Laptop/active", {}, "turn the profile on or off"),
+    ],
+)
+async def test_a_bad_toggle_request_changes_nothing(editor, url, data, message):
+    client, app, path = editor
+    before = path.read_text(encoding="utf-8")
+    r = await client.post(url, data=data, follow_redirects=True)
+    assert "banner-err" in r.text and message in r.text
+    assert path.read_text(encoding="utf-8") == before
+    assert [p.active for p in app.state.config.profiles] == [True, False]
+
+
+@pytest.mark.asyncio
+async def test_a_toggled_profile_reaches_the_running_scheduler(editor):
+    from src.services.scheduler import PipelineScheduler
+
+    client, app, _ = editor
+    app.state.scheduler = PipelineScheduler(app.state.config, app.state.storage)
+    await client.post("/profiles/PC/Mac%20'24/active", data={"active": "true"})
+    assert [p.name for p in app.state.scheduler.config.active_profiles] == [
+        "Best Value Laptop", "PC/Mac '24"]
+
+
 @pytest.mark.asyncio
 async def test_saved_settings_reach_the_running_scheduler(editor):
     from src.services.scheduler import PipelineScheduler
