@@ -18,10 +18,15 @@
   <section class="panel" aria-labelledby="profile-{{ loop.index }}">
     <div class="panel-head">
       <h2 id="profile-{{ loop.index }}">{{ p.name }}</h2>
-      <span>
-        <span class="badge {{ 'badge-ok' if p.active else '' }}">{{ 'Active' if p.active else 'Inactive' }}</span>
+      <div class="row-actions">
+        <form method="post" action="/profiles/{{ p.name|urlencode }}/active">
+          <input type="hidden" name="active" value="{{ 'false' if p.active else 'true' }}">
+          <button type="submit" class="badge badge-toggle {{ 'badge-ok' if p.active else '' }}"
+                  title="{{ 'Click to turn off: checks stop scoring deals for it' if p.active else 'Click to turn on: checks score deals for it' }}"
+                  aria-label="{{ 'Active' if p.active else 'Inactive' }}. Turn {{ p.name }} {{ 'off' if p.active else 'on' }}">{{ 'Active' if p.active else 'Inactive' }}</button>
+        </form>
         <a href="/settings/profiles/{{ p.name|urlencode }}/edit" class="btn btn-ghost btn-sm">Edit</a>
-      </span>
+      </div>
     </div>
     {% if p.description %}<div class="panel-body meta" style="border-bottom:1px solid var(--border)">{{ p.description }}</div>{% endif %}
     <table class="kv">
@@ -50,4 +55,17 @@
 {% else %}
 <div class="empty">No profiles configured. <a href="/profiles/choose">Answer three questions</a> to get one, <a href="/profiles/premade">pick a premade one</a> or <a href="/settings/profiles/new">make your own</a>.</div>
 {% endif %}
+{% endblock %}
+{% block scripts %}
+<script>
+// A badge click reloads the page: come back scrolled to where the reader was.
+(function () {
+  var key = 'profiles-scroll';
+  var y = sessionStorage.getItem(key);
+  if (y !== null) { sessionStorage.removeItem(key); window.scrollTo(0, Number(y)); }
+  document.querySelectorAll('form[action$="/active"]').forEach(function (form) {
+    form.addEventListener('submit', function () { sessionStorage.setItem(key, String(window.scrollY)); });
+  });
+})();
+</script>
 {% endblock %}
