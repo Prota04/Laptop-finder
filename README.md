@@ -191,6 +191,33 @@ benchmark score was off by 0.3 points on average. From a model line it was
 the very same CPU in two ads out of three, and the score was off by 3 points
 on average (in either direction).
 
+#### Hardware from the maker's catalog
+
+An ad whose exact code no other ad explains can still be looked up in the
+maker's catalog (`src/sources/spec_catalog.py`):
+
+- **HP codes**: HP PartSurfer, HP's parts lookup. Its product name says the
+  CPU in short ("HP P4G1i16 U5 225U 16 8GB/512 PC" is a Core Ultra 5 225U).
+  This is the API PartSurfer's own page uses, not a documented one, so HP
+  may change it.
+- **Lenovo, ASUS and Acer codes**: Icecat's open catalog, which needs a free
+  Open Icecat account (register at icecat.biz) and its username in
+  `config.json`: `"catalog": {"icecat_username": "your-name"}`. Without one,
+  only HP codes are looked up.
+
+A catalog's CPU comes before other ads' and is as good as the ad naming it,
+unless it contradicts what the ad says ("Core i5" against a Ryzen); a
+dedicated GPU it names is taken too. The deal page says "Not named in the
+ad: taken from HP's parts list for the HP B9YX6ET". Each check looks up at
+most 10 codes, 1.5 seconds apart: new ads' codes before scoring, the others
+after the alerts. Every answer is kept: a code is never asked again, or only
+after 30 days if the catalog did not know it. The catalogs' battery and screen
+details are kept too, for scoring them later.
+
+In December 2026, 252 of the 872 ads with no CPU model named an exact code
+(204 codes); Icecat knew 49 of the 134 Lenovo, ASUS and Acer codes. Most of
+the others name only a model line, or nothing a catalog could look up.
+
 #### Placeholder characteristics
 
 Some characteristics are placeholders that many shop ads carry whatever the
@@ -674,7 +701,7 @@ storage uses `tmp_path` SQLite databases, and schedulers use fake clocks.
 ├── src/
 │   ├── config.py               # Pydantic config loading/validation
 │   ├── models/                 # Domain models (listing, profile, score)
-│   ├── sources/                # BaseSourceAdapter ABC, OLX adapter + page decoder
+│   ├── sources/                # BaseSourceAdapter ABC, OLX adapter + page decoder, makers' spec catalogs
 │   ├── services/
 │   │   ├── scheduler.py        # PipelineScheduler, ADAPTER_REGISTRY, APScheduler loop
 │   │   ├── run_progress.py     # How far the check in progress is (the progress bar)

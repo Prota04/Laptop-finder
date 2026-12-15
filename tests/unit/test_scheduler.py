@@ -1524,6 +1524,56 @@ async def test_rescore_scores_hardware_from_the_benchmark_table(base_config_dict
 
 
 @pytest.mark.asyncio
+async def test_a_check_takes_the_cpu_from_the_makers_catalog(base_config_dict, db, monkeypatch):
+    from src.sources import spec_catalog
+    from src.sources.spec_catalog import CatalogAnswer
+
+    monkeypatch.setattr(spec_catalog, "DELAY_SECONDS", 0)
+    cfg = make_app_cfg(base_config_dict, notification={"minimum_score": 0.0})
+    ads = [
+        make_raw_listing("L1", "HP ProBook 4 G1i 14 B9YX6ET", 800, cpu=""),
+        make_raw_listing("L2", "HP ProBook 4 G1i 14 B9YX7ET", 750, cpu=""),
+        make_raw_listing("L3", "HP ProBook 4 G1i 14 B9YX8ET", 700, cpu="Intel Core Ultra 5 225U"),
+    ]
+    answers = {
+        "hp b9yx6et": CatalogAnswer("partsurfer", True, cpu="Intel Core Ultra 7 255U", facts={"battery": "56Wh"}),
+        "hp b9yx7et": CatalogAnswer("partsurfer", False),
+    }
+    asked: list[str] = []
+
+    async def look_up(client, code, *, icecat_username):
+        asked.append(code)
+        return answers.get(code)
+
+    def check(now=NOW):
+        scheduler = sqlite_scheduler(cfg, db, ads, now=now)
+        scheduler.catalog_lookup = look_up
+        return scheduler.run_once()
+
+    def stored_cpu(listing_id: str) -> dict:
+        return json.loads(db.get_listing(listing_id, source="olx_ba")["parsed_specs_json"])["cpu"]
+
+    assert (await check()).status == "success"
+    assert asked == ["hp b9yx6et", "hp b9yx7et"]  # L3 names its CPU
+    cpu = stored_cpu("L1")
+    assert (cpu["normalized_name"], cpu["inferred_from"], cpu["inferred_exact"]) == (
+        "Intel Core Ultra 7 255U", "HP's parts list for the HP B9YX6ET", True)
+    assert stored_cpu("L2")["model"] is None
+    kept = db.catalog_answers()
+    assert kept["hp b9yx6et"]["facts_json"] == '{"battery": "56Wh"}' and not kept["hp b9yx7et"]["found"]
+
+    # Answers are kept: a code is not asked again, one the catalog did not
+    # know only after a month, and nothing is kept when it cannot be asked.
+    await check(NOW + timedelta(days=29))
+    assert asked == ["hp b9yx6et", "hp b9yx7et"]
+    del answers["hp b9yx7et"]
+    result = await check(NOW + timedelta(days=31))
+    assert asked[2:] == ["hp b9yx7et"]
+    assert any("partsurfer could not be asked about hp b9yx7et" in w for w in result.warnings)
+    assert db.catalog_answers()["hp b9yx7et"]["looked_up_at"] == kept["hp b9yx7et"]["looked_up_at"]
+
+
+@pytest.mark.asyncio
 async def test_a_check_takes_the_cpu_from_another_ad_for_the_same_laptop(base_config_dict, db):
     cfg = make_app_cfg(base_config_dict, notification={"minimum_score": 0.0})
     scheduler = sqlite_scheduler(cfg, db, [

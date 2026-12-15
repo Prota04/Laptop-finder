@@ -39,7 +39,7 @@ logger = logging.getLogger(__name__)
 #: v5: listings.listing_json (re-scoring), scores.is_current / performance_score.
 #: A new table needs no new version: CREATE TABLE IF NOT EXISTS adds it, and
 #: older code that does not know it still opens the database (ad_details,
-#: held_alerts).
+#: held_alerts, catalog_specs).
 SCHEMA_VERSION = 6
 
 _TABLES_SQL = """
@@ -154,6 +154,17 @@ CREATE TABLE IF NOT EXISTS held_alerts (
     old_price_eur   REAL,                              -- price_drop: the price it fell from
     held_since      TEXT NOT NULL,
     PRIMARY KEY (source, listing_id)
+);
+
+-- What a maker's catalog says about an exact model code ("lenovo 21ut000qsc").
+CREATE TABLE IF NOT EXISTS catalog_specs (
+    code            TEXT PRIMARY KEY,
+    source          TEXT NOT NULL,                     -- 'icecat' | 'partsurfer'
+    found           INTEGER NOT NULL,                  -- 0: the catalog does not know it
+    cpu             TEXT,
+    gpu             TEXT,                              -- a dedicated GPU
+    facts_json      TEXT NOT NULL DEFAULT '{}',        -- battery and screen, as the catalog says them
+    looked_up_at    TEXT NOT NULL
 );
 """
 
@@ -618,6 +629,33 @@ class Storage:
             except (ValueError, TypeError) as exc:
                 logger.warning("stored ad page of %s unreadable; skipped: %s", row["listing_id"], exc)
         return out
+
+    def save_catalog_answer(
+        self, code: str, *, source: str, found: bool, cpu: str | None = None,
+        gpu: str | None = None, facts: Mapping[str, str] | None = None,
+        looked_up_at: datetime | None = None,
+    ) -> None:
+        """Keep a catalog's answer about model code ``code``; a later one replaces it."""
+        conn = self._require_conn()
+        when = (looked_up_at or datetime.now(timezone.utc)).isoformat(timespec="seconds")
+        try:
+            with self._tx():
+                conn.execute(
+                    "INSERT INTO catalog_specs(code, source, found, cpu, gpu, facts_json, looked_up_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(code) DO UPDATE SET "
+                    "source=excluded.source, found=excluded.found, cpu=excluded.cpu, gpu=excluded.gpu, "
+                    "facts_json=excluded.facts_json, looked_up_at=excluded.looked_up_at",
+                    (code, source, 1 if found else 0, cpu, gpu, json.dumps(dict(facts or {})), when),
+                )
+        except sqlite3.Error as exc:
+            raise StorageError(f"save_catalog_answer({code}) failed: {exc}") from exc
+
+    def catalog_answers(self) -> dict[str, dict[str, Any]]:
+        """Every catalog answer kept, by model code."""
+        conn = self._require_conn()
+        with self._lock:
+            rows = conn.execute("SELECT * FROM catalog_specs").fetchall()
+        return {row["code"]: {**dict(row), "found": bool(row["found"])} for row in rows}
 
     def mark_missing_inactive(
         self,

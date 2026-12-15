@@ -12,6 +12,8 @@ None open.
   - [x] from the listing itself (title);
   - [x] from the "karakteristike" (characteristics) tab or the description of the ad, which often name the CPU when the title doesn't;
   - [x] from the laptop model named in the listing. (Taken from other ads for the same exact code or model line, `src/services/model_inference.py`: 589 of the 1,341 active ads with no CPU model got one in December 2026.)
+  - [x] from the maker's catalog, by the exact code (see Done → Hardware detection). Left in December 2026: 872 of 3,943 ads (22%) had no CPU model, most naming only a model line (238) or nothing a catalog could look up (382).
+- [ ] Score what comes with the laptop, such as battery life and screen quality, from the maker's catalog. (The lookup by exact code keeps each catalog's battery and screen details in `catalog_specs`; see Done → Hardware detection.)
 
 ## 3. Code health
 
@@ -37,7 +39,6 @@ None open.
 ## 6. Someday
 
 - [ ] Search each active profile's budget separately. One search from the lowest to the highest budget wastes pages when budgets are far apart, and OLX's 50-page limit may then not reach back far enough. (Parked in December 2026: the active budgets overlap into one range, 150–2,500 KM, so nothing is wasted, and the logs never show the 50-page limit. 50 pages hold about 6 days of ads in that range, so it matters only after the app is off for longer. Worth it once budgets have a gap: merge overlapping ones and search each range, keeping a scan position per search.)
-- [ ] Full spec lookup by the exact laptop model (from the title or description, if given). If that works, also score things that come with the laptop, such as battery life and screen quality. (Blocked: needs an online catalog. Icecat's open API answered no tried code without an account, and Lenovo PSREF refuses scripted requests.)
 - [ ] Read ad pages between checks: a separate paced job that reads a few every minute, so a check itself only searches, scores and alerts. (Probably not needed now: alerts no longer wait for older ads' pages, and the time cap keeps checks short. A second job would also share OLX's pace with the checks.)
 
 ## Done
@@ -56,6 +57,7 @@ None open.
 
 ### Hardware detection
 
+- [x] Look the hardware up by the exact laptop model in the maker's catalog: HP PartSurfer for HP codes, Icecat's open catalog for Lenovo, ASUS and Acer (needs a free account's username in `catalog.icecat_username`). (`src/sources/spec_catalog.py`; at most 10 codes a check, every answer kept. In December 2026, 252 of the 872 ads with no CPU model named an exact code; Icecat knew 49 of the 134 Lenovo, ASUS and Acer codes, HP's coverage was tried on one code. The rest name only a model line or nothing.)
 - [x] Find the GPU the same way as the CPU (see 2. Deal quality). (Title, characteristics and description: done. The laptop model: a dedicated GPU from other ads for the same exact code, built-in graphics from the CPU taken from other ads.)
 
 ### Profiles

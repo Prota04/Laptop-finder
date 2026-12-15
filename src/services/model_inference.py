@@ -13,6 +13,10 @@ An ad whose GPU is not named borrows a dedicated GPU from ads for the same
 exact code, when they all name the same one. Otherwise a borrowed CPU brings
 its built-in graphics, as a named CPU does.
 
+Before other ads, a maker's catalog speaks for an exact code (``catalog``,
+looked up by :mod:`src.sources.spec_catalog`), as long as its CPU fits what
+the ad says.
+
 Only what ads themselves state counts as evidence: borrowed hardware never
 does, so a guess cannot spread. Pure functions, no I/O.
 """
@@ -49,6 +53,8 @@ class ModelEvidence:
     cpus: dict[str, Counter[str]] = field(default_factory=dict)
     #: Exact code → dedicated GPUs named by its ads.
     gpus: dict[str, Counter[str]] = field(default_factory=dict)
+    #: Exact code → (CPU, dedicated GPU, which catalog says so) from a maker's catalog.
+    catalog: dict[str, tuple[str | None, str | None, str]] = field(default_factory=dict)
 
     @classmethod
     def gather(cls, listings: Iterable[Listing]) -> "ModelEvidence":
@@ -104,6 +110,10 @@ def borrow_hardware(listing: Listing, evidence: ModelEvidence) -> Listing:
 
 def _borrow_cpu(stated: CpuSpecs, models: list[LaptopModel], evidence: ModelEvidence) -> CpuSpecs | None:
     for model in models:
+        if model.exact and model.key in evidence.catalog:
+            cpu, _, catalog = evidence.catalog[model.key]
+            if cpu and sn.normalize_cpu(cpu).model and _fits(stated, cpu):
+                return _cpu(stated, cpu, f"{catalog} for the {model.name}", exact=True)
         said = evidence.cpus.get(model.key)
         if not said:
             continue
@@ -111,22 +121,26 @@ def _borrow_cpu(stated: CpuSpecs, models: list[LaptopModel], evidence: ModelEvid
         if picked is None:
             continue
         name, votes, total = picked
-        norm = sn.normalize_cpu(name)
         if model.exact:
             source = f"{'another ad' if votes == 1 else f'{votes} other ads'} for the {model.name}"
         else:
             source = f"{votes} of {total} other ads for the {model.name}"
-        return CpuSpecs(
-            raw=stated.raw,
-            normalized_name=norm.canonical or name,
-            brand=cpu_brand(norm.canonical or name),
-            family=norm.family,
-            generation=norm.generation,
-            model=norm.model,
-            inferred_from=source,
-            inferred_exact=model.exact,
-        )
+        return _cpu(stated, name, source, exact=model.exact)
     return None
+
+
+def _cpu(stated: CpuSpecs, name: str, source: str, *, exact: bool) -> CpuSpecs:
+    norm = sn.normalize_cpu(name)
+    return CpuSpecs(
+        raw=stated.raw,
+        normalized_name=norm.canonical or name,
+        brand=cpu_brand(norm.canonical or name),
+        family=norm.family,
+        generation=norm.generation,
+        model=norm.model,
+        inferred_from=source,
+        inferred_exact=exact,
+    )
 
 
 def _pick(said: Counter[str], stated: CpuSpecs, exact: bool) -> tuple[str, int, int] | None:
@@ -172,20 +186,29 @@ def _tier(family: str | None) -> str | None:
 
 def _borrow_gpu(models: list[LaptopModel], evidence: ModelEvidence) -> GpuSpecs | None:
     for model in models:
-        said = evidence.gpus.get(model.key) if model.exact else None
+        if not model.exact:
+            continue
+        _, gpu, catalog = evidence.catalog.get(model.key, (None, None, ""))
+        if gpu:
+            return _gpu(gpu, f"{catalog} for the {model.name}")
+        said = evidence.gpus.get(model.key)
         if not said or len(said) != 1:
             continue
         ((name, votes),) = said.items()
-        norm = sn.normalize_gpu(name)
-        return GpuSpecs(
-            normalized_name=norm.canonical or name,
-            brand=gpu_brand(norm.canonical or name),
-            gpu_type="dedicated",
-            vram_gb=norm.vram_gb,
-            is_dedicated=True,
-            inferred_from=f"{'another ad' if votes == 1 else f'{votes} other ads'} for the {model.name}",
-        )
+        return _gpu(name, f"{'another ad' if votes == 1 else f'{votes} other ads'} for the {model.name}")
     return None
+
+
+def _gpu(name: str, source: str) -> GpuSpecs:
+    norm = sn.normalize_gpu(name)
+    return GpuSpecs(
+        normalized_name=norm.canonical or name,
+        brand=gpu_brand(norm.canonical or name),
+        gpu_type="dedicated",
+        vram_gb=norm.vram_gb,
+        is_dedicated=True,
+        inferred_from=source,
+    )
 
 
 def _built_in(cpu: CpuSpecs) -> GpuSpecs | None:

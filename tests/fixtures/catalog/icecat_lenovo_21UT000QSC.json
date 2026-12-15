@@ -1,0 +1,143 @@
+{
+ "msg": "OK",
+ "data": {
+  "GeneralInfo": {
+   "Title": "Lenovo ThinkBook 16 G9 AHP AMD Ryzen™ 7 250 Laptop 40.6 cm (16\") WUXGA 32 GB DDR5-SDRAM 512 GB SSD Wi-Fi 7 (802.11be) Grey"
+  },
+  "FeaturesGroups": [
+   {
+    "FeatureGroup": {
+     "Name": {
+      "Value": "Display"
+     }
+    },
+    "Features": [
+     {
+      "Feature": {
+       "Name": {
+        "Value": "Display diagonal"
+       }
+      },
+      "PresentationValue": "40.6 cm (16\")"
+     },
+     {
+      "Feature": {
+       "Name": {
+        "Value": "Display resolution"
+       }
+      },
+      "PresentationValue": "1920 x 1200 pixels"
+     },
+     {
+      "Feature": {
+       "Name": {
+        "Value": "Panel type"
+       }
+      },
+      "PresentationValue": "IPS"
+     },
+     {
+      "Feature": {
+       "Name": {
+        "Value": "Display brightness"
+       }
+      },
+      "PresentationValue": "400 cd/m²"
+     },
+     {
+      "Feature": {
+       "Name": {
+        "Value": "Colour gamut"
+       }
+      },
+      "PresentationValue": "45%"
+     }
+    ]
+   },
+   {
+    "FeatureGroup": {
+     "Name": {
+      "Value": "Processor"
+     }
+    },
+    "Features": [
+     {
+      "Feature": {
+       "Name": {
+        "Value": "Processor family"
+       }
+      },
+      "PresentationValue": "AMD Ryzen™ 7"
+     },
+     {
+      "Feature": {
+       "Name": {
+        "Value": "Processor model"
+       }
+      },
+      "PresentationValue": "250"
+     }
+    ]
+   },
+   {
+    "FeatureGroup": {
+     "Name": {
+      "Value": "Memory"
+     }
+    },
+    "Features": [
+     {
+      "Feature": {
+       "Name": {
+        "Value": "Internal memory"
+       }
+      },
+      "PresentationValue": "32 GB"
+     }
+    ]
+   },
+   {
+    "FeatureGroup": {
+     "Name": {
+      "Value": "Graphics"
+     }
+    },
+    "Features": [
+     {
+      "Feature": {
+       "Name": {
+        "Value": "Discrete graphics card model"
+       }
+      },
+      "PresentationValue": "Not available"
+     },
+     {
+      "Feature": {
+       "Name": {
+        "Value": "On-board graphics card model"
+       }
+      },
+      "PresentationValue": "AMD Radeon 780M"
+     }
+    ]
+   },
+   {
+    "FeatureGroup": {
+     "Name": {
+      "Value": "Battery"
+     }
+    },
+    "Features": [
+     {
+      "Feature": {
+       "Name": {
+        "Value": "Battery capacity"
+       }
+      },
+      "PresentationValue": "48 Wh"
+     }
+    ]
+   }
+  ]
+ }
+}

@@ -32,6 +32,23 @@ class TestExactCodes:
                                        - spec_confidence(target.parsed_specs, 1000.0), 2)
         assert got.confidence > target.confidence
 
+    def test_a_makers_catalog_comes_before_other_ads(self):
+        target = ad("HP ProBook 4 G1i 14 B9YX6ET 16GB 512GB")
+        evidence = ModelEvidence.gather([target, ad("HP ProBook 4 G1i 14 B9YX6ET Core Ultra 5 225U", "a")])
+        evidence.catalog = {"hp b9yx6et": ("Intel Core Ultra 7 255U", None, "HP's parts list")}
+        cpu = borrow_hardware(target, evidence).parsed_specs.cpu
+        assert (cpu.normalized_name, cpu.inferred_from, cpu.inferred_exact) == (
+            "Intel Core Ultra 7 255U", "HP's parts list for the HP B9YX6ET", True)
+        # ... but not against what the ad says.
+        ryzen = ModelEvidence(catalog={"hp b9yx6et": ("AMD Ryzen 5 7530U", None, "HP's parts list")})
+        stated_i5 = ad("HP ProBook 4 G1i 14 B9YX6ET Core i5 16GB")
+        assert borrow_hardware(stated_i5, ryzen) is stated_i5
+        # A dedicated GPU it names is taken too.
+        rtx = ModelEvidence(catalog={"hp b9yx6et": (None, "NVIDIA GeForce RTX 4050", "Icecat's catalog")})
+        gpu = borrow_hardware(target, rtx).parsed_specs.gpu
+        assert (gpu.normalized_name, gpu.is_dedicated, gpu.inferred_from) == (
+            "NVIDIA GeForce RTX 4050 Laptop", True, "Icecat's catalog for the HP B9YX6ET")
+
     def test_ads_for_one_code_that_disagree_give_nothing(self):
         target = ad("HP 250 G10 B9YN9ET 16GB")
         got = borrow(target, ad("HP 250 G10 B9YN9ET i5-1334U", "a"), ad("HP 250 G10 B9YN9ET i3-1315U", "b"))
