@@ -1,42 +1,66 @@
-"""Built-in hardware benchmark table: every CPU and GPU score comes from here.
+"""CPU and GPU benchmark scores: every hardware score comes from here.
 
-Hardcoded scores for hardware commonly seen on olx.ba laptop listings, on a
-0-100 performance scale (roughly "relative multi-core / graphics rank vs. the
-mobile fleet circa 2020-2024"), curated from public benchmark rankings. They
+Scores are on a 0-100 laptop scale: PassMark's CPU Mark and G3D Mark, scaled
+against a top mobile flagship (see ``scripts/update_benchmarks.py``). They
 are approximations by design, so the Scoring Engine lowers a deal's
 confidence a little for each (PRD §6.6, §12): less for a listed model than
 for an estimate.
 
-Two lookup layers per kind (cpu/gpu):
+Three sources per kind (cpu/gpu), tried in order:
 
-  * ``*_EXACT_SCORES`` — known model numbers (tier ``exact``).
-  * an estimate from the family, generation and power class ("core i5", 11th
-    gen, H-series …), so unseen-but-recognizable chips still get a sane figure
-    (tier ``family``). An old i7 must come out below a newer i5 (PRD §3.2, §10).
+  1. ``*_EXACT_SCORES`` — figures set by hand (tier ``exact``). They win over
+     the dataset, so a wrong or missing figure is fixed here. Today they
+     cover parts PassMark lists no figure for (Apple's GPUs, Radeon Vega 7).
+  2. ``data/benchmarks.json`` — thousands of PassMark figures, read once per
+     process (tier ``exact``). Without the file, scoring carries on with the
+     other two sources.
+  3. an estimate from the family, generation and power class ("core i5", 11th
+     gen, H-series …), so unseen-but-recognizable chips still get a sane figure
+     (tier ``family``). An old i7 must come out below a newer i5 (PRD §3.2, §10).
 
-Pure data plus pure lookup functions: no network, no scoring logic.
+Both lists use one spelling of a part's name, :func:`benchmark_key`, for
+PassMark's names and the app's alike. No network, no scoring logic.
 """
 
 from __future__ import annotations
 
+import json
+import logging
 import re
-from dataclasses import dataclass
-from typing import Literal
+import threading
+from dataclasses import dataclass, field
+from pathlib import Path
+from types import MappingProxyType
+from typing import Any, Literal, Mapping
 
 __all__ = [
     "HardwareKind",
     "BenchmarkMatch",
+    "BenchmarkDataset",
+    "NameKey",
     "CPU_EXACT_SCORES",
     "GPU_EXACT_SCORES",
+    "DEFAULT_DATASET_PATH",
+    "benchmark_key",
     "benchmark_score",
+    "dataset",
+    "load_dataset",
+    "lookup_keys",
+    "name_key",
+    "use_dataset",
 ]
 
+log = logging.getLogger(__name__)
+
 HardwareKind = Literal["cpu", "gpu"]
+
+#: The PassMark dataset written by ``scripts/update_benchmarks.py``.
+DEFAULT_DATASET_PATH = Path(__file__).resolve().parents[2] / "data" / "benchmarks.json"
 
 
 @dataclass(frozen=True)
 class BenchmarkMatch:
-    """A hit in the benchmark table."""
+    """A hit in the benchmark lists."""
 
     score: float                 # internal 0-100 performance scale
     matched_key: str             # key that produced the score (audit trail)
@@ -44,321 +68,302 @@ class BenchmarkMatch:
 
 
 # --------------------------------------------------------------------------- #
-# CPU exact scores (mobile/laptop parts typical for OLX.ba, 0-100)
+# Lookup keys: one spelling for PassMark's names and the app's own
 # --------------------------------------------------------------------------- #
-CPU_EXACT_SCORES: dict[str, float] = {
-    # --- Intel 8th gen (the classic OLX "i5 8250U" workhorse) ---
-    "i3-8145u": 24.0,
-    "i5-8250u": 34.0,
-    "i5-8265u": 35.0,
-    "i7-8550u": 40.0,
-    "i7-8565u": 41.0,
-    "i7-8750h": 50.0,
-    # --- Intel 10th gen ---
-    "i3-1005g1": 26.0,
-    "i5-10210u": 38.0,
-    "i5-1035g1": 37.0,
-    "i5-1035g4": 40.0,
-    "i7-10510u": 44.0,
-    "i7-1065g7": 46.0,
-    "i7-10750h": 55.0,
-    "i9-10885h": 62.0,
-    # --- Intel 11th gen (Tiger Lake) ---
-    "i3-1115g4": 30.0,
-    "i5-1135g7": 44.0,
-    "i5-11400h": 55.0,
-    "i7-1165g7": 50.0,
-    "i7-11800h": 63.0,
-    "i9-11900h": 68.0,
-    # --- Intel 12th gen (Alder Lake) ---
-    "i3-1215u": 38.0,
-    "i5-1235u": 52.0,
-    "i5-1240p": 60.0,
-    "i5-12450h": 60.0,
-    "i5-12500h": 64.0,
-    "i7-1255u": 56.0,
-    "i7-12650h": 68.0,
-    "i7-12700h": 75.0,
-    "i9-12900h": 82.0,
-    # --- Intel 13th gen ---
-    "i5-1335u": 56.0,
-    "i5-13420h": 64.0,
-    "i5-13500h": 70.0,
-    "i7-1355u": 60.0,
-    "i7-13620h": 72.0,
-    "i7-13700h": 80.0,
-    "i9-13900h": 90.0,
-    # --- AMD Ryzen 2000-3000 (very common used market) ---
-    "ryzen-3-3200u": 22.0,
-    "ryzen-5-3500u": 28.0,
-    "ryzen-5-3550u": 29.0,
-    "ryzen-7-3700u": 33.0,
-    "ryzen-5-4500u": 40.0,
-    "ryzen-5-4600h": 48.0,
-    "ryzen-7-4700u": 46.0,
-    "ryzen-7-4800h": 58.0,
-    # --- AMD Ryzen 5000 ---
-    "ryzen-3-5300u": 32.0,
-    "ryzen-5-5500u": 44.0,
-    "ryzen-5-5560u": 46.0,
-    "ryzen-5-5600h": 55.0,
-    "ryzen-5-5625u": 45.0,
-    "ryzen-7-5700u": 52.0,
-    "ryzen-7-5800h": 62.0,
-    "ryzen-7-5825u": 54.0,
-    "ryzen-9-5900hx": 72.0,
-    # --- AMD Ryzen 6000/7000 ---
-    "ryzen-3-7320u": 28.0,
-    "ryzen-5-7520u": 34.0,
-    "ryzen-5-7535hs": 58.0,
-    "ryzen-5-6600h": 58.0,
-    "ryzen-7-6800h": 66.0,
-    "ryzen-7-6800u": 62.0,
-    "ryzen-5-7530u": 52.0,
-    "ryzen-5-7540u": 56.0,
-    "ryzen-7-7730u": 58.0,
-    "ryzen-7-7735hs": 64.0,
-    "ryzen-9-7940hs": 84.0,
-    # --- Apple silicon (M-series) ---
-    "m1": 66.0,
-    "m1-pro": 76.0,
-    "m1-max": 80.0,
-    "m2": 78.0,
-    "m2-pro": 84.0,
-    "m2-max": 88.0,
-    "m3": 84.0,
-    "m3-pro": 88.0,
-    "m3-max": 94.0,
-    "m4": 92.0,
-    "m4-pro": 97.0,
-    "m4-max": 100.0,
-    # --- Low-power Intel ---
-    "n95": 18.0,
-    "n97": 19.0,
-    "n100": 20.0,
-    "n150": 22.0,
-    "n200": 22.0,
-    "n305": 34.0,
-}
+
+
+@dataclass(frozen=True)
+class NameKey:
+    """A hardware name reduced to its lookup key.
+
+    ``laptop_build``: PassMark's entry for a chip's laptop build ("Apple A18
+    Pro (MacBook Neo)"). ``qualified``: a qualifier the app's names never carry
+    was dropped (PRO, core count, memory size), so the entry is one variant
+    of the model. The sync script prefers laptop builds, then plain entries.
+    """
+
+    key: str
+    laptop_build: bool = False
+    qualified: bool = False
+
+
+_MARKS_RE = re.compile(r"\((?:r|tm|c)\)|[®™©]", re.IGNORECASE)
+_LAPTOP_WORDS_RE = re.compile(r"\blaptop gpu\b|\(mobile\)|\bmobile\b|\blaptop\b|\bnotebook\b")
+_MAX_Q_RE = re.compile(r"\bwith max-q design\b|\bmax-q(?: design)?\b")
+_GPU_VENDOR_WORDS = frozenset({"nvidia", "amd", "ati", "intel"})
+_GPU_VENDOR_BY_FAMILY: tuple[tuple[str, str], ...] = (
+    (r"^(?:geforce|quadro|rtx|gtx|titan|tesla|grid|nvs|mx\d|t\d{3,4}\b)", "nvidia"),
+    (r"^(?:radeon|firepro|vega\b|rx\b)", "amd"),
+    (r"^(?:iris|u?hd\b|arc\b)", "intel"),
+)
+LAPTOP_GPU = "laptop gpu"
+MAX_Q = "max-q"
+
+
+def _clean(name: str) -> str:
+    return re.sub(r"\s+", " ", _MARKS_RE.sub(" ", name).lower()).strip()
+
+
+def _cpu_name_key(s: str) -> NameKey:
+    laptop = qualified = False
+    s = re.sub(r"@.*$", " ", s)                      # "@ 1.60GHz"
+    for inner in re.findall(r"\(([^)]*)\)", s):
+        if re.search(r"macbook|laptop|notebook|mobile", inner):
+            laptop = True
+        else:
+            qualified = True
+    s = re.sub(r"\([^)]*\)", " ", s)
+    s = re.sub(r"\s(?:with|w/)\s.*$", " ", s)         # "w/ Radeon 780M Graphics": its built-in GPU
+    s = re.sub(r"^arm\s+", "", s)
+    if s.startswith("apple"):                         # "Apple M1 8 Core 3200 MHz"
+        s, n = re.subn(r"\b\d+[\s-]core\b|\b\d+\s?mhz\b", " ", s)
+        qualified |= n > 0
+    if s.startswith("amd"):                           # "Ryzen 5 PRO 5650U" is a 5650U to the app
+        s, n = re.subn(r"\bpro\b", " ", s)
+        qualified |= n > 0
+        s = s.replace("max+", "max")
+    s = re.sub(r"\bintel pentium (?:silver|gold)\b", "intel pentium", s)
+    s = re.sub(r"\b(?:cpu|apu|processor)\b", " ", s)
+    # Ads say "Intel N4500" for the Celeron N4500, "Intel N305" for the Core i3-N305.
+    s = re.sub(r"^\s*intel (?:celeron|pentium|core i3-?)\s*(n\d{3,4}[a-z]?)\b", r"intel \1", s)
+    s = re.sub(r"\s+-\s+qualcomm\s+\w*\s*$|\bqualcomm oryon\b", " ", s)
+    s = re.sub(r"\s+-\s+", " ", s)                    # "Snapdragon X Elite - X1E-78-100"
+    s = re.sub(r"\b(x[12][a-z]?)-(\d{2})-(\d{3})\b", r"\1\2\3", s)  # X1E-78-100 = X1E78100
+    s = re.sub(r"^\s*snapdragon\b", "qualcomm snapdragon", s)
+    s = re.sub(r"\bcore2\b", "core 2", s)
+    s = re.sub(r"\s+(v\d)\b", r"\1", s)               # "Xeon E3-1505M v5"
+    return NameKey(re.sub(r"\s+", " ", s).strip(), laptop, qualified)
+
+
+def _gpu_name_key(s: str) -> NameKey:
+    laptop = bool(_LAPTOP_WORDS_RE.search(s))
+    s = _LAPTOP_WORDS_RE.sub(" ", s)
+    max_q = bool(_MAX_Q_RE.search(s))
+    s = _MAX_Q_RE.sub(" ", s)
+    s, parens = re.subn(r"\([^)]*\)", " ", s)
+    s, sizes = re.subn(r"\b\d{1,2}\s?gb\b", " ", s)  # "RTX 3050 6GB Laptop GPU"
+    s = re.sub(r"\bada generation\b", "ada", s)
+    s, gpu_word = re.subn(r"\bgpu\b", " ", s)        # "Intel Arc GPU" beside "Intel Arc"
+    words = s.split()
+    vendor = ""
+    while words and words[0] in _GPU_VENDOR_WORDS:
+        vendor = words.pop(0)
+    words = [w for w in words if w != "graphics"] or words
+    s = " ".join(words)
+    s, rx_vega = re.subn(r"\brx vega\b", "vega", s)  # "Radeon RX Vega 8" is the Vega 8
+    vendor = next((v for pattern, v in _GPU_VENDOR_BY_FAMILY if re.match(pattern, s)), vendor)
+    suffix = MAX_Q if max_q else LAPTOP_GPU if laptop else ""
+    key = " ".join(x for x in (vendor, s, suffix) if x)
+    return NameKey(key, qualified=bool(parens or sizes or gpu_word or rx_vega))
+
+
+def name_key(kind: HardwareKind, name: str | None) -> NameKey | None:
+    """``name`` (a PassMark entry or the app's own name for a part) reduced to
+    its lookup key, e.g. "Intel Core i5-1235U @ 1.30GHz" -> "intel core
+    i5-1235u", "GeForce RTX 4060 Laptop GPU" and "NVIDIA GeForce RTX 4060
+    Laptop" -> "nvidia geforce rtx 4060 laptop gpu". ``None`` for an empty name."""
+    if not name or not name.strip():
+        return None
+    s = _clean(name)
+    found = _cpu_name_key(s) if kind == "cpu" else _gpu_name_key(s)
+    return found if found.key else None
+
+
+def benchmark_key(kind: HardwareKind, name: str | None) -> str | None:
+    """The key ``name`` is looked up under, in ``data/benchmarks.json`` and in
+    the ``*_EXACT_SCORES`` overrides alike."""
+    found = name_key(kind, name)
+    return found.key if found else None
+
+
+def lookup_keys(kind: HardwareKind, key: str) -> tuple[str, ...]:
+    """Keys tried for ``key``, best first. Every GPU in a laptop ad is a laptop
+    part, so its laptop entry comes first. Then the plain entry: usually a GPU
+    sold only for laptops (GTX 1650 Ti, MX450), else the desktop card, a little
+    faster. The low-power Max-Q build comes last.
+    A "Quadro T1200" is also tried as the "NVIDIA T1200" it was sold as."""
+    if kind == "cpu":
+        return (key,)
+    base = key.removesuffix(f" {LAPTOP_GPU}").removesuffix(f" {MAX_Q}")
+    bases = [base]
+    m = re.fullmatch(r"nvidia quadro (t\d{3,4})", base)
+    if m:
+        bases.append(f"nvidia {m.group(1)}")
+    return tuple(k for b in bases for k in (f"{b} {LAPTOP_GPU}", b, f"{b} {MAX_Q}"))
+
 
 # --------------------------------------------------------------------------- #
-# GPU exact scores (0-100 relative gaming/graphics performance)
-# Integrated parts sit low by design — never misclassify them as dedicated.
+# Figures set by hand: they win over data/benchmarks.json
+#
+# Keys are benchmark_key() of the name the deal page shows, e.g.
+# "Apple M1 GPU" -> "apple m1", "AMD Radeon Graphics" -> "amd radeon".
 # --------------------------------------------------------------------------- #
+
+CPU_EXACT_SCORES: dict[str, float] = {}
+
+#: PassMark lists none of these. They are the figures of the earlier built-in
+#: table, moved onto the PassMark scale by the fit over the 120 GPUs both
+#: list (new = 1.04 x old^0.95). Integrated parts sit low by design.
 GPU_EXACT_SCORES: dict[str, float] = {
-    # --- Intel integrated ---
-    "hd": 4.0,
-    "hd-3000": 1.5,
-    "hd-4000": 2.5,
-    "hd-4400": 3.0,
-    "hd-4600": 3.5,
-    "hd-5500": 4.0,
-    "hd-5600": 4.5,
-    "hd-520": 5.0,
-    "hd-530": 5.0,
-    "hd-620": 5.0,
-    "hd-630": 6.0,
-    "uhd": 5.0,
-    "uhd-600": 3.0,
-    "uhd-605": 4.0,
-    "uhd-620": 5.0,
-    "uhd-630": 6.0,
-    "iris": 8.0,
-    "iris-plus": 9.0,
-    "iris-pro": 9.0,
-    "iris-xe": 14.0,
-    "intel-graphics": 18.0,      # Core Ultra U/HX: 4 Xe cores
-    "arc": 28.0,
-    "arc-130t": 30.0,
-    "arc-130v": 30.0,
-    "arc-140v": 33.0,
-    "arc-140t": 33.0,
-    # --- AMD integrated ---
-    "radeon-graphics": 12.0,
-    "vega": 11.0,
-    "vega-3": 7.0,
-    "vega-6": 10.0,
-    "vega-7": 11.0,
-    "vega-8": 12.0,
-    "vega-10": 14.0,
-    "vega-11": 14.0,
-    "radeon-610m": 9.0,
-    "radeon-820m": 13.0,
-    "radeon-660m": 20.0,
-    "radeon-680m": 26.0,
-    "radeon-740m": 19.0,
-    "radeon-760m": 28.0,
-    "radeon-780m": 32.0,
-    "radeon-840m": 25.0,
-    "radeon-860m": 31.0,
-    "radeon-880m": 36.0,
-    "radeon-890m": 40.0,
-    # --- Apple silicon (integrated; base chips per their usual core count) ---
-    "apple-m1": 26.0,
-    "apple-m1-pro": 45.0,
-    "apple-m1-max": 60.0,
-    "apple-m2": 32.0,
-    "apple-m2-pro": 52.0,
-    "apple-m2-max": 66.0,
-    "apple-m3": 38.0,
-    "apple-m3-pro": 52.0,
-    "apple-m3-max": 74.0,
-    "apple-m4": 42.0,
-    "apple-m4-pro": 60.0,
-    "apple-m4-max": 80.0,
-    "apple-m5": 48.0,
-    "apple-m5-pro": 68.0,
-    "apple-m5-max": 86.0,
+    # --- Apple silicon (base chips per their usual core count) ---
+    "apple m1": 22.8,
+    "apple m1 pro": 38.3,
+    "apple m1 max": 50.3,
+    "apple m2": 27.7,
+    "apple m2 pro": 43.9,
+    "apple m2 max": 55.0,
+    "apple m3": 32.6,
+    "apple m3 pro": 43.9,
+    "apple m3 max": 61.3,
+    "apple m4": 35.9,
+    "apple m4 pro": 50.3,
+    "apple m4 max": 66.0,
+    "apple m5": 40.7,
+    "apple m5 pro": 56.6,
+    "apple m5 max": 70.7,
+    # --- integrated graphics named without a model, and Vega 7 ---
+    "amd radeon": 10.9,
+    "amd radeon vega": 10.1,
+    "amd radeon vega 7": 10.1,
+    "intel hd": 3.9,
+    "intel iris": 7.4,
+    "intel iris pro": 8.3,
     # --- Intel Arc (dedicated) ---
-    "arc-a350m": 34.0,
-    "arc-a370m": 38.0,
-    "arc-a550m": 48.0,
-    "arc-a730m": 58.0,
-    "arc-a770m": 66.0,
-    # --- NVIDIA MX / GeForce M (dedicated) ---
-    "mx110": 10.0,
-    "mx130": 11.0,
-    "mx150": 17.0,
-    "mx230": 14.0,
-    "mx250": 18.0,
-    "mx330": 19.0,
-    "mx350": 20.0,
-    "mx450": 26.0,
-    "mx550": 30.0,
-    "mx570": 34.0,
-    "gtx-950m": 14.0,
-    "gtx-960m": 18.0,
-    "gtx-965m": 24.0,
-    "gtx-970m": 32.0,
-    "gtx-980m": 40.0,
-    # --- NVIDIA GTX (dedicated) ---
-    "gtx-1050": 22.0,
-    "gtx-1050-ti": 27.0,
-    "gtx-1060": 42.0,
-    "gtx-1070": 52.0,
-    "gtx-1080": 60.0,
-    "gtx-1650": 38.0,
-    "gtx-1650-ti": 41.0,
-    "gtx-1660-ti": 55.0,
-    # --- NVIDIA RTX 20 (dedicated) ---
-    "rtx-2050": 40.0,
-    "rtx-2060": 58.0,
-    "rtx-2070": 66.0,
-    "rtx-2080": 74.0,
-    # --- NVIDIA RTX 30 (dedicated) ---
-    "rtx-3050": 45.0,
-    "rtx-3050-ti": 52.0,
-    "rtx-3060": 64.0,
-    "rtx-3070": 74.0,
-    "rtx-3070-ti": 79.0,
-    "rtx-3080": 84.0,
-    "rtx-3080-ti": 89.0,
-    # --- NVIDIA RTX 40 (dedicated) ---
-    "rtx-4050": 55.0,
-    "rtx-4060": 68.0,
-    "rtx-4070": 78.0,
-    "rtx-4080": 88.0,
-    "rtx-4090": 96.0,
-    # --- NVIDIA RTX 50 (dedicated) ---
-    "rtx-5050": 62.0,
-    "rtx-5060": 74.0,
-    "rtx-5070": 82.0,
-    "rtx-5070-ti": 90.0,
-    "rtx-5080": 95.0,
-    "rtx-5090": 100.0,
-    # --- NVIDIA workstation (dedicated) ---
-    "rtx-a500": 38.0,
-    "rtx-a1000": 45.0,
-    "rtx-a2000": 52.0,
-    "rtx-a3000": 62.0,
-    "rtx-a4000": 72.0,
-    "rtx-a5000": 80.0,
-    "rtx-a5500": 84.0,
-    "rtx-500-ada": 45.0,
-    "rtx-1000-ada": 52.0,
-    "rtx-2000-ada": 62.0,
-    "rtx-3000-ada": 68.0,
-    "rtx-3500-ada": 76.0,
-    "rtx-4000-ada": 84.0,
-    "rtx-5000-ada": 92.0,
-    "quadro-rtx-3000": 56.0,
-    "quadro-rtx-4000": 64.0,
-    "quadro-rtx-5000": 72.0,
-    "t500": 22.0,
-    "t550": 26.0,
-    "t600": 30.0,
-    "t1000": 36.0,
-    "t1200": 40.0,
-    "t2000": 40.0,
-    "quadro-p500": 15.0,
-    "quadro-p520": 17.0,
-    "quadro-p600": 21.0,
-    "quadro-p620": 23.0,
-    "quadro-p1000": 28.0,
-    "quadro-p2000": 34.0,
-    "quadro-p3200": 45.0,
-    # --- AMD Radeon RX (dedicated) ---
-    "rx-550": 14.0,
-    "rx-560": 20.0,
-    "rx-5300m": 28.0,
-    "rx-5500m": 36.0,
-    "rx-5600m": 48.0,
-    "rx-6500m": 44.0,
-    "rx-6600m": 60.0,
-    "rx-6700m": 68.0,
-    "rx-6800m": 76.0,
-    "rx-7600s": 62.0,
-    "rx-7700s": 74.0,
+    "intel arc a350m": 29.4,
+    "intel arc a550m": 40.7,
 }
 
 
 # --------------------------------------------------------------------------- #
-# Estimates for models missing from the tables
+# data/benchmarks.json
 # --------------------------------------------------------------------------- #
 
-#: A mid-range low-power part of each generation; other tiers are scaled from it.
-_INTEL_I5_U_BY_GEN = {1: 6.0, 2: 9.0, 3: 11.0, 4: 14.0, 5: 16.0, 6: 19.0, 7: 21.0, 8: 34.0,
-                      9: 36.0, 10: 38.0, 11: 44.0, 12: 52.0, 13: 56.0, 14: 58.0}
-_INTEL_TIER = {"3": 0.72, "5": 1.0, "7": 1.15, "9": 1.3}
-_RYZEN_5_U_BY_SERIES = {1: 20.0, 2: 22.0, 3: 28.0, 4: 42.0, 5: 45.0, 6: 49.0, 7: 52.0, 8: 60.0, 9: 66.0}
-_RYZEN_TIER = {"3": 0.72, "5": 1.0, "7": 1.18, "9": 1.4}
+
+@dataclass(frozen=True)
+class BenchmarkDataset:
+    """The PassMark figures, by :func:`benchmark_key`."""
+
+    cpus: Mapping[str, float] = field(default_factory=dict)
+    gpus: Mapping[str, float] = field(default_factory=dict)
+    meta: Mapping[str, Any] = field(default_factory=dict)
+
+    def table(self, kind: HardwareKind) -> Mapping[str, float]:
+        return self.cpus if kind == "cpu" else self.gpus
+
+
+def _valid_score(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0.0 <= value <= 100.0
+
+
+def load_dataset(path: Path | str | None = None) -> BenchmarkDataset:
+    """Read the dataset at ``path`` (default :data:`DEFAULT_DATASET_PATH`).
+
+    Never raises: a missing or malformed file logs a warning and gives an
+    empty dataset, so hardware is scored from the overrides and estimates
+    alone. Entries that are not a 0-100 number are skipped.
+    """
+    path = Path(path) if path is not None else DEFAULT_DATASET_PATH
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        log.warning("benchmark dataset %s not found: hardware scores are estimates only "
+                    "(run scripts/update_benchmarks.py)", path)
+        return BenchmarkDataset()
+    except (OSError, ValueError) as exc:
+        log.warning("benchmark dataset %s unreadable (%s): hardware scores are estimates only", path, exc)
+        return BenchmarkDataset()
+    if not isinstance(raw, dict) or not all(isinstance(raw.get(k), dict) for k in ("cpus", "gpus")):
+        log.warning("benchmark dataset %s has no \"cpus\" and \"gpus\" tables: "
+                    "hardware scores are estimates only", path)
+        return BenchmarkDataset()
+    tables: list[Mapping[str, float]] = []
+    skipped = 0
+    for section in ("cpus", "gpus"):
+        good = {k: float(v) for k, v in raw[section].items() if isinstance(k, str) and _valid_score(v)}
+        skipped += len(raw[section]) - len(good)
+        tables.append(MappingProxyType(good))
+    if skipped:
+        log.warning("benchmark dataset %s: skipped %d entries that are not a 0-100 score", path, skipped)
+    meta = raw.get("meta") if isinstance(raw.get("meta"), dict) else {}
+    return BenchmarkDataset(tables[0], tables[1], MappingProxyType(dict(meta)))
+
+
+_dataset: BenchmarkDataset | None = None
+_dataset_path: Path | None = None
+_dataset_lock = threading.Lock()
+
+
+def dataset() -> BenchmarkDataset:
+    """The dataset in use, read on first use and kept for the process."""
+    global _dataset
+    if _dataset is None:
+        with _dataset_lock:
+            if _dataset is None:
+                _dataset = load_dataset(_dataset_path)
+    return _dataset
+
+
+def use_dataset(source: BenchmarkDataset | Path | str | None) -> None:
+    """Score from ``source`` from now on: a dataset, a file (read on next use),
+    or ``None`` for the default file. For tests and tools."""
+    global _dataset, _dataset_path
+    with _dataset_lock:
+        if isinstance(source, BenchmarkDataset):
+            _dataset, _dataset_path = source, None
+        else:
+            _dataset, _dataset_path = None, (Path(source) if source is not None else None)
+
+
+# --------------------------------------------------------------------------- #
+# Estimates for models missing from both lists
+#
+# Medians of PassMark's figures (Dec 2026 lists) for each family, on the same
+# 0-100 scale.
+# --------------------------------------------------------------------------- #
+
+#: A mid-range low-power i5 of each generation; other tiers are scaled from it.
+_INTEL_I5_U_BY_GEN = {1: 4.5, 2: 7.0, 3: 9.5, 4: 10.5, 5: 11.0, 6: 13.0, 7: 15.0, 8: 22.5,
+                      9: 23.0, 10: 24.0, 11: 32.0, 12: 41.5, 13: 42.0, 14: 43.0}
+_INTEL_TIER = {"3": 0.70, "5": 1.0, "7": 1.10, "9": 1.30}
+#: H-class chips draw (and deliver) more than the U-class baseline; Intel's
+#: H parts add more cores than AMD's.
+_INTEL_POWER = {"hx": 2.0, "h": 1.5, "p": 1.4, "y": 0.7}
+_RYZEN_5_U_BY_SERIES = {1: 20.0, 2: 24.0, 3: 26.0, 4: 40.0, 5: 46.0, 6: 52.0, 7: 51.0, 8: 60.0, 9: 62.0}
+_RYZEN_TIER = {"3": 0.70, "5": 1.0, "7": 1.20, "9": 1.40}
+_RYZEN_POWER = {"hx": 1.5, "h": 1.1}
 #: Generation assumed when the ad names only the family ("Intel Core i5").
 _ASSUMED_INTEL_GEN = 8
 _ASSUMED_RYZEN_SERIES = 4
-_ULTRA = {"5": 62.0, "7": 70.0, "9": 84.0}
-_CORE_SERIES = {"3": 45.0, "5": 56.0, "7": 60.0, "9": 66.0}
+#: Core Ultra: the series 1 H part of each tier, then by series and power class.
+_ULTRA = {"5": 64.0, "7": 75.0, "9": 85.0}
+_ULTRA_SERIES = {1: 1.0, 2: 1.25, 3: 1.30}
+_ULTRA_SUFFIX = {"u": 0.69, "v": 0.65, "hx": 1.20}
+#: Plain Core 3/5/7/9 (100U, 120U, 210H): the U-class part.
+_CORE_SERIES = {"3": 41.0, "5": 45.0, "7": 47.0, "9": 53.5}
+_RYZEN_AI = {"5": 59.0, "7": 68.0, "9": 88.0}
 
 _CPU_WORDS: tuple[tuple[str, float], ...] = (
     (r"core 2 (?:duo|quad)", 4.0),
-    (r"atom", 4.0),
-    (r"celeron n5", 11.0),
-    (r"celeron", 8.0),
-    (r"pentium (?:silver )?n[56]", 13.0),
-    (r"pentium", 10.0),
-    (r"athlon gold", 18.0),
-    (r"athlon", 15.0),
-    (r"xeon w", 55.0),
-    (r"xeon", 30.0),
+    (r"atom", 3.7),
+    (r"celeron n5", 15.5),
+    (r"celeron", 5.2),
+    (r"pentium (?:silver )?n[56]", 12.0),
+    (r"pentium", 6.3),
+    (r"athlon gold", 15.0),
+    (r"athlon", 13.0),
+    (r"xeon w", 51.0),
+    (r"xeon", 27.0),
     (r"amd a(?:4|6)\b", 6.0),
-    (r"amd a(?:8|9|10|12)\b", 9.0),
-    (r"amd e[12]\b", 4.0),
-    (r"snapdragon x", 70.0),
-    (r"snapdragon", 20.0),
+    (r"amd a(?:8|9|10|12)\b", 10.5),
+    (r"amd e[12]\b", 3.5),
+    (r"snapdragon x", 66.0),
+    (r"snapdragon", 19.0),
 )
 
 
-def _power_factor(suffix: str) -> float:
-    """H-class chips draw (and deliver) more than the U-class baseline."""
+def _power_factor(suffix: str, table: Mapping[str, float]) -> float:
     s = suffix.lower()
-    if s.startswith("hx"):
-        return 1.35
-    if s.startswith("h"):
-        return 1.2
-    if s.startswith("p"):
-        return 1.12
-    if s.startswith("y"):
-        return 0.75
-    return 1.0
+    return next((factor for prefix, factor in table.items() if s.startswith(prefix)), 1.0)
 
 
 def _intel_generation(num: str) -> int | None:
@@ -369,44 +374,30 @@ def _intel_generation(num: str) -> int | None:
     return int(num[0])
 
 
-def _cpu_key(low: str) -> str | None:
-    """Table key of a CPU name, e.g. "intel core i5-8250u" -> "i5-8250u"."""
-    m = re.search(r"\bi([3579])[\s-]?(\d{3,5}[a-z0-9]*)\b", low)
-    if m:
-        return f"i{m.group(1)}-{m.group(2)}"
-    m = re.search(r"\bryzen[\s-]([3579])[\s-](?:pro[\s-])?(\d{4}[a-z0-9]*)\b", low)
-    if m:
-        return f"ryzen-{m.group(1)}-{m.group(2)}"
-    m = re.search(r"\bm([1-5])(?:[\s-](pro|max|ultra))?\b", low)
-    if m:
-        return f"m{m.group(1)}" + (f"-{m.group(2)}" if m.group(2) else "")
-    m = re.search(r"\bintel (?:processor )?(n\d{2,3})\b", low)
-    return m.group(1) if m else None
-
-
 def _estimate_cpu(low: str) -> tuple[float, str] | None:
     m = re.search(r"\bcore ultra ([579])(?: (\d)\d{2}([a-z]*))?", low)
     if m:
         score = _ULTRA[m.group(1)]
         if m.group(2):
-            score *= 1.0 + 0.08 * (int(m.group(2)) - 1)
-            score *= {"u": 0.88, "v": 0.92, "hx": 1.15}.get(m.group(3), 1.0)
+            score *= _ULTRA_SERIES.get(int(m.group(2)), _ULTRA_SERIES[3])
+            score *= _ULTRA_SUFFIX.get(m.group(3), 1.0)
         return score, f"core ultra {m.group(1)}"
     m = re.search(r"\bcore i([3579])(?:[\s-](\d{3,5})([a-z]*)\w*| (\d{1,2})(?:st|nd|rd|th) gen)?", low)
     if m:
         num, suffix, stated = m.group(2), m.group(3) or "", m.group(4)
         gen = _intel_generation(num) if num else int(stated) if stated else _ASSUMED_INTEL_GEN
         base = _INTEL_I5_U_BY_GEN[max(1, min(gen or _ASSUMED_INTEL_GEN, 14))]
-        return base * _INTEL_TIER[m.group(1)] * _power_factor(suffix), f"core i{m.group(1)} gen {gen}"
+        return (base * _INTEL_TIER[m.group(1)] * _power_factor(suffix, _INTEL_POWER),
+                f"core i{m.group(1)} gen {gen}")
     m = re.search(r"\bcore ([3579]) (\d)\d{2}([a-z]*)", low)
     if m:
-        return _CORE_SERIES[m.group(1)] * _power_factor(m.group(3)), f"core {m.group(1)}"
+        return _CORE_SERIES[m.group(1)] * _power_factor(m.group(3), _INTEL_POWER), f"core {m.group(1)}"
     m = re.search(r"\bintel core ([357])$", low)
     if m:  # no model number: assume the common low-power U part
-        return _CORE_SERIES[m.group(1)] * _power_factor("u"), f"core {m.group(1)}"
+        return _CORE_SERIES[m.group(1)], f"core {m.group(1)}"
     m = re.search(r"\bryzen ai(?: max)?(?: ([579]))?", low)
     if m:
-        return _ULTRA[m.group(1) or "7"] + 2.0, "ryzen ai"
+        return _RYZEN_AI[m.group(1) or "7"], "ryzen ai"
     m = re.search(r"\bryzen(?: ([3579]))?(?: (\d)(\d{2,3})([a-z]*))?", low)
     if m:
         tier = m.group(1) or "5"
@@ -414,102 +405,89 @@ def _estimate_cpu(low: str) -> tuple[float, str] | None:
         if m.group(3) and len(m.group(3)) == 2:  # "Ryzen 7 250": 2025 names for the 8000 series
             series = 8
         base = _RYZEN_5_U_BY_SERIES[max(1, min(series, 9))]
-        return base * _RYZEN_TIER[tier] * _power_factor(m.group(4) or ""), f"ryzen {tier} series {series}"
+        return (base * _RYZEN_TIER[tier] * _power_factor(m.group(4) or "", _RYZEN_POWER),
+                f"ryzen {tier} series {series}")
     for pattern, score in _CPU_WORDS:
         if re.search(rf"\b{pattern}", low):
             return score, pattern
     return None
 
 
-def _gpu_key(low: str) -> str | None:
-    """Table key of a GPU name, e.g. "nvidia geforce rtx 3050 ti laptop" -> "rtx-3050-ti"."""
-    patterns: tuple[tuple[str, str], ...] = (
-        (r"\bapple m([1-5])(?:[\s-](pro|max|ultra))? gpu\b", "apple-m{0}-{1}"),
-        (r"^intel graphics$", "intel-graphics"),
-        (r"\brtx[\s-]?a(\d{3,4})\b", "rtx-a{0}"),
-        (r"\brtx[\s-]?(\d{3,4})[\s-]ada\b", "rtx-{0}-ada"),
-        (r"\bquadro rtx[\s-]?(\d{4})\b", "quadro-rtx-{0}"),
-        (r"\b(rtx|gtx)[\s-]?(\d{3,4})(m)?(?:[\s-]?(ti|super))?\b", "{0}-{1}{2}-{3}"),
-        (r"\bmx[\s-]?(\d{3})\b", "mx{0}"),
-        (r"\b(?:quadro|nvidia) t(\d{3,4})\b", "t{0}"),
-        (r"\bquadro p(\d{3,4})\b", "quadro-p{0}"),
-        (r"\brx[\s-]?(\d{3,4})([ms]?)", "rx-{0}{1}"),
-        (r"\barc[\s-](?:graphics[\s-])?([ab]\d{3}m|1\d{2}[vt])\b", "arc-{0}"),
-        (r"\barc\b", "arc"),
-        (r"\biris[\s-](xe|plus|pro)\b", "iris-{0}"),
-        (r"\biris\b", "iris"),
-        (r"\b(uhd|hd)(?:[\s-]graphics)?(?:[\s-](\d{3,4}))?\b", "{0}-{1}"),
-        (r"\bvega(?:[\s-](\d{1,2}))?\b", "vega-{0}"),
-        (r"\bradeon (\d{3}m)\b", "radeon-{0}"),
-        (r"\bradeon graphics\b", "radeon-graphics"),
-    )
-    for pattern, template in patterns:
-        m = re.search(pattern, low)
-        if m:
-            key = template.format(*((g or "") for g in m.groups()))
-            return re.sub(r"-+$", "", key).replace("--", "-")
-    return None
+#: GeForce RTX: the xx50-xx90 tier of the 20 series, then by generation.
+_RTX_TIER = {"5": 40.0, "6": 47.5, "7": 52.0, "8": 62.0, "9": 69.0}
+_RTX_GENERATION = {2: 1.0, 3: 1.12, 4: 1.45, 5: 1.45}
+#: Radeon RX 5000-7000 by the model's second digit (RX 6600M -> "6").
+_RX_TIER = {"3": 25.0, "4": 29.0, "5": 33.0, "6": 56.0, "7": 60.0, "8": 59.0, "9": 71.0}
+
+_GPU_WORDS: tuple[tuple[str, float], ...] = (
+    (r"\brtx", 47.0),
+    (r"\bquadro (?:rtx)", 49.0),
+    (r"\bquadro", 22.0),
+    (r"\bnvidia t\d", 27.0),
+    (r"\btesla", 34.0),
+    (r"\bgeforce (?:gt )?\d{3}mx?", 6.5),
+    (r"\bgeforce mx", 12.5),
+    (r"\bradeon pro", 17.4),
+    (r"\bradeon r\d m\d", 4.0),
+    (r"\bradeon (?:5[2-5]\d|6[23]\d)", 7.3),
+    (r"\bradeon hd", 3.2),
+    (r"\bradeon r\d", 2.5),
+    (r"\barc [ab]\d", 42.0),
+    (r"\barc", 25.8),
+    (r"\biris", 8.8),
+    (r"\bu?hd\b", 5.3),
+    (r"\bvega", 8.2),
+    (r"\bradeon", 10.9),
+)
 
 
 def _estimate_gpu(low: str) -> tuple[float, str] | None:
     m = re.search(r"\brtx[\s-]?(\d)0([5-9])0(?:[\s-]?(ti|super))?", low)
     if m:
-        tier = {"5": 40.0, "6": 56.0, "7": 66.0, "8": 74.0, "9": 80.0}[m.group(2)]
-        gen = 1.0 + 0.1 * (int(m.group(1)) - 2)
-        return tier * gen + (5.0 if m.group(3) else 0.0), "rtx"
+        generation = _RTX_GENERATION.get(int(m.group(1)), _RTX_GENERATION[5])
+        return _RTX_TIER[m.group(2)] * generation + (7.0 if m.group(3) else 0.0), "rtx"
     if re.search(r"\bgtx[\s-]?16", low):
-        return 42.0, "gtx 16"
+        return 34.0, "gtx 16"
     if re.search(r"\bgtx[\s-]?10", low):
-        return 34.0, "gtx 10"
+        return 36.0, "gtx 10"
     if re.search(r"\bgtx[\s-]?[89]\d{2}", low):
-        return 20.0, "gtx m"
+        return 17.0, "gtx m"
     m = re.search(r"\brx[\s-]?([4-9])(\d{2,3})", low)
     if m:
         if len(m.group(2)) == 2:
-            return 18.0, "rx 400/500"
-        tier = {"3": 32.0, "4": 34.0, "5": 42.0, "6": 58.0, "7": 68.0, "8": 76.0, "9": 86.0}.get(m.group(2)[0], 45.0)
-        return tier, "rx"
-    for pattern, score in (
-        (r"\brtx", 55.0),
-        (r"\bquadro (?:rtx)", 60.0),
-        (r"\bquadro", 20.0),
-        (r"\bnvidia t\d", 30.0),
-        (r"\btesla", 40.0),
-        (r"\bgeforce (?:gt )?\d{3}mx?", 9.0),
-        (r"\bgeforce mx", 18.0),
-        (r"\bradeon pro", 22.0),
-        (r"\bradeon r\d m\d", 8.0),
-        (r"\bradeon (?:5[2-5]\d|6[23]\d)", 10.0),
-        (r"\bradeon hd", 6.0),
-        (r"\bradeon r\d", 6.0),
-        (r"\barc [ab]\d", 45.0),
-        (r"\barc", 28.0),
-        (r"\biris", 9.0),
-        (r"\bu?hd\b", 5.0),
-        (r"\bvega", 11.0),
-        (r"\bradeon", 12.0),
-    ):
+            return 16.0, "rx 400/500"
+        return _RX_TIER.get(m.group(2)[0], 38.0), "rx"
+    for pattern, score in _GPU_WORDS:
         if re.search(pattern, low):
             return score, pattern
     return None
+
+
+# --------------------------------------------------------------------------- #
+# Lookup
+# --------------------------------------------------------------------------- #
 
 
 def benchmark_score(kind: HardwareKind, name: str | None) -> BenchmarkMatch | None:
     """An approximate 0-100 score for ``name``, or ``None`` when it is not
     recognized (the scoring engine then treats the part as unknown).
 
-    Tier "exact": the model is listed. Tier "family": estimated from its family,
-    generation and power class. Never raises.
+    Tier "exact": the model is listed, by hand or in the PassMark dataset.
+    Tier "family": estimated from its family, generation and power class.
+    Never raises.
     """
     if not name or not name.strip():
         return None
-    low = re.sub(r"\s+", " ", re.sub(r"[()\u00ae\u2122]", " ", name.lower())).strip()
+    key = benchmark_key(kind, name)
+    if key:
+        keys = lookup_keys(kind, key)
+        manual = CPU_EXACT_SCORES if kind == "cpu" else GPU_EXACT_SCORES
+        for table in (manual, dataset().table(kind)):
+            hit = next((k for k in keys if k in table), None)
+            if hit is not None:
+                return BenchmarkMatch(score=float(table[hit]), matched_key=hit, tier="exact")
 
-    exact = CPU_EXACT_SCORES if kind == "cpu" else GPU_EXACT_SCORES
-    key = _cpu_key(low) if kind == "cpu" else _gpu_key(low)
-    if key is not None and key in exact:
-        return BenchmarkMatch(score=exact[key], matched_key=key, tier="exact")
-
+    low = re.sub(r"\s+", " ", re.sub(r"[()]", " ", _clean(name))).strip()
     estimate = _estimate_cpu(low) if kind == "cpu" else _estimate_gpu(low)
     if estimate is None:
         return None

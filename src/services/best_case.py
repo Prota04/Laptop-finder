@@ -29,8 +29,9 @@ from src.services.scoring_engine import ScoringEngine
 
 __all__ = ["INTEGRATED_GPU_CEILING", "ProfileBar", "best_case", "could_be_a_deal"]
 
-#: The most an integrated GPU scores here: the best in the offline table
-#: (AMD Radeon 890M) is 40; the rest is room for live benchmark scores.
+#: The most an integrated GPU scores here: the best the app names (AMD
+#: Radeon 890M) scores 35.7 in data/benchmarks.json; the rest is room for
+#: newer parts.
 INTEGRATED_GPU_CEILING = 50.0
 TOP_SCORE = 100.0
 

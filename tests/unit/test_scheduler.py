@@ -472,7 +472,7 @@ def test_the_table_provider_says_where_scores_come_from():
         return make_listing(cpu_name=cpu, gpu_name=gpu)
 
     assert provider.provenance(listing("Intel Core i5-8250U")) == "offline_table"   # listed
-    assert provider.provenance(listing("Intel Core i5-1334U")) == "heuristic"       # estimated
+    assert provider.provenance(listing("Intel Core i5 11th Gen")) == "heuristic"    # estimated
     assert provider.provenance(listing("Intel Core i5-8250U", "Intel Core i5-1334U Graphics")) in (
         "offline_table", "heuristic")
     assert provider.provenance(listing("Mystery Chip 9000")) == "none"

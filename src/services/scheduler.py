@@ -25,9 +25,10 @@ Integration notes (kept minimal on purpose)
 -------------------------------------------
 * Identity is the composite ``(source, listing_id)`` key from Module 2.
 * Price drops are detected on EUR-normalized prices.
-* CPU and GPU scores come from the built-in benchmark table
-  (:mod:`src.services.hardware_benchmarks`); a part it does not know is
-  scored as unknown, with reduced confidence.
+* CPU and GPU scores come from the offline benchmark data
+  (:mod:`src.services.hardware_benchmarks`: PassMark's lists, hand-set
+  figures and estimates); a part it does not know is scored as unknown,
+  with reduced confidence.
 * Active listings from earlier runs are scored again along with the fetched
   ones, so edited profiles and ageing listings show up in their scores
   (PRD §15). Only fetched listings can trigger a notification.
@@ -273,7 +274,7 @@ class _SourceBatch:
 
 
 class _HardwareScores:
-    """Answers the scoring engine from the built-in benchmark table
+    """Answers the scoring engine from the offline benchmark data
     (:mod:`src.services.hardware_benchmarks`), remembering each answer.
 
     Never raises: a name the table does not know reads as ``None`` and the

@@ -5,7 +5,7 @@ Automated laptop deal tracker for the Bosnian market (extensible to others).
 ## 1. Overview
 
 This application continuously monitors classified-listing sources for used and
-refurbished laptops, scores their hardware from a **built-in benchmark table**,
+refurbished laptops, scores their hardware from **PassMark benchmarks kept offline**,
 ranks every listing with a **weighted scoring engine** per search profile,
 persists everything in **SQLite**, alerts you through **Telegram / console**
 notifications when a genuine deal appears, and serves a **FastAPI web
@@ -14,7 +14,7 @@ dashboard** for browsing deals and run logs and editing profiles and settings.
 Key features:
 
 - **Multi-source monitoring** — pluggable adapter pattern (`BaseSourceAdapter`); OLX.ba live today, more sources scaffolded.
-- **Hardware benchmarks** — CPU and GPU scores from a built-in table of common laptop parts, with estimates from the family, generation and power class for the rest. No lookups on other sites.
+- **Hardware benchmarks** — CPU and GPU scores from PassMark's lists, saved in `data/benchmarks.json` and scaled for laptops, with estimates from the family, generation and power class for the rest. No lookups on other sites during a check.
 - **Weighted scoring engine** — pure-function scoring with per-profile weights (price value, CPU/GPU scores, RAM, storage, condition, freshness, distance) plus confidence penalties for missing specs.
 - **Location** — pick where you are like on OLX (the whole country, a canton or region, or some places in one); keep only ads from there or also from a radius around it, and score nearer ads higher.
 - **SQLite persistence** — listings, parsed specs, scores, price history, notification history and run logs with versioned schema migrations.
@@ -271,11 +271,12 @@ travel or display-focused profile.
 
 ### How a listing is scored
 
-- **CPU and GPU scores** come from the benchmark table built into the app
-  (`src/services/hardware_benchmarks.py`, 0–100): about 240 listed models,
-  and for the rest an estimate from the family, generation and power class
-  (an i5 of a given generation, ×1.15 for an i7, ×1.2 for an H part …). A
-  part it doesn't recognise counts as unknown. The app used to ask
+- **CPU and GPU scores** (0–100) come from PassMark's CPU Mark and G3D Mark,
+  saved in `data/benchmarks.json` (about 5,800 CPUs and 2,800 GPUs; see
+  [Benchmark data](#benchmark-data)). A part that isn't listed gets an
+  estimate from its family, generation and power class (an i5 of a given
+  generation, ×1.1 for an i7, ×1.5 for an Intel H part …). A part it doesn't
+  recognise counts as unknown. The app used to ask
   NanoReview first, but its site refuses automated requests, so that was
   removed; the `nanoreview` section of an older config is ignored, and its
   `nanoreview_cpu_score` / `nanoreview_gpu_score` weights and
@@ -296,6 +297,56 @@ travel or display-focused profile.
   counts as DDR4), then speed against that type's usual speed (±2.5 at most).
 - Each run reads the specs of listings saved by earlier runs again from their
   stored text, so better spec reading reaches them too.
+
+#### Benchmark data
+
+`data/benchmarks.json` holds PassMark's two lists, scaled for laptops. The
+Ryzen AI 9 HX 370 (CPUs) and the RTX 4090 Laptop GPU score 100, faster parts
+stay at 100, and the rest follow `100 × (PassMark score / ceiling)^0.85`. The
+curve spreads the mid-range chips most ads have across the middle of the
+scale: i5-8350U 22.6, i5-1135G7 32.4, i5-1235U 41.4, Ryzen 5 5600H 52.3,
+Ryzen 7 8845HS 83.4; Iris Xe 13.6, GTX 1650 laptop 31.6, RTX 4060 laptop
+68.5.
+
+A score is looked up in this order:
+
+1. `CPU_EXACT_SCORES` / `GPU_EXACT_SCORES` in
+   `src/services/hardware_benchmarks.py`: figures set by hand. They win over
+   the file. Today they hold what PassMark doesn't list: Apple's GPUs, Radeon
+   Vega 7, and graphics named without a model ("AMD Radeon Graphics").
+2. `data/benchmarks.json`. A GPU in a laptop ad is matched to PassMark's
+   laptop entry ("RTX 4060 Laptop GPU", "GTX 1650 (Mobile)") before the
+   desktop card, and to the low-power Max-Q build last.
+3. The estimate above.
+
+Both 1 and 2 count as listed models (−5 confidence). On December 2026 data,
+86% of the active ads that name a CPU got a listed one and nearly all the
+rest name no model number ("Core i7", "Ryzen 5"); 95% of the GPUs were
+listed, and the rest is the MacBook Neo's GPU, which nobody has a figure for
+yet.
+
+To refresh the file (PassMark adds new parts every week):
+
+```bash
+python scripts/update_benchmarks.py
+```
+
+```bash
+python scripts/update_benchmarks.py --dry-run
+```
+
+```bash
+python scripts/update_benchmarks.py --from-html cpu_list.html gpu_list.html
+```
+
+The first fetches both lists and writes the file, `--dry-run` only reports,
+and `--from-html` reads copies of the two pages saved from a browser. A run
+makes two requests, 5 seconds apart, with the app's user agent, and prints
+the scores of a few common chips so you can check the scale. The file is
+replaced only when both lists were read in full: an HTTP error, a blocked
+request, or fewer than 1,000 CPUs or 500 GPUs leaves it as it was. Commit
+the new file. Without it the app still runs, with every score estimated (the
+log says so).
 
 ### Notifications
 
@@ -413,7 +464,7 @@ pick the location the way OLX's location menu does:
 On the deals page a choice is saved at once. Ads outside the location are never
 scored, so they never reach the deals list. Saving a location there therefore
 scores the stored ads again straight away, without fetching anything. Hardware
-scores come from the cache and the offline table. If a check is running, this
+scores come from the cache and the benchmark data. If a check is running, this
 waits until it ends. You stay on the same filters. The new location applies to
 alerts and the digest too.
 
@@ -485,7 +536,7 @@ reload, since the page's data is from before the check.
 | `/pipeline/run` (POST) | The **Run Check** button: starts one pipeline run in the background and returns to the page, which shows its progress. Refused while a check runs. |
 | `/pipeline/status` | JSON: whether a check is running, its progress, how the last one ended and the status strip's values. The page asks every second during a check, every 15 seconds otherwise. |
 
-CPU and GPU scores are marked `~`: they come from the built-in benchmark table, whose figures are approximations.
+CPU and GPU scores are marked `~`: they come from PassMark's lists or an estimate, whose figures are approximations.
 
 ## 7. Architecture Overview
 
@@ -510,9 +561,9 @@ sources/adapters ──► parser / spec normalizer ──► benchmark table �
   of the whole marketplace is marked expired. After a partial fetch, or one
   that read only part of it (always the case with a price range), only
   listings unseen for 7 days are.
-- **Built-in benchmarks** — hardware scores come from a table in the code
-  (`hardware_benchmarks.py`), so scoring needs no network and is the same
-  in every check.
+- **Offline benchmarks** — hardware scores come from `data/benchmarks.json`,
+  refreshed by hand with `scripts/update_benchmarks.py`, so scoring needs no
+  network and is the same in every check.
 - **Pydantic config validation** — `src/config.py` aggregates *all* schema and
   semantic errors (unknown fields, bad weight sums, etc.) into one
   `ConfigError` before anything runs.
@@ -584,7 +635,11 @@ storage uses `tmp_path` SQLite databases, and schedulers use fake clocks.
 ├── requirements.txt
 ├── pytest.ini
 ├── docs/PRD.md                 # Product requirements document
-├── data/                       # SQLite database (deals.db) — created at runtime
+├── data/
+│   ├── benchmarks.json         # PassMark CPU/GPU scores, 0–100 (committed)
+│   └── deals.db                # SQLite database — created at runtime
+├── scripts/
+│   └── update_benchmarks.py    # Rebuild data/benchmarks.json from PassMark's lists
 ├── src/
 │   ├── config.py               # Pydantic config loading/validation
 │   ├── models/                 # Domain models (listing, profile, score)
@@ -597,7 +652,7 @@ storage uses `tmp_path` SQLite databases, and schedulers use fake clocks.
 │   │   ├── spec_normalizer.py  # Unit/format normalization
 │   │   ├── laptop_models.py    # Laptop models and part numbers named in an ad
 │   │   ├── model_inference.py  # CPU/GPU taken from other ads for the same laptop
-│   │   ├── hardware_benchmarks.py        # Built-in CPU/GPU benchmark table
+│   │   ├── hardware_benchmarks.py        # CPU/GPU scores: hand-set figures, benchmarks.json, estimates
 │   │   ├── scoring_engine.py   # Pure weighted scoring + explanations
 │   │   ├── profile_presets.py  # Premade profiles + the "help me choose" survey
 │   │   ├── notification_service.py        # Console/Telegram dispatch + dedupe
@@ -618,6 +673,7 @@ storage uses `tmp_path` SQLite databases, and schedulers use fake clocks.
     ├── conftest.py
     ├── fakes/                  # Scheduler/notification test doubles
     ├── fixtures/olx/           # Saved HTML pages for adapter tests
+    ├── fixtures/benchmarks/    # Trimmed PassMark list pages for the sync script's tests
     ├── unit/                   # Per-module test suites (config … web)
     └── integration/
 ```
@@ -627,7 +683,9 @@ storage uses `tmp_path` SQLite databases, and schedulers use fake clocks.
 | Problem | Fix |
 |---|---|
 | `No module named pytest` (or fastapi/httpx) | You're outside the venv or skipped install: `source .venv/bin/activate && pip install -r requirements.txt` |
-| A CPU or GPU shows "—" for its score | The benchmark table doesn't recognise it (the deal page says so). Add the model to `CPU_EXACT_SCORES` / `GPU_EXACT_SCORES` in `src/services/hardware_benchmarks.py`. |
+| A CPU or GPU shows "—" for its score | Neither PassMark's lists nor the estimates know it (the deal page says so). If PassMark has listed it since, run `python scripts/update_benchmarks.py`. Otherwise add it to `CPU_EXACT_SCORES` / `GPU_EXACT_SCORES` in `src/services/hardware_benchmarks.py`, under the key `benchmark_key()` gives its name (`"Apple M1 GPU"` → `"apple m1"`). A figure there also overrides a wrong one from PassMark. |
+| `benchmark dataset … not found` (or `unreadable`) in the logs | `data/benchmarks.json` is missing or damaged, so every hardware score is an estimate. Restore it with `git checkout data/benchmarks.json`, or rebuild it with `python scripts/update_benchmarks.py`. |
+| `update_benchmarks.py` says `answered HTTP 403` or `only N CPUs read` | PassMark refused the request or changed its page; the old file was kept. Try again later, or save the two list pages from a browser and pass them with `--from-html`. |
 | Telegram `HTTP 401 Unauthorized` | Bad/expired bot token. Re-check `TELEGRAM_BOT_TOKEN` (`python -c "import os;print(os.environ.get('TELEGRAM_BOT_TOKEN'))"`), and confirm the bot was messaged once so `TELEGRAM_CHAT_ID` is valid. Delivery falls back to console meanwhile. |
 | "blocked during fetch" / "blocked the app" in the logs | OLX refused the automated request. The app does not get around this (PRD §3.1) and asks again after 6 hours or a restart. Ask OLX for permission or API access. |
 | Config error mentioning "weights must sum to a positive value" | Every active profile needs non-empty `weights` summing > 0 (intentional PRD §5.2 rule). |
