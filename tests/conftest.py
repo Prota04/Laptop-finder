@@ -14,7 +14,8 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-REPO_CONFIG = ROOT / "config.json"
+# A copy of the shipped config.json: the dashboard rewrites the live one.
+REPO_CONFIG = ROOT / "tests" / "fixtures" / "config.json"
 
 
 def _minimal_profiles() -> list[dict]:
@@ -70,6 +71,6 @@ def write_config(tmp_path):
 
 @pytest.fixture(scope="session")
 def repo_config_path() -> Path:
-    """Path to the real repository config.json (schema regression target)."""
-    assert REPO_CONFIG.is_file(), "repo config.json missing"
+    """Path to a copy of the shipped config.json (schema regression target)."""
+    assert REPO_CONFIG.is_file(), "tests/fixtures/config.json missing"
     return REPO_CONFIG

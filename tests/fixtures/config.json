@@ -1,0 +1,175 @@
+{
+  "app_name": "OLX Laptop Deal Tracker",
+  "version": "0.1.0",
+  "check_interval_minutes": 10,
+  "currency": "BAM",
+  "timezone": "Europe/Sarajevo",
+  "database": {
+    "path": "data/deals.db"
+  },
+  "logging": {
+    "level": "INFO",
+    "directory": "logs",
+    "console_output": true,
+    "max_recent_runs": 50
+  },
+  "sources": [
+    {
+      "name": "olx_ba",
+      "adapter_type": "olx",
+      "enabled": true,
+      "base_url": "https://www.olx.ba",
+      "category": "laptops",
+      "region": "BiH",
+      "currency": "BAM",
+      "target_shipping_country": "BA",
+      "international": false,
+      "max_pages": 3,
+      "older_pages_per_run": 2,
+      "request_timeout_seconds": 20.0,
+      "delay_between_requests_seconds": 5.0,
+      "respect_rate_limits": true,
+      "user_agent": "OLX-Laptop-Deal-Tracker/0.1 (personal use; low frequency)",
+      "retry": {
+        "max_retries": 3,
+        "backoff_seconds": [
+          10.0,
+          30.0,
+          60.0
+        ]
+      }
+    }
+  ],
+  "exchange_rates": {
+    "base_currency": "EUR",
+    "rates": {
+      "EUR": 1.0,
+      "BAM": 0.51129,
+      "USD": 0.92,
+      "GBP": 1.15
+    }
+  },
+  "customs": {
+    "enabled": true,
+    "destination_country": "BA",
+    "rates": {
+      "US": 0.1,
+      "UK": 0.1,
+      "CN": 0.15
+    },
+    "default_rate": 0.1,
+    "exempt_countries": [
+      "BA"
+    ]
+  },
+  "scoring": {
+    "default_profile": "Best Value Laptop",
+    "missing_spec_confidence_penalty": 0.15,
+    "unknown_hardware_confidence_penalty": 0.3,
+    "explanation_language": "en"
+  },
+  "notification": {
+    "enabled": true,
+    "minimum_score": 70.0,
+    "notify_only_new_listings": true,
+    "notify_price_drops": true,
+    "min_price_drop_percent": 5.0,
+    "max_notifications_per_run": 5,
+    "batch_notifications": false,
+    "cooldown_hours": 24.0,
+    "channels": [
+      "console"
+    ]
+  },
+  "location": {
+    "mode": "area",
+    "radius_km": 50.0
+  },
+  "profiles": [
+    {
+      "name": "Best Value Laptop",
+      "active": true,
+      "filters": {
+        "price_min": 1500.0,
+        "price_max": 2500.0,
+        "ram_min_gb": 16,
+        "storage_min_gb": 500,
+        "storage_type_required": "SSD",
+        "condition_allowed": [
+          "new",
+          "used",
+          "refurbished",
+          "unknown"
+        ],
+        "exclude_damaged": true,
+        "max_listing_age_hours": 240
+      },
+      "weights": {
+        "condition": 6.33,
+        "distance": 9.04,
+        "freshness": 0.0,
+        "cpu_score": 13.57,
+        "gpu_score": 17.18,
+        "price_value": 28.93,
+        "ram": 15.91,
+        "storage": 9.04
+      },
+      "mode": "best_value"
+    },
+    {
+      "name": "Gaming Budget",
+      "active": false,
+      "filters": {
+        "price_min": 400.0,
+        "price_max": 1100.0,
+        "ram_min_gb": 16,
+        "storage_min_gb": 512,
+        "storage_type_required": "SSD",
+        "dedicated_gpu_required": true,
+        "condition_allowed": [
+          "used",
+          "refurbished"
+        ],
+        "exclude_damaged": true,
+        "max_listing_age_hours": 72
+      },
+      "weights": {
+        "distance": 9.09,
+        "price_value": 27.27,
+        "cpu_score": 18.18,
+        "gpu_score": 31.82,
+        "ram": 4.55,
+        "storage": 4.55,
+        "condition": 4.55
+      },
+      "mode": "best_value"
+    },
+    {
+      "name": "Student Basic",
+      "active": false,
+      "filters": {
+        "price_min": 150.0,
+        "price_max": 500.0,
+        "ram_min_gb": 8,
+        "storage_min_gb": 128,
+        "storage_type_required": "SSD",
+        "condition_allowed": [
+          "new",
+          "used",
+          "refurbished"
+        ],
+        "exclude_damaged": true,
+        "max_listing_age_hours": 168
+      },
+      "weights": {
+        "distance": 9.09,
+        "price_value": 40.91,
+        "cpu_score": 22.73,
+        "ram": 9.09,
+        "storage": 9.09,
+        "condition": 9.09
+      },
+      "mode": "best_value"
+    }
+  ]
+}

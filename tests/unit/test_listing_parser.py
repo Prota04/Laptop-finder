@@ -21,8 +21,8 @@ from src.sources.base import RawListing
 
 
 @pytest.fixture(scope="module")
-def app() -> AppConfig:
-    return load_config()
+def app(repo_config_path) -> AppConfig:
+    return load_config(repo_config_path)
 
 
 @pytest.fixture(scope="module")
