@@ -14,8 +14,10 @@ usable price and a known CPU, of the log of the asking price on:
 * log2 of the RAM and of the storage size;
 * the condition: new, or refurbished, against used and the rest;
 * whether it is an Apple laptop, which keeps a brand premium;
-* for new ads, a slope of their own on CPU and GPU: shops price hardware
-  differently from private sellers.
+* whether the title names a budget line (Aspire, Vivobook, HP 250, V15...)
+  or a business or premium one (ThinkPad, EliteBook, ProBook, Yoga...);
+* for new ads, a slope of their own on CPU and GPU, and on the line: shops
+  price hardware differently from private sellers.
 
 Ads far off the first fit (parts, typos, placeholder prices) are left out of
 a second one. With fewer than :data:`MIN_ADS` ads to learn from there is no
@@ -25,14 +27,17 @@ On December 2026 data (2,396 ads) the fit explains about 80% of the spread
 in log prices, every group of ads (new or used, budget, gaming, Apple) comes
 out within a few percent of its market, and the typical miss is about ±24%.
 
-shortcut: in a low budget the few new ads all look like bargains (new
-laptops with the same CPU usually ask far more, and the screen or brand line
-is unseen); add those inputs once ads state them often enough.
+Without the line, new budget-line ads came out 12% under their market and
+new business ones 12% over it (3,943 ads, December 2026); with it, every
+line is within 2% and the typical miss fell from ±22% to ±20%. New ads in a
+low budget still rank high (12 of Programming's top 20): they ask well under
+new laptops of the same line and hardware, as far as titles tell.
 """
 
 from __future__ import annotations
 
 import math
+import re
 import statistics
 from dataclasses import dataclass
 from typing import Iterable, NamedTuple
@@ -81,8 +86,27 @@ def _is_apple(listing: Listing) -> bool:
     return cpu.startswith("apple") or "macbook" in listing.title.lower()
 
 
+_BUSINESS_RE = re.compile(
+    r"\b(?:thinkpad|thinkbook|elitebook|probook|zbook|omnibook|latitude|precision|xps|yoga"
+    r"|zenbook|spectre|surface)\b",
+    re.I,
+)
+#: "HP 15" and "HP 250 G9" are lines, "HP 15.6" a screen size.
+_BUDGET_RE = re.compile(
+    r"\b(?:aspire|extensa|vivobook|2[45][05]\s?r?\s*g\d{1,2}|v1[457]|hp\s*1[457](?![.,]\d))\b", re.I
+)
+
+
+def _lines(listing: Listing) -> tuple[float, float]:
+    """(budget line, business or premium line) named in the title, as 1.0 or 0.0."""
+    if _BUSINESS_RE.search(listing.title):
+        return 0.0, 1.0
+    return (1.0 if _BUDGET_RE.search(listing.title) else 0.0), 0.0
+
+
 def _row(listing: Listing, cpu: float, gpu: float, ram_gb: float, storage_gb: float) -> list[float]:
     new = 1.0 if listing.condition == "new" else 0.0
+    budget, business = _lines(listing)
     return [
         1.0,
         cpu,
@@ -92,8 +116,12 @@ def _row(listing: Listing, cpu: float, gpu: float, ram_gb: float, storage_gb: fl
         new,
         1.0 if listing.condition == "refurbished" else 0.0,
         1.0 if _is_apple(listing) else 0.0,
+        budget,
+        business,
         new * cpu,
         new * gpu,
+        new * budget,
+        new * business,
     ]
 
 

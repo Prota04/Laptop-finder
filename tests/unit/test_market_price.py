@@ -17,20 +17,27 @@ from tests.unit.test_scoring_engine import FakeProvider, make_listing, make_prof
 EUR_PER_BAM = 1 / 1.95583
 
 
-def rule_eur(cpu: float, gpu: float, ram: int, disk: int, *, new: bool = False, apple: bool = False) -> float:
+#: Titles of each laptop line, and what the made-up market adds to the log price.
+LINES = {None: ("Lenovo IdeaPad", 0.0), "budget": ("Acer Aspire 3", -0.25),
+         "business": ("Lenovo ThinkPad T14", 0.2)}
+
+
+def rule_eur(cpu: float, gpu: float, ram: int, disk: int, *, new: bool = False, apple: bool = False,
+             line: str | None = None) -> float:
     """The made-up market: what an ad with this hardware asks, in EUR."""
     log = 4.0 + 0.015 * cpu + 0.01 * gpu + 0.17 * math.log2(ram) + 0.065 * math.log2(disk)
-    return math.exp(log + (0.5 if new else 0.0) + (0.3 if apple else 0.0))
+    return math.exp(log + (0.5 if new else 0.0) + (0.3 if apple else 0.0) + LINES[line][1])
 
 
 def ad(listing_id: str, cpu: float, gpu: float = 10, ram: int = 16, disk: int = 512, *,
-       new: bool = False, apple: bool = False, price_eur: float | None = None, **kw):
+       new: bool = False, apple: bool = False, line: str | None = None,
+       price_eur: float | None = None, **kw):
     """An ad with this hardware (its CPU and GPU named after their scores), at
     ``price_eur`` or, by default, the market's price."""
     if price_eur is None:
-        price_eur = rule_eur(cpu, gpu, ram, disk, new=new, apple=apple)
+        price_eur = rule_eur(cpu, gpu, ram, disk, new=new, apple=apple, line=line)
     return make_listing(
-        listing_id, "Apple MacBook Air" if apple else "Lenovo IdeaPad",
+        listing_id, "Apple MacBook Air" if apple else LINES[line][0],
         price_bam=price_eur / EUR_PER_BAM, cpu_name=f"cpu {cpu:g}", gpu_name=f"gpu {gpu:g}",
         ram_gb=ram, storage_gb=disk, condition="new" if new else "used", **kw,
     )
@@ -54,8 +61,9 @@ def the_market(n: int = 400, *, seed: int = 1, noise: float = 0.2) -> list:
         cpu, gpu = round(rng.uniform(10, 90), 1), rng.choice([8, 10, 14, 30, 50])
         ram, disk = rng.choice([8, 16, 32]), rng.choice([256, 512, 1024])
         new, apple = rng.random() < 0.4, rng.random() < 0.1
-        price = rule_eur(cpu, gpu, ram, disk, new=new, apple=apple) * math.exp(rng.gauss(0, noise))
-        ads.append(ad(f"M{i}", cpu, gpu, ram, disk, new=new, apple=apple, price_eur=price))
+        line = None if apple else rng.choice([None, "budget", "business"])
+        price = rule_eur(cpu, gpu, ram, disk, new=new, apple=apple, line=line) * math.exp(rng.gauss(0, noise))
+        ads.append(ad(f"M{i}", cpu, gpu, ram, disk, new=new, apple=apple, line=line, price_eur=price))
     return ads
 
 
@@ -86,18 +94,38 @@ def expected(market: MarketPrices, cpu, gpu=10, ram=16, disk=512, **kw) -> float
 
 class TestFit:
     @pytest.mark.parametrize(
-        ("cpu", "gpu", "ram", "disk", "new", "apple"),
+        ("cpu", "gpu", "ram", "disk", "new", "apple", "line"),
         [
-            (25, 8, 8, 256, False, False),
-            (50, 14, 16, 512, False, False),
-            (80, 50, 32, 1024, False, False),
-            (50, 14, 16, 512, True, False),
-            (50, 14, 16, 512, False, True),
+            (25, 8, 8, 256, False, False, None),
+            (50, 14, 16, 512, False, False, None),
+            (80, 50, 32, 1024, False, False, None),
+            (50, 14, 16, 512, True, False, None),
+            (50, 14, 16, 512, False, True, None),
+            (50, 14, 16, 512, False, False, "budget"),
+            (50, 14, 16, 512, True, False, "budget"),
+            (50, 14, 16, 512, True, False, "business"),
         ],
     )
-    def test_learns_what_the_hardware_is_worth(self, market, cpu, gpu, ram, disk, new, apple):
-        truth = rule_eur(cpu, gpu, ram, disk, new=new, apple=apple)
-        assert expected(market, cpu, gpu, ram, disk, new=new, apple=apple) == pytest.approx(truth, rel=0.08)
+    def test_learns_what_the_hardware_is_worth(self, market, cpu, gpu, ram, disk, new, apple, line):
+        truth = rule_eur(cpu, gpu, ram, disk, new=new, apple=apple, line=line)
+        got = expected(market, cpu, gpu, ram, disk, new=new, apple=apple, line=line)
+        assert got == pytest.approx(truth, rel=0.08)
+
+    @pytest.mark.parametrize(
+        ("title", "lines"),
+        [
+            ("Laptop HP 255 G10 R5-7530U 16GB 512GB", (1.0, 0.0)),
+            ("HP 15-fd0127dx i5", (1.0, 0.0)),
+            ("ASUS Vivobook 15, Core 5, 16/512 GB", (1.0, 0.0)),
+            ("Lenovo V15 G4 AMN Ryzen 5", (1.0, 0.0)),
+            ("Lenovo ThinkPad L13 Yoga Gen 3", (0.0, 1.0)),
+            ("HP ProBook 450 G10 15.6", (0.0, 1.0)),
+            ("HP 15.6\" i7-1165G7 16GB", (0.0, 0.0)),  # a screen size, not the HP 15 line
+            ("Lenovo IdeaPad Slim 3", (0.0, 0.0)),
+        ],
+    )
+    def test_reads_the_laptop_line_from_the_title(self, title, lines):
+        assert mp._lines(ad("X", 50).model_copy(update={"title": title})) == lines
 
     def test_its_typical_miss_is_the_markets(self, market):
         assert market.typical_miss == pytest.approx(0.2, abs=0.03)
