@@ -140,6 +140,9 @@ async def _amain(args: argparse.Namespace) -> int:  # pragma: no cover - manual 
             sched.shutdown(wait=False)
         return 0
     finally:
+        # A check still running (from the loop or the dashboard) records that
+        # it was stopped while the database is still open.
+        await scheduler.stop()
         storage.close()
 
 

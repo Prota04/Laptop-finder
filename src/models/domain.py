@@ -331,7 +331,7 @@ class RunLogEntry(BaseModel):
 
     started_at: datetime
     finished_at: datetime | None = None
-    status: Literal["running", "success", "partial", "failed", "blocked"] = "running"
+    status: Literal["running", "success", "partial", "failed", "blocked", "interrupted"] = "running"
     listings_fetched: int = 0
     listings_new: int = 0
     price_changes: int = 0

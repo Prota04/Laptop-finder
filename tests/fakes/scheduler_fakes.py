@@ -160,6 +160,7 @@ class DictStorage:
         self.scores: list[Any] = []
         self.run_logs: list[Any] = []
         self.notified: set[str] = set()
+        self.unalerted: set[tuple[str, str]] = set()
         self.upsert_calls = 0
 
     def upsert_listing(self, listing: Listing) -> str:
@@ -178,8 +179,16 @@ class DictStorage:
             "listing": listing,
         }
         outcome = "new" if key not in self.listings else "updated"
+        if outcome == "new":
+            self.unalerted.add(key)
         self.listings[key] = row
         return outcome
+
+    def unalerted_listings(self) -> set[tuple[str, str]]:
+        return set(self.unalerted)
+
+    def clear_unalerted(self, keys: Any) -> None:
+        self.unalerted -= set(keys)
 
     def get_listing(self, listing_id: str, source: str | None = None) -> dict | None:
         if source is not None:

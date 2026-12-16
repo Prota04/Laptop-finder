@@ -143,10 +143,13 @@ after they were last seen. The scan position is kept in the database, so
 `--run-now` runs continue it too.
 
 A check reads the pages of the ads it sees for the first time before scoring,
-since an ad can only be alerted as new in that check. It sends its alerts, and
-only then spends what is left of the time on the pages of ads stored earlier.
-Those cannot make an alert in this check, so they no longer hold the alerts
-up. Their specs are saved, and the next check scores them. Until every
+since an ad can only be alerted as new in that check. (An ad stays new until a
+check gets through its alerts: if the app is closed during a check, the next
+one reads the pages of the ads it had saved first and alerts them as new.) It
+sends its alerts, and only then spends what is left of the time on the pages
+of ads stored earlier. Those cannot make an alert in this check, so they no
+longer hold the alerts up. Their specs are saved, and the next check scores
+them. Until every
 in-budget ad stored earlier has been read, a check spends up to a minute on
 ad pages; after that it reads only the pages of new ads. The CPU and GPU are
 taken from the most specific place that names them: the title, then the
@@ -587,7 +590,8 @@ python main.py --with-web
 ```
 
 Useful flags: `--config path/to/config.json`, `--host`, `--port`. Stop any
-long-running mode with `Ctrl+C`.
+long-running mode with `Ctrl+C`. A check still running then stops at once and
+is logged as `interrupted`; the next check treats the ads it saved as new.
 
 Run one of the long-running modes at a time. A check started while another
 process is checking the same database is skipped (a lock file next to the
@@ -628,7 +632,7 @@ reload, since the page's data is from before the check.
 | `/profiles` | Active and inactive search profiles: mode, alert score, filters and each weight's share. |
 | `/profiles/choose` | **Help me choose** — a three-question survey (use, budget, priority) that suggests premade profiles fitted to the answers. Query params: `use`, `budget`, `priority`. |
 | `/profiles/premade` | Every premade profile, marked when you already have one by that name. **Add and turn on** (POST `/profiles/premade/add`) copies one into the config; **Customize** opens it in the profile editor (`/settings/profiles/new?preset=…`). |
-| `/logs` | Recent runs with their status (`success`, `partial`, `failed`, …) and the warnings and errors each one reported. |
+| `/logs` | Recent runs with their status (`success`, `partial`, `interrupted`, `failed`, …) and the warnings and errors each one reported. |
 | `/settings` | Summary of sources and notification thresholds. |
 | `/settings/profiles`, `/settings/general` | Editors for search profiles and general settings (check interval, alert thresholds, deal digest, location). The digest section shows when the next digest goes and when the last one went. Saved changes reach the running scheduler without a restart. |
 | `/pipeline/run` (POST) | The **Run Check** button: starts one pipeline run in the background and returns to the page, which shows its progress. Refused while a check runs. |
