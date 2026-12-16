@@ -221,6 +221,8 @@ GPU_EXACT_SCORES: dict[str, float] = {
     "apple m5": 40.7,
     "apple m5 pro": 56.6,
     "apple m5 max": 70.7,
+    # The M5's figure x (Geekbench Metal M6 89,357 / M5 72,805) ^ 0.85, the scale's exponent.
+    "apple m6": 48.4,
     # --- integrated graphics named without a model, and Vega 7 ---
     "amd radeon": 10.9,
     "amd radeon vega": 10.1,

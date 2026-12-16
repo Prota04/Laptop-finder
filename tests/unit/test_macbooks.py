@@ -66,6 +66,12 @@ def test_no_answer_when_the_ad_may_be_for_an_intel_macbook_or_none(title):
     assert specs_for(title) is None
 
 
-def test_every_chip_but_the_newest_is_one_the_app_knows():
+def test_every_chip_is_one_the_app_knows():
     unknown = {chip for m in MACBOOKS for chip in m.chips if not sn.normalize_cpu(f"Apple {chip}").model}
-    assert unknown == {"M6"}  # the spec reader does not know the M6 yet
+    assert unknown == set()
+
+
+def test_the_m6_names_its_macbook_pro():
+    answer, name = specs_for("Apple MacBook Pro 14 M6 12C-CPU 12C-GPU 16GB 1TB 96W,us")
+    assert name == "MacBook Pro (14-inch, M6)"
+    assert (answer.cpu, answer.screen_inches, answer.facts["weight"]) == ("Apple M6", 14.2, "1.55 kg")

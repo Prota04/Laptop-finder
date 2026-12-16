@@ -159,7 +159,7 @@ _RYZEN_3DIGIT_RE = re.compile(
     r"(?!\s*(?:ssd|hdd|nvme))"
 )
 _APPLE_RE = re.compile(
-    r"(?<![a-z0-9.])m([1-5])(?:[\s\-](pro|max|ultra))?(?![a-z0-9])(?!\s*(?:ssd|nvme|sata|pcie|disk))"
+    r"(?<![a-z0-9.])m([1-6])(?:[\s\-](pro|max|ultra))?(?![a-z0-9])(?!\s*(?:ssd|nvme|sata|pcie|disk))"
 )
 #: The iPhone chips in the MacBook Neo: "A18 Pro", "Apple A18".
 _APPLE_A_RE = re.compile(r"(?<![a-z0-9.])(apple[\s\-]*)?a(1[89])(?:[\s\-]*(pro))?(?![a-z0-9])")

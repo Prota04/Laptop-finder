@@ -8,7 +8,6 @@ None open.
 
 ## 2. Deal quality
 
-- [ ] The spec reader does not know Apple's M6 (the November 2026 MacBook Pro 14): add it to the CPU names (`_APPLE_RE` in `src/services/spec_normalizer.py`) and a score to the benchmark table. The MacBook table already has the model.
 - [ ] Many listings have an unknown CPU. Find it for all, or almost all, of them:
   - [x] from the listing itself (title);
   - [x] from the "karakteristike" (characteristics) tab or the description of the ad, which often name the CPU when the title doesn't;
@@ -63,6 +62,7 @@ None open.
 - [x] Decide whom to trust when the maker's catalog and the ad disagree. (In a December 2026 sample of 126 codes they disagreed on the memory size in 11 of 84 ads and the storage in 10 of 75, the ad saying more in 7 and 9 of them: mostly shops that upgraded the laptop and say so ("CW5W8EAW/16GB", "C86LSET/1TB"). So more memory or storage in the ad is an upgrade: the ad's counts, at a quarter of the confidence a missing part costs, as they still disagree. Less, and any other part they disagree on, is still the worse of the two at half the confidence a missing part costs: CPU 2 of 73 (near-identical chips), graphics and memory type never; the screen, 5 of 76 each the ad misread, is the maker's. On the live database copy, its 16 upgrades (7 memory, 9 storage) cost 3.75 points each instead of 7.5. Each check logs the counts.)
 - [x] Add Apple MacBooks, as the catalogs cover only HP, ASUS, Lenovo and Acer. (Every Apple-silicon model, `src/services/macbooks.py`, from Apple's tech specs and Wikipedia's tables: the model is told from Air, Pro or Neo, the chip, the size and the year, and what all the models that fit share is used. A "MacBook Neo" now takes its A18 Pro and 8 GB as known rather than assumed. Intel MacBooks are left out: one model came with several CPUs.)
 - [x] Find the GPU the same way as the CPU (see 2. Deal quality). (Title, characteristics and description: done. The laptop model: a dedicated GPU from other ads for the same exact code, built-in graphics from the CPU taken from other ads.)
+- [x] Teach the spec reader Apple's M6 (the November 2026 MacBook Pro 14). (`_APPLE_RE` in `src/services/spec_normalizer.py`. PassMark already listed its CPU: 35,687 over 107 samples, above the Ryzen AI 9 HX 370, so 100. Its GPU, which PassMark doesn't list, is 48.4: the M5's 40.7 moved by Geekbench's Metal averages, M6 89,357 against M5 72,805 (+23%; single reviews say 18–34%). In December 2026 two stored ads named it, the MacBook Pro 14 and a Mac mini; neither had a CPU before.)
 
 ### Profiles
 
