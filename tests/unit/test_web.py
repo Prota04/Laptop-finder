@@ -862,9 +862,10 @@ def _second_deal(storage: Storage, *, title: str = "ASUS TUF Gaming RTX 3050 16G
         ({"graphics": "integrated"}, [TITLE], ["ASUS TUF"]),
         ({"ram": "gt32"}, [], [TITLE, "ASUS TUF"]),
         ({"ram": "24-32"}, ["ASUS TUF"], [TITLE]),
-        ({"storage": "512"}, [TITLE], ["ASUS TUF"]),
-        ({"storage": "1tb"}, ["ASUS TUF"], [TITLE]),
-        ({"storage": "lt512"}, [], [TITLE, "ASUS TUF"]),
+        ({"storage_max": "512"}, [TITLE], ["ASUS TUF"]),
+        ({"storage_min": "600", "storage_max": ""}, ["ASUS TUF"], [TITLE]),
+        ({"storage_min": "500", "storage_max": "1000"}, [TITLE, "ASUS TUF"], []),  # 1000 takes in 1024
+        ({"storage_max": "256"}, [], [TITLE, "ASUS TUF"]),
         ({"condition": "used"}, [TITLE], ["ASUS TUF"]),
         ({"price_max": "1000"}, [TITLE], ["ASUS TUF"]),
         ({"price_min": "1000", "price_max": ""}, ["ASUS TUF"], [TITLE]),
@@ -902,7 +903,6 @@ async def test_facet_counts_ignore_their_own_choice(client, storage):
     assert count("graphics", "integrated") == 1  # the used ThinkPad
     assert count("graphics", "dedicated") == 0   # no used gaming laptop
     assert count("condition", "new") == 1        # the new gaming laptop, dedicated GPU
-    assert count("storage", "512") == 0 and count("storage", "1tb") == 0  # the used ThinkPad is integrated
     assert "Hides 0 with confidence under 60%" in r.text  # the unsure laptop is not in this slice
 
 
@@ -923,13 +923,14 @@ async def test_active_filters_show_as_removable_chips(client):
     from bs4 import BeautifulSoup
 
     r = await client.get("/deals", params=[
-        ("graphics", "integrated"), ("ram", "12-16"), ("storage", "512"), ("confident", "1"),
+        ("graphics", "integrated"), ("ram", "12-16"), ("storage_min", "512"), ("storage_max", "1024"),
+        ("confident", "1"),
     ])
     chips = {a.text.replace("×", "").replace("remove", "").strip(): a["href"]
              for a in BeautifulSoup(r.text, "lxml").select("a.chip")}
-    assert set(chips) == {"Confident only", "Integrated", "12–16 GB", "About 512 GB"}
+    assert set(chips) == {"Confident only", "Integrated", "12–16 GB", "Storage 512 GB–1 TB"}
     assert "graphics=" not in chips["Integrated"] and "ram=12-16" in chips["Integrated"]
-    assert "storage=" not in chips["About 512 GB"] and "storage=512" in chips["Integrated"]
+    assert "storage_m" not in chips["Storage 512 GB–1 TB"] and "storage_min=512" in chips["Integrated"]
     assert "Filters (Active: 4)" in r.text
 
 

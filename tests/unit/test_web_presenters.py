@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from src.web.catalog import CatalogQuery, graphics_kind, ram_bucket, storage_bucket
+from src.web.catalog import CatalogQuery, graphics_kind, ram_bucket
 from src.web.deal_queries import storage_size
 from src.web.presenters import (
     confidence_level,
@@ -160,13 +160,6 @@ def test_ram_bucket(gb, bucket):
     assert ram_bucket(gb) == bucket
 
 
-@pytest.mark.parametrize("gb, bucket", [(None, "unknown"), (0, "unknown"), (128, "lt512"), (256, "lt512"),
-                                        (320, "lt512"), (480, "512"), (500, "512"), (512, "512"),
-                                        (1000, "1tb"), (1024, "1tb"), (1536, "gt1tb"), (2048, "gt1tb")])
-def test_storage_bucket(gb, bucket):
-    assert storage_bucket(gb) == bucket
-
-
 @pytest.mark.parametrize(
     "gpu, kind",
     [
@@ -186,17 +179,19 @@ class TestCatalogQuery:
         q = CatalogQuery.from_params(
             [("ram", "le8"), ("ram", "gt32"), ("graphics", "dedicated"), ("condition", "used"),
              ("price_min", "500"), ("price_max", ""), ("min_score", "60.5"), ("age", "3"),
-             ("confident", "1"), ("q", "  thinkpad "), ("profile_name", "Gaming")]
+             ("confident", "1"), ("q", "  thinkpad "), ("profile_name", "Gaming"), ("storage_max", "1024")]
         )
         assert q.ram == {"le8", "gt32"} and q.graphics == {"dedicated"} and q.condition == {"used"}
         assert (q.price_min, q.price_max, q.min_score) == (500.0, None, 60.5)
+        assert (q.storage_min, q.storage_max) == (None, 1024.0)
         assert q.max_age_days == 3 and q.confident_only and q.text == "thinkpad"
         assert q.profile_name == "Gaming"
-        assert q.active_filters == 9  # price counts once although only its minimum is set
+        assert q.active_filters == 10  # a range counts once although only one bound is set
 
     def test_ignores_unknown_and_malformed_values(self):
         q = CatalogQuery.from_params(
-            [("ram", "huge"), ("graphics", "<b>"), ("price_min", "cheap"), ("age", "99"), ("confident", "yes")]
+            [("ram", "huge"), ("graphics", "<b>"), ("price_min", "cheap"), ("storage_min", "1tb"), ("age", "99"),
+             ("confident", "yes")]
         )
         assert q == CatalogQuery()
         assert q.active_filters == 0
