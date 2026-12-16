@@ -1,0 +1,53 @@
+{
+ "Status": {
+  "Code": "S-0001",
+  "Message": "Transaction completed successfully"
+ },
+ "Body": {
+  "SearchString": "B4HN8UA",
+  "ProductBOM": [
+   {
+    "KeywordName": "AC Adapter",
+    "ProductName": "HP 15.6 inch Laptop PC 15-fd0000 (B1PW0AV)",
+    "ProductNumber": "B4HN8UA",
+    "EnhancedDescription": "SKO-45W ADPTR NPFC SMART RC 4.5mm NSLIM"
+   },
+   {
+    "KeywordName": "Battery - Internal",
+    "ProductName": "HP 15.6 inch Laptop PC 15-fd0000 (B1PW0AV)",
+    "ProductNumber": "B4HN8UA",
+    "EnhancedDescription": "BATTERY 3C41Wh 3.75Ah AE03041XL-PL"
+   },
+   {
+    "KeywordName": "Display",
+    "ProductName": "HP 15.6 inch Laptop PC 15-fd0000 (B1PW0AV)",
+    "ProductNumber": "B4HN8UA",
+    "EnhancedDescription": "RAW PANEL TOP 15.6 FHD BV UWVA 300"
+   },
+   {
+    "KeywordName": "Display",
+    "ProductName": "HP 15.6 inch Laptop PC 15-fd0000 (B1PW0AV)",
+    "ProductNumber": "B4HN8UA",
+    "EnhancedDescription": "RAW PANEL TOP 15.6 FHD AG UWVA 300"
+   },
+   {
+    "KeywordName": "Memory (DIMM)",
+    "ProductName": "HP 15.6 inch Laptop PC 15-fd0000 (B1PW0AV)",
+    "ProductNumber": "B4HN8UA",
+    "EnhancedDescription": "MEMORY 8GB 3200MHz 1.2v DDR4 SHARED"
+   },
+   {
+    "KeywordName": "Plastics Kit",
+    "ProductName": "HP 15.6 inch Laptop PC 15-fd0000 (B1PW0AV)",
+    "ProductNumber": "B4HN8UA",
+    "EnhancedDescription": "BASE ENCLOSURE NSV WITH RUBBER FEET"
+   },
+   {
+    "KeywordName": "Unknown Keyword",
+    "ProductName": "HP 15.6 inch Laptop PC 15-fd0000 (B1PW0AV)",
+    "ProductNumber": "B4HN8UA",
+    "EnhancedDescription": "SKO-SODIMM 8GB DDR5 5600 1.1v PRC"
+   }
+  ]
+ }
+}

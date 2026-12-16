@@ -1,0 +1,71 @@
+"""The MacBook specs kept locally (``src/services/macbooks.py``)."""
+
+from __future__ import annotations
+
+import pytest
+
+from src.services.listing_parser import parse_specs
+from src.services.macbooks import MACBOOKS, macbook_specs
+from src.services import spec_normalizer as sn
+
+
+def specs_for(title: str):
+    parsed = parse_specs(title, "", {})
+    return macbook_specs(title, parsed.cpu, parsed.screen_size_inches)
+
+
+def test_the_year_names_the_chip_when_one_model_is_left():
+    answer, name = specs_for("Apple MacBook Air 13 2022 16GB 512GB")
+    assert name == "MacBook Air (13-inch, M2, 2022)"
+    assert (answer.cpu, answer.ram_type, answer.ram_speed_mts, answer.screen_inches) == (
+        "Apple M2", "LPDDR5", 6400, 13.6)
+    assert answer.facts == {
+        "battery": "52.6 Wh", "screen": "13.6-inch Liquid Retina, 2560 × 1664, 500 nits, 60 Hz",
+        "build": "aluminium", "weight": "1.24 kg",
+    }
+    assert answer.ram_gb is None and answer.storage_gb is None and answer.dedicated is False
+
+
+def test_only_what_all_the_models_left_share_is_given():
+    answer, name = specs_for("Apple MacBook Air M2 8GB/256GB")
+    assert name == "MacBook Air (13-inch, M2, 2022) or MacBook Air (15-inch, M2, 2023)"
+    assert (answer.cpu, answer.ram_type, answer.screen_inches) == ("Apple M2", "LPDDR5", None)
+    assert "battery" not in answer.facts and answer.facts["build"] == "aluminium"
+
+
+def test_the_size_narrows_it_down():
+    answer, name = specs_for('Apple MacBook Air 15" M2 8GB/256GB')
+    assert name == "MacBook Air (15-inch, M2, 2023)" and answer.facts["battery"] == "66.5 Wh"
+
+
+def test_a_year_no_model_has_is_left_out():
+    _, name = specs_for("Apple MacBook Air M1 13 2022 8 GB RAM")  # the M1 Air is from 2020
+    assert name == "MacBook Air (13-inch, M1, 2020)"
+
+
+def test_the_neo_comes_with_8_gb():
+    answer, name = specs_for("APPLE MacBook Neo 13\" Liquid Retina mhfa4mg/a")
+    assert name == "MacBook Neo (13-inch, A18 Pro)"
+    assert (answer.cpu, answer.ram_gb, answer.ram_type, answer.screen_inches) == ("Apple A18 Pro", 8, "LPDDR5X", 13.0)
+
+
+def test_two_displays_of_one_size_leave_the_display_out():
+    answer, _ = specs_for("Apple MacBook Pro 14 M5 Pro 24GB 1TB")
+    assert answer.screen_inches == 14.2 and answer.ram_type == "LPDDR5X"
+    assert "screen" not in answer.facts and "battery" not in answer.facts
+
+
+@pytest.mark.parametrize("title", [
+    "MacBook Pro 15\" 2016 i7 16GB RAM 256GB SSD Retina Touch",  # Intel
+    "Macbook air 13.3\" 13\" 2019 Top stanje",  # Intel era, no chip
+    "MacBook Air 13 2020 8GB",  # 2020: Intel or M1
+    "Apple MacBook Air 8GB",  # no chip, no year
+    "Lenovo ThinkPad T14 Gen 3",
+])
+def test_no_answer_when_the_ad_may_be_for_an_intel_macbook_or_none(title):
+    assert specs_for(title) is None
+
+
+def test_every_chip_but_the_newest_is_one_the_app_knows():
+    unknown = {chip for m in MACBOOKS for chip in m.chips if not sn.normalize_cpu(f"Apple {chip}").model}
+    assert unknown == {"M6"}  # the spec reader does not know the M6 yet

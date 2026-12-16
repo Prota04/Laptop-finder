@@ -380,6 +380,7 @@ async def deal_detail_page(request: Request, source: str, listing_id: str):
             "specs": specs,
             "cpu": specs.get("cpu") or {},
             "gpu": specs.get("gpu") or {},
+            "maker": specs.get("catalog") or {},
             "scores": _current_scores(storage, source, listing_id),
             "copies": _copies(storage, listing),
             "promoted": _promoted(listing),

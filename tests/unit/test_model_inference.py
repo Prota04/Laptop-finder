@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from src.models.domain import Listing
+from src.models.domain import CatalogCheck, Listing
 from src.services.listing_parser import parse_specs, spec_confidence
 from src.services.model_inference import LINE_CONFIDENCE_COST, ModelEvidence, borrow_hardware
 
@@ -32,22 +32,28 @@ class TestExactCodes:
                                        - spec_confidence(target.parsed_specs, 1000.0), 2)
         assert got.confidence > target.confidence
 
-    def test_a_makers_catalog_comes_before_other_ads(self):
+    def test_a_part_the_makers_specs_speak_to_is_not_taken_from_other_ads(self):
         target = ad("HP ProBook 4 G1i 14 B9YX6ET 16GB 512GB")
-        evidence = ModelEvidence.gather([target, ad("HP ProBook 4 G1i 14 B9YX6ET Core Ultra 5 225U", "a")])
-        evidence.catalog = {"hp b9yx6et": ("Intel Core Ultra 7 255U", None, "HP's parts list")}
-        cpu = borrow_hardware(target, evidence).parsed_specs.cpu
-        assert (cpu.normalized_name, cpu.inferred_from, cpu.inferred_exact) == (
-            "Intel Core Ultra 7 255U", "HP's parts list for the HP B9YX6ET", True)
-        # ... but not against what the ad says.
-        ryzen = ModelEvidence(catalog={"hp b9yx6et": ("AMD Ryzen 5 7530U", None, "HP's parts list")})
-        stated_i5 = ad("HP ProBook 4 G1i 14 B9YX6ET Core i5 16GB")
-        assert borrow_hardware(stated_i5, ryzen) is stated_i5
-        # A dedicated GPU it names is taken too.
-        rtx = ModelEvidence(catalog={"hp b9yx6et": (None, "NVIDIA GeForce RTX 4050", "Icecat's catalog")})
-        gpu = borrow_hardware(target, rtx).parsed_specs.gpu
-        assert (gpu.normalized_name, gpu.is_dedicated, gpu.inferred_from) == (
-            "NVIDIA GeForce RTX 4050 Laptop", True, "Icecat's catalog for the HP B9YX6ET")
+        evidence = ModelEvidence.gather([target, ad("HP ProBook 4 G1i 14 B9YX6ET Core Ultra 5 225U RTX 4050", "a")])
+        checked = target.model_copy(update={"parsed_specs": target.parsed_specs.model_copy(update={
+            "catalog": CatalogCheck(source="HP's parts list for the HP B9YX6ET", checked=["cpu", "gpu"]),
+        })})
+        assert borrow_hardware(checked, evidence) is checked
+        # The CPU still comes from other ads when the specs say only the graphics.
+        gpu_only = checked.model_copy(update={"parsed_specs": checked.parsed_specs.model_copy(update={
+            "catalog": CatalogCheck(source="HP's parts list for the HP B9YX6ET", checked=["gpu"]),
+        })})
+        got = borrow_hardware(gpu_only, evidence).parsed_specs
+        assert got.cpu.normalized_name == "Intel Core Ultra 5 225U"
+        assert not got.gpu.is_dedicated
+
+    def test_a_part_the_makers_specs_contradict_is_no_evidence(self):
+        said = ad("HP ProBook 4 G1i 14 B9YX6ET Core Ultra 5 225U", "a")
+        contradicted = said.model_copy(update={"parsed_specs": said.parsed_specs.model_copy(update={
+            "catalog": CatalogCheck(source="HP's parts list for the HP B9YX6ET", checked=["cpu"],
+                                    disagreed={"cpu": ("Intel Core Ultra 5 225U", "Intel Core Ultra 7 255U")}),
+        })})
+        assert ModelEvidence.gather([contradicted]).cpus == {}
 
     def test_ads_for_one_code_that_disagree_give_nothing(self):
         target = ad("HP 250 G10 B9YN9ET 16GB")

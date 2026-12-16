@@ -16,7 +16,7 @@ import pytest
 
 from src.config import AppConfig, SourceConfig
 from src.models.domain import CpuSpecs, GpuSpecs, Listing, ParsedSpecs
-from src.services.listing_parser import ListingParser
+from src.services.listing_parser import ListingParser, parse_specs, spec_confidence
 from src.services.scheduler import (
     ADAPTER_REGISTRY,
     PARSER_VERSION_KEY,
@@ -1524,20 +1524,23 @@ async def test_rescore_scores_hardware_from_the_benchmark_table(base_config_dict
 
 
 @pytest.mark.asyncio
-async def test_a_check_takes_the_cpu_from_the_makers_catalog(base_config_dict, db, monkeypatch):
+async def test_a_check_compares_ads_with_the_makers_catalog(base_config_dict, db, monkeypatch):
     from src.sources import spec_catalog
     from src.sources.spec_catalog import CatalogAnswer
 
     monkeypatch.setattr(spec_catalog, "DELAY_SECONDS", 0)
     cfg = make_app_cfg(base_config_dict, notification={"minimum_score": 0.0})
     ads = [
+        make_raw_listing("L3", "HP ProBook 4 G1i 14 B9YX8ET", 700, cpu="Intel Core Ultra 5 225U"),
         make_raw_listing("L1", "HP ProBook 4 G1i 14 B9YX6ET", 800, cpu=""),
         make_raw_listing("L2", "HP ProBook 4 G1i 14 B9YX7ET", 750, cpu=""),
-        make_raw_listing("L3", "HP ProBook 4 G1i 14 B9YX8ET", 700, cpu="Intel Core Ultra 5 225U"),
+        make_raw_listing("L4", "HP 15-fd0127dx", 650, cpu=""),  # a model name: PartSurfer does not know them
     ]
     answers = {
-        "hp b9yx6et": CatalogAnswer("partsurfer", True, cpu="Intel Core Ultra 7 255U", facts={"battery": "56Wh"}),
+        "hp b9yx6et": CatalogAnswer("partsurfer", True, cpu="Intel Core Ultra 7 255U", ram_gb=16,
+                                    facts={"battery": "56 Wh"}),
         "hp b9yx7et": CatalogAnswer("partsurfer", False),
+        "hp b9yx8et": CatalogAnswer("partsurfer", True, cpu="Intel Core Ultra 5 225U", ram_gb=8),
     }
     asked: list[str] = []
 
@@ -1550,25 +1553,35 @@ async def test_a_check_takes_the_cpu_from_the_makers_catalog(base_config_dict, d
         scheduler.catalog_lookup = look_up
         return scheduler.run_once()
 
-    def stored_cpu(listing_id: str) -> dict:
-        return json.loads(db.get_listing(listing_id, source="olx_ba")["parsed_specs_json"])["cpu"]
+    def stored(listing_id: str) -> dict:
+        return json.loads(db.get_listing(listing_id, source="olx_ba")["parsed_specs_json"])
 
     assert (await check()).status == "success"
-    assert asked == ["hp b9yx6et", "hp b9yx7et"]  # L3 names its CPU
-    cpu = stored_cpu("L1")
+    # Every exact code is asked, those of ads that leave their CPU out first.
+    assert asked == ["hp b9yx6et", "hp b9yx7et", "hp b9yx8et"]
+    cpu = stored("L1")["cpu"]
     assert (cpu["normalized_name"], cpu["inferred_from"], cpu["inferred_exact"]) == (
         "Intel Core Ultra 7 255U", "HP's parts list for the HP B9YX6ET", True)
-    assert stored_cpu("L2")["model"] is None
+    assert stored("L1")["catalog"]["taken"] == ["cpu"] and stored("L1")["catalog"]["facts"] == {"battery": "56 Wh"}
+    assert stored("L2")["cpu"]["model"] is None and stored("L2")["catalog"] is None
+    # L3 says 16 GB, HP 8 GB: the lower counts, at half the cost of unknown RAM.
+    l3 = stored("L3")
+    assert l3["ram_gb"] == 8 and l3["catalog"]["disagreed"] == {"ram": ["16 GB", "8 GB"]}
+    row = db.get_listing("L3", source="olx_ba")
+    plain = spec_confidence(parse_specs(row["title"], row["description"], {}), 700.0)
+    assert row["confidence"] == pytest.approx(plain - 0.15 / 2, abs=0.005)  # kept to 2 places
     kept = db.catalog_answers()
-    assert kept["hp b9yx6et"]["facts_json"] == '{"battery": "56Wh"}' and not kept["hp b9yx7et"]["found"]
+    assert kept["hp b9yx6et"]["facts"] == {"battery": "56 Wh"} and kept["hp b9yx6et"]["parts"]["ram_gb"] == 16
+    assert not kept["hp b9yx7et"]["found"]
 
     # Answers are kept: a code is not asked again, one the catalog did not
     # know only after a month, and nothing is kept when it cannot be asked.
     await check(NOW + timedelta(days=29))
-    assert asked == ["hp b9yx6et", "hp b9yx7et"]
+    assert asked == ["hp b9yx6et", "hp b9yx7et", "hp b9yx8et"]
+    assert stored("L3")["ram_gb"] == 8  # worked out again from the ad as it reads
     del answers["hp b9yx7et"]
     result = await check(NOW + timedelta(days=31))
-    assert asked[2:] == ["hp b9yx7et"]
+    assert asked[3:] == ["hp b9yx7et"]
     assert any("partsurfer could not be asked about hp b9yx7et" in w for w in result.warnings)
     assert db.catalog_answers()["hp b9yx7et"]["looked_up_at"] == kept["hp b9yx7et"]["looked_up_at"]
 

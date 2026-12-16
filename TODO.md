@@ -8,15 +8,14 @@ None open.
 
 ## 2. Deal quality
 
-- [ ] Look up every ad that names an exact model code in the maker's catalog (HP PartSurfer, Icecat), not only those with no CPU: the catalogs give what ads rarely state, such as the battery, the display, the build quality and other parts. Stays on the `spec-catalog-lookup` branch: PR #45 is merged only once this is done.
-  - [ ] Find out how often the catalog and the ad disagree, on which parts, and whether to trust the catalog or the ad. Until that is known, take the worse of the two for a part they disagree on, and lower the confidence by half of what a missing part costs.
-  - [ ] Add Apple MacBooks, as the catalogs cover only HP, ASUS, Lenovo and Acer: keep the specs of every model locally (there are few).
+- [ ] Decide whom to trust when the maker's catalog and the ad disagree on the memory or the storage size; for now the worse of the two counts, at half the confidence a missing part costs (`src/services/catalog_check.py`). In a December 2026 sample (126 codes asked), they disagreed on the memory in 11 of 84 ads and the storage in 10 of 75, the ad saying more in 7 and 9 of them: mostly shops that upgraded the laptop and say so ("CW5W8EAW/16GB", "C86LSET/1TB"), so the worse wrongly marks those down. The rest were the ad misread ("4 GB" of graphics memory as RAM) or unexplained. Each check now logs the count ("maker's specs: … disagree on ram 11"), to judge on more ads. (CPU: 2 of 73, near-identical chips; graphics and memory type: never; screen: 5 of 76, each time the ad's size misread, so the maker's already counts.)
+- [ ] The spec reader does not know Apple's M6 (the November 2026 MacBook Pro 14): add it to the CPU names (`_APPLE_RE` in `src/services/spec_normalizer.py`) and a score to the benchmark table. The MacBook table already has the model.
 - [ ] Many listings have an unknown CPU. Find it for all, or almost all, of them:
   - [x] from the listing itself (title);
   - [x] from the "karakteristike" (characteristics) tab or the description of the ad, which often name the CPU when the title doesn't;
   - [x] from the laptop model named in the listing. (Taken from other ads for the same exact code or model line, `src/services/model_inference.py`: 589 of the 1,341 active ads with no CPU model got one in December 2026.)
   - [x] from the maker's catalog, by the exact code (see Done → Hardware detection). Left in December 2026: 872 of 3,943 ads (22%) had no CPU model, most naming only a model line (238) or nothing a catalog could look up (382).
-- [ ] Score what comes with the laptop, such as battery life and screen quality, from the maker's catalog. (The lookup by exact code keeps each catalog's battery and screen details in `catalog_specs`; see Done → Hardware detection.)
+- [ ] Score what comes with the laptop, such as battery life and screen quality, from the maker's catalog. (Each ad checked against the maker's specs keeps their battery, screen, build and weight in `parsed_specs.catalog.facts`, as the catalog words them, and the deal page shows them; see Done → Hardware detection.)
 
 ## 3. Code health
 
@@ -61,6 +60,8 @@ None open.
 ### Hardware detection
 
 - [x] Look the hardware up by the exact laptop model in the maker's catalog: HP PartSurfer for HP codes, Icecat's open catalog for Lenovo, ASUS and Acer (needs a free account's username in `catalog.icecat_username`). (`src/sources/spec_catalog.py`; at most 10 codes a check, every answer kept. In December 2026, 252 of the 872 ads with no CPU model named an exact code; Icecat knew 49 of the 134 Lenovo, ASUS and Acer codes, HP's coverage was tried on one code. The rest name only a model line or nothing.)
+- [x] Look up every ad that names an exact model code in the maker's catalog, not only those with no CPU, and compare the ad with it part by part: CPU, graphics, memory, storage and screen size. (`src/services/catalog_check.py`. A part the ad leaves out is completed; on a part they disagree on the worse counts and confidence drops by half of what a missing part costs, until it is known whom to trust (see 2. Deal quality); the screen is the maker's. HP's parts list now also gives the memory, the drive, the panel, the case and a dedicated GPU from the system board; HP model names such as "15-fd0127dx" are no longer asked, as PartSurfer knew none of 17. In a December 2026 re-score with a sample's answers, 322 ads were checked, 196 of them MacBooks.)
+- [x] Add Apple MacBooks, as the catalogs cover only HP, ASUS, Lenovo and Acer. (Every Apple-silicon model, `src/services/macbooks.py`, from Apple's tech specs and Wikipedia's tables: the model is told from Air, Pro or Neo, the chip, the size and the year, and what all the models that fit share is used. A "MacBook Neo" now takes its A18 Pro and 8 GB as known rather than assumed. Intel MacBooks are left out: one model came with several CPUs.)
 - [x] Find the GPU the same way as the CPU (see 2. Deal quality). (Title, characteristics and description: done. The laptop model: a dedicated GPU from other ads for the same exact code, built-in graphics from the CPU taken from other ads.)
 
 ### Profiles

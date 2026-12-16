@@ -22,18 +22,39 @@ def fixture(name: str) -> dict:
 def test_reads_icecat():
     answer = parse_icecat(fixture("icecat_lenovo_21UT000QSC.json"))
     assert answer == CatalogAnswer(
-        "icecat", found=True, cpu="AMD Ryzen™ 7 250", gpu=None,
-        facts={"battery": "48 Wh", "screen": '40.6 cm (16") 1920 x 1200 pixels IPS 400 cd/m² 45%'},
+        "icecat", found=True, cpu="AMD Ryzen™ 7 250", gpu=None, dedicated=False,
+        ram_gb=32, ram_type="DDR5", ram_speed_mts=5600, storage_gb=512, storage_type="SSD", screen_inches=16.0,
+        facts={
+            "battery": "48 Wh",
+            "screen": '40.6 cm (16") 1920 x 1200 pixels IPS 400 cd/m² 45% 60 Hz',
+            "build": "Acrylonitrile butadiene styrene (ABS), Polycarbonate (PC)",
+            "weight": "1.7 kg",
+        },
     )
 
 
 def test_reads_partsurfer():
     answer = parse_partsurfer(fixture("partsurfer_hp_B9YX4ET.json"))
     assert answer == CatalogAnswer(
-        "partsurfer", found=True, cpu="Intel Core Ultra 5 225U",
-        facts={"battery": "BATT 3C56Wh 4.84Ah RX03056XL-PL", "screen": "RAW PANEL 16 WUXGA AG 300 W/CBL"},
+        "partsurfer", found=True, cpu="Intel Core Ultra 5 225U", dedicated=False,
+        ram_gb=8, ram_type="DDR5", ram_speed_mts=5600, storage_gb=512, storage_type="SSD", screen_inches=16.0,
+        facts={"battery": "56 Wh", "screen": "RAW PANEL 16 WUXGA AG 300 W/CBL", "build": "plastic"},
     )
     assert not parse_partsurfer({"Status": {}, "Body": {"ProductBOM": []}}).found
+
+
+def test_reads_the_cpu_and_a_dedicated_gpu_from_hps_system_board():
+    # "Victus Gaming Laptop 15-fb3004nm" names neither; "MB DSC RTX30506GBR77445HS" both.
+    answer = parse_partsurfer(fixture("partsurfer_hp_C8TA3EA.json"))
+    assert (answer.cpu, answer.gpu, answer.dedicated) == ("AMD Ryzen 7 7445HS", "NVIDIA GeForce RTX 3050", True)
+    assert (answer.ram_gb, answer.storage_gb, answer.screen_inches) == (None, 512, 15.6)
+
+
+def test_a_part_hp_offers_a_choice_of_is_not_read():
+    # A platform's parts: DDR4 and DDR5 memory, two panels of one size.
+    answer = parse_partsurfer(fixture("partsurfer_hp_B4HN8UA.json"))
+    assert (answer.ram_type, answer.ram_speed_mts, answer.cpu, answer.dedicated) == (None, None, None, None)
+    assert answer.screen_inches == 15.6 and "screen" not in answer.facts
 
 
 @pytest.mark.parametrize(
@@ -41,10 +62,17 @@ def test_reads_partsurfer():
     [
         ("HP P4G1i16 U5 225U 16 8GB/512 PC", "Intel Core Ultra 5 225U"),
         ("HP EB840G11 U7-155H 14 16GB/512 PC", "Intel Core Ultra 7 155H"),
+        ("HP PB4G2i16AI U5 325 16 16GB/512 PC", "Intel Core Ultra 5 325"),
         ("HP 250G10 i5-1335U 15 8GB/512 PC", "Intel Core i5-1335U"),
         ("HP 255G10 R5 PRO 7535U 15 16GB/512 PC", "AMD Ryzen 5 7535U"),
+        ("HP PB4G1a14AI R5-230 14 16GB/512 PC", "AMD Ryzen 5 230"),
+        ("HP EB6G1a14AI RAI7350 14 16GB/512 PC", "AMD Ryzen AI 7 350"),
         ("HP 250G10 C5 120U 15 8GB/512 PC", "Intel Core 5 120U"),
+        ("HP 250RG10 5-120U 15 16GB/512 PC", "Intel Core 5 120U"),
+        ("SPS-MB UMA Core5120U WIN", "Intel Core 5 120U"),
+        ("SPS-MB UMA R5230 WIN", "AMD Ryzen 5 230"),
         ("HP 250G10 15 8GB/512 PC", None),
+        ("HP 15.6 inch Laptop PC 15-fd0000 (B1PW0AV)", None),
     ],
 )
 def test_reads_hps_short_cpu_names(name, cpu):
@@ -53,6 +81,7 @@ def test_reads_hps_short_cpu_names(name, cpu):
 
 def test_each_brand_has_its_catalog():
     assert catalog_for("hp b9yx4et", icecat=False) == "partsurfer"
+    assert catalog_for("hp 15-fd0127dx", icecat=True) is None  # PartSurfer knows no model names
     assert catalog_for("lenovo 21ut000qsc", icecat=True) == "icecat"
     assert catalog_for("lenovo 21ut000qsc", icecat=False) is None  # no Icecat account
     assert catalog_for("dell pv15250", icecat=True) is None

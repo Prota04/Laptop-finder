@@ -193,30 +193,65 @@ on average (in either direction).
 
 #### Hardware from the maker's catalog
 
-An ad whose exact code no other ad explains can still be looked up in the
-maker's catalog (`src/sources/spec_catalog.py`):
+An ad that names an exact code is looked up in the maker's catalog
+(`src/sources/spec_catalog.py`), whatever the ad itself says:
 
-- **HP codes**: HP PartSurfer, HP's parts lookup. Its product name says the
-  CPU in short ("HP P4G1i16 U5 225U 16 8GB/512 PC" is a Core Ultra 5 225U).
-  This is the API PartSurfer's own page uses, not a documented one, so HP
-  may change it.
+- **HP product numbers** ("B9YX4ET"): HP PartSurfer, HP's parts lookup. Its
+  product name says the CPU, the memory and the storage in short ("HP
+  P4G1i16 U5 225U 16 8GB/512 PC"); its parts list the system board (whether
+  the graphics are dedicated, and which), the memory type, the drive, the
+  panel, the battery and the case. Where it lists a choice of parts for a
+  platform, a part is read only when every choice agrees. PartSurfer does not
+  know model names ("15-fd0127dx"), so they are not looked up. This is the
+  API PartSurfer's own page uses, not a documented one, so HP may change it.
 - **Lenovo, ASUS and Acer codes**: Icecat's open catalog, which needs a free
   Open Icecat account (register at icecat.biz) and its username in
   `config.json`: `"catalog": {"icecat_username": "your-name"}`. Without one,
   only HP codes are looked up.
+- **MacBooks**: the specs of every Apple-silicon MacBook are kept in
+  `src/services/macbooks.py`, as no catalog covers Apple. The model is told
+  from Air, Pro or Neo, the chip, the size and the year; what all the models
+  that fit share is used (the chip, the memory type, the screen...). Intel
+  MacBooks are left out: one model came with several CPUs.
 
-A catalog's CPU comes before other ads' and is as good as the ad naming it,
-unless it contradicts what the ad says ("Core i5" against a Ryzen); a
-dedicated GPU it names is taken too. The deal page says "Not named in the
-ad: taken from HP's parts list for the HP B9YX6ET". Each check looks up at
-most 10 codes, 1.5 seconds apart: new ads' codes before scoring, the others
-after the alerts. Every answer is kept: a code is never asked again, or only
-after 30 days if the catalog did not know it. The catalogs' battery and screen
-details are kept too, for scoring them later.
+Each check looks up at most 10 codes, 1.5 seconds apart, those of ads that do
+not name their CPU first: new ads' codes before scoring, the others after the
+alerts. Every answer is kept: a code is never asked again, or only after 30
+days if the catalog did not know it.
 
-In December 2026, 252 of the 872 ads with no CPU model named an exact code
-(204 codes); Icecat knew 49 of the 134 Lenovo, ASUS and Acer codes. Most of
-the others name only a model line, or nothing a catalog could look up.
+The ad is then compared with the maker's specs part by part
+(`src/services/catalog_check.py`): the CPU, the graphics, the memory, the
+storage and the screen size.
+
+- A part the ad leaves out, or names only in part ("Core i5", "16GB" without
+  a type), is completed from them, as good as the ad naming it.
+- A part they name differently: until it is known which to trust, the worse
+  of the two is scored (the slower CPU or GPU, the smaller memory or drive,
+  an HDD over an SSD, older memory), and confidence drops by half of what a
+  missing part costs (15 points for a CPU or GPU, 7.5 for memory or storage,
+  with the default penalties). When the worse cannot be told (a CPU the
+  benchmarks do not know), the ad's stays.
+- The screen size is not scored: the maker's is shown when they differ.
+- A memory speed is only completed, never compared: catalogs give a module's
+  rated speed, which the laptop may run slower.
+
+The deal page says what came from where ("Completed from HP's parts list for
+the HP B9YX4ET", "The ad says 16 GB; HP's parts list says 8 GB. The worse
+counts."), and shows the battery's capacity, the display and the build the
+maker gives. The score explanation names every disagreement. Each check logs
+how many ads it compared and on which parts they disagreed ("maker's specs:
+322 ads checked; disagree on ram 11, ..."). Other ads are not asked for a
+part the maker's specs speak to, and a part they contradict is not passed on
+to other ads.
+
+In December 2026, 1,264 of the 4,112 active ads named an exact code a catalog
+can look up (728 codes). In a sample of 126 codes, HP knew all 28 product
+numbers asked and Icecat 22 of 81 Lenovo, ASUS and Acer codes. Among the ads
+for the codes found, the catalog and the ad disagreed on the CPU in 2 of 73
+(near-identical chips: "7445H" against "7445HS"), on the graphics and the
+memory type never, on the memory size in 11 of 84 and the storage in 10 of
+75, mostly shops that upgraded the laptop and say so ("C86LSET/1TB"), and on
+the screen in 5 of 76, each time a size misread from the ad.
 
 #### Placeholder characteristics
 
@@ -710,6 +745,8 @@ storage uses `tmp_path` SQLite databases, and schedulers use fake clocks.
 │   │   ├── spec_normalizer.py  # Unit/format normalization
 │   │   ├── laptop_models.py    # Laptop models and part numbers named in an ad
 │   │   ├── model_inference.py  # CPU/GPU taken from other ads for the same laptop
+│   │   ├── catalog_check.py    # The ad compared with the maker's specs for its laptop
+│   │   ├── macbooks.py         # The specs of every Apple-silicon MacBook
 │   │   ├── hardware_benchmarks.py        # CPU/GPU scores: hand-set figures, benchmarks.json, estimates
 │   │   ├── scoring_engine.py   # Pure weighted scoring + explanations
 │   │   ├── market_price.py     # What ads with the same hardware ask (the price score's market side)

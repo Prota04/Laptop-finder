@@ -17,6 +17,7 @@ from httpx import ASGITransport, AsyncClient
 
 from src.config import AppConfig, SearchProfile
 from src.models.domain import (
+    CatalogCheck,
     CpuSpecs,
     FilterOutcome,
     GpuSpecs,
@@ -1427,6 +1428,36 @@ async def test_the_deal_page_says_where_borrowed_hardware_comes_from(client, sto
     assert "built into the CPU" not in rows["Graphics"]
     page = _soup((await client.get("/deals/olx_ba/B2")).text)
     assert "taken from another ad for the HP B9YX6ET" in page.select_one("table.slots").get_text(" ", strip=True)
+
+
+@pytest.mark.asyncio
+async def test_the_deal_page_shows_the_makers_specs(client, storage):
+    now = datetime.now(timezone.utc)
+    source = "HP's parts list for the HP B9YX4ET"
+    storage.upsert_listing(Listing(
+        listing_id="M1", source="olx_ba", title="HP ProBook 4 G1i B9YX4ET 12\" 16GB",
+        price=800.0, currency="BAM", price_normalized=409.0, total_price_normalized=409.0,
+        parsed_specs=ParsedSpecs(
+            cpu=CpuSpecs(normalized_name="Intel Core Ultra 5 225U", model="225U",
+                         inferred_from=source, inferred_exact=True),
+            ram_gb=8, ram_type="DDR5", storage_gb=512, storage_type="SSD", screen_size_inches=16.0,
+            catalog=CatalogCheck(
+                source=source, checked=["cpu", "gpu", "ram", "storage", "screen"], taken=["cpu", "storage"],
+                disagreed={"ram": ("16 GB", "8 GB DDR5 5600 MT/s"), "screen": ("12″", "16″")},
+                facts={"battery": "56 Wh", "screen": "RAW PANEL 16 WUXGA AG 300", "build": "plastic"},
+            ),
+        ),
+        first_seen_at=now, last_seen_at=now, confidence=0.75,
+    ))
+    page = _soup((await client.get("/deals/olx_ba/M1")).text)
+    rows = {row.select_one(".slot-name").get_text(strip=True): row.get_text(" ", strip=True)
+            for row in page.select("table.slots tr")}
+    assert f"Not named in the ad: taken from {source}" in rows["CPU"]
+    assert f"The ad says 16 GB; {source} says 8 GB DDR5 5600 MT/s. The worse counts." in rows["Memory"]
+    assert f"Completed from {source}" in rows["Storage"]
+    assert "The maker's counts." in rows["Screen"] and "RAW PANEL 16 WUXGA AG 300" in rows["Screen"]
+    assert "56 Wh when new" in rows["Battery"] and rows["Build"].startswith("Build plastic")
+    assert f"checked against {source}" in page.select_one("#specs-h").parent.get_text(" ", strip=True)
 
 
 @pytest.mark.asyncio

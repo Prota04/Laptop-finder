@@ -163,7 +163,8 @@ CREATE TABLE IF NOT EXISTS catalog_specs (
     found           INTEGER NOT NULL,                  -- 0: the catalog does not know it
     cpu             TEXT,
     gpu             TEXT,                              -- a dedicated GPU
-    facts_json      TEXT NOT NULL DEFAULT '{}',        -- battery and screen, as the catalog says them
+    parts_json      TEXT NOT NULL DEFAULT '{}',        -- memory, storage, screen size...
+    facts_json      TEXT NOT NULL DEFAULT '{}',        -- battery, screen, build, as the catalog says them
     looked_up_at    TEXT NOT NULL
 );
 """
@@ -632,8 +633,8 @@ class Storage:
 
     def save_catalog_answer(
         self, code: str, *, source: str, found: bool, cpu: str | None = None,
-        gpu: str | None = None, facts: Mapping[str, str] | None = None,
-        looked_up_at: datetime | None = None,
+        gpu: str | None = None, parts: Mapping[str, Any] | None = None,
+        facts: Mapping[str, str] | None = None, looked_up_at: datetime | None = None,
     ) -> None:
         """Keep a catalog's answer about model code ``code``; a later one replaces it."""
         conn = self._require_conn()
@@ -641,21 +642,32 @@ class Storage:
         try:
             with self._tx():
                 conn.execute(
-                    "INSERT INTO catalog_specs(code, source, found, cpu, gpu, facts_json, looked_up_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(code) DO UPDATE SET "
+                    "INSERT INTO catalog_specs(code, source, found, cpu, gpu, parts_json, facts_json, looked_up_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(code) DO UPDATE SET "
                     "source=excluded.source, found=excluded.found, cpu=excluded.cpu, gpu=excluded.gpu, "
-                    "facts_json=excluded.facts_json, looked_up_at=excluded.looked_up_at",
-                    (code, source, 1 if found else 0, cpu, gpu, json.dumps(dict(facts or {})), when),
+                    "parts_json=excluded.parts_json, facts_json=excluded.facts_json, "
+                    "looked_up_at=excluded.looked_up_at",
+                    (code, source, 1 if found else 0, cpu, gpu, json.dumps(dict(parts or {})),
+                     json.dumps(dict(facts or {})), when),
                 )
         except sqlite3.Error as exc:
             raise StorageError(f"save_catalog_answer({code}) failed: {exc}") from exc
 
     def catalog_answers(self) -> dict[str, dict[str, Any]]:
-        """Every catalog answer kept, by model code."""
+        """Every catalog answer kept, by model code, with its ``parts`` and
+        ``facts`` read back."""
         conn = self._require_conn()
         with self._lock:
             rows = conn.execute("SELECT * FROM catalog_specs").fetchall()
-        return {row["code"]: {**dict(row), "found": bool(row["found"])} for row in rows}
+        out: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            answer = {k: row[k] for k in ("code", "source", "cpu", "gpu", "looked_up_at")}
+            try:
+                answer |= {"parts": json.loads(row["parts_json"]), "facts": json.loads(row["facts_json"])}
+            except (TypeError, ValueError):
+                answer |= {"parts": {}, "facts": {}}
+            out[row["code"]] = {**answer, "found": bool(row["found"])}
+        return out
 
     def mark_missing_inactive(
         self,

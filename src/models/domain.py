@@ -76,6 +76,25 @@ class GpuSpecs(BaseModel):
     inferred_from: str | None = None
 
 
+class CatalogCheck(BaseModel):
+    """How the ad compares with the maker's specs for its laptop
+    (:mod:`src.services.catalog_check`)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    #: Whose specs, for which laptop: "HP's parts list for the HP B9YX4ET".
+    source: str
+    #: The parts those specs state: "cpu", "gpu", "ram", "storage", "screen".
+    checked: list[str] = Field(default_factory=list)
+    #: Of those, the parts the ad leaves out (or in part), completed from the specs.
+    taken: list[str] = Field(default_factory=list)
+    #: Of those, the parts the ad names differently: part -> (what the ad
+    #: says, what the specs say).
+    disagreed: dict[str, tuple[str, str]] = Field(default_factory=dict)
+    #: What else the specs say, for people to read: battery, screen, build, weight.
+    facts: dict[str, str] = Field(default_factory=dict)
+
+
 class ParsedSpecs(BaseModel):
     """PRD §8 ``parsed_specs`` container (cpu/gpu blocks + scalar fields)."""
 
@@ -91,6 +110,8 @@ class ParsedSpecs(BaseModel):
     screen_size_inches: float | None = None
     battery_health: str | None = None
     operating_system: str | None = None
+    #: The ad checked against the maker's specs for its laptop, when they are known.
+    catalog: CatalogCheck | None = None
 
 
 class RawListing(BaseModel):

@@ -7,8 +7,29 @@
   "FeaturesGroups": [
    {
     "FeatureGroup": {
+     "ID": "148",
      "Name": {
-      "Value": "Display"
+      "Value": "Design",
+      "Language": "EN"
+     }
+    },
+    "Features": [
+     {
+      "Feature": {
+       "Name": {
+        "Value": "Housing material"
+       }
+      },
+      "PresentationValue": "Acrylonitrile butadiene styrene (ABS), Polycarbonate (PC)"
+     }
+    ]
+   },
+   {
+    "FeatureGroup": {
+     "ID": "5",
+     "Name": {
+      "Value": "Display",
+      "Language": "EN"
      }
     },
     "Features": [
@@ -51,13 +72,23 @@
        }
       },
       "PresentationValue": "45%"
+     },
+     {
+      "Feature": {
+       "Name": {
+        "Value": "Maximum refresh rate"
+       }
+      },
+      "PresentationValue": "60 Hz"
      }
     ]
    },
    {
     "FeatureGroup": {
+     "ID": "1",
      "Name": {
-      "Value": "Processor"
+      "Value": "Processor",
+      "Language": "EN"
      }
     },
     "Features": [
@@ -81,8 +112,10 @@
    },
    {
     "FeatureGroup": {
+     "ID": "3",
      "Name": {
-      "Value": "Memory"
+      "Value": "Memory",
+      "Language": "EN"
      }
     },
     "Features": [
@@ -93,13 +126,58 @@
        }
       },
       "PresentationValue": "32 GB"
+     },
+     {
+      "Feature": {
+       "Name": {
+        "Value": "Internal memory type"
+       }
+      },
+      "PresentationValue": "DDR5-SDRAM"
+     },
+     {
+      "Feature": {
+       "Name": {
+        "Value": "Memory clock speed"
+       }
+      },
+      "PresentationValue": "5600 MHz"
      }
     ]
    },
    {
     "FeatureGroup": {
+     "ID": "47",
      "Name": {
-      "Value": "Graphics"
+      "Value": "Storage",
+      "Language": "EN"
+     }
+    },
+    "Features": [
+     {
+      "Feature": {
+       "Name": {
+        "Value": "Total storage capacity"
+       }
+      },
+      "PresentationValue": "512 GB"
+     },
+     {
+      "Feature": {
+       "Name": {
+        "Value": "Storage media"
+       }
+      },
+      "PresentationValue": "SSD"
+     }
+    ]
+   },
+   {
+    "FeatureGroup": {
+     "ID": "163",
+     "Name": {
+      "Value": "Graphics",
+      "Language": "EN"
      }
     },
     "Features": [
@@ -114,6 +192,14 @@
      {
       "Feature": {
        "Name": {
+        "Value": "Discrete graphics card"
+       }
+      },
+      "PresentationValue": "No"
+     },
+     {
+      "Feature": {
+       "Name": {
         "Value": "On-board graphics card model"
        }
       },
@@ -123,8 +209,10 @@
    },
    {
     "FeatureGroup": {
+     "ID": "143",
      "Name": {
-      "Value": "Battery"
+      "Value": "Battery",
+      "Language": "EN"
      }
     },
     "Features": [
@@ -135,6 +223,25 @@
        }
       },
       "PresentationValue": "48 Wh"
+     }
+    ]
+   },
+   {
+    "FeatureGroup": {
+     "ID": "14",
+     "Name": {
+      "Value": "Weight & dimensions",
+      "Language": "EN"
+     }
+    },
+    "Features": [
+     {
+      "Feature": {
+       "Name": {
+        "Value": "Weight"
+       }
+      },
+      "PresentationValue": "1.7 kg"
      }
     ]
    }

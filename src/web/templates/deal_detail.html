@@ -36,9 +36,18 @@
   <div class="detail-main">
 
     {# ---------------- Specification slots ---------------- #}
+    {% set facts = maker.facts or {} %}
+    {% macro maker_note(part, taken=true) -%}
+      {%- if part in (maker.disagreed or {}) -%}
+        {%- set said = maker.disagreed[part] -%}
+        <div class="meta">The ad says {{ said[0] or 'otherwise' }}; {{ maker.source }} says {{ said[1] }}. {{ "The maker's counts." if part == 'screen' else 'The worse counts.' }}</div>
+      {%- elif taken and part in (maker.taken or []) -%}
+        <div class="meta">Completed from {{ maker.source }}</div>
+      {%- endif -%}
+    {%- endmacro %}
     <section class="panel" aria-labelledby="specs-h">
       <div class="panel-head"><h2 id="specs-h">Specifications</h2>
-        <span class="meta">Read from the ad · confidence
+        <span class="meta">Read from the ad{% if maker.source %}, checked against {{ maker.source }}{% endif %} · confidence
           <span class="conf conf-{{ confidence_level(listing.confidence, full_trust) }}">{{ '%.0f'|format((listing.confidence or 0) * 100) }}%</span></span>
       </div>
       <table class="slots">
@@ -46,7 +55,8 @@
           <tr>
             <td class="slot-name micro">CPU</td>
             <td>{% if cpu.normalized_name or cpu.raw %}<span class="part">{{ cpu.normalized_name or cpu.raw }}</span>
-                {% if cpu.inferred_from %}<div class="meta">Not named in the ad: {{ 'taken from' if cpu.inferred_exact else 'assumed from' }} {{ cpu.inferred_from }}{% if cpu.raw %}; the ad says “{{ cpu.raw }}”{% endif %}</div>
+                {% if 'cpu' in (maker.disagreed or {}) %}{{ maker_note('cpu') }}
+                {% elif cpu.inferred_from %}<div class="meta">Not named in the ad: {{ 'taken from' if cpu.inferred_exact else 'assumed from' }} {{ cpu.inferred_from }}{% if cpu.raw %}; the ad says “{{ cpu.raw }}”{% endif %}</div>
                 {% elif cpu.raw and cpu.normalized_name and cpu.raw != cpu.normalized_name %}<div class="meta">Ad says “{{ cpu.raw }}”</div>{% endif %}
                 {% else %}<span class="missing">Not stated in the ad</span>{% endif %}</td>
             <td class="slot-score">{{ bench(best.cpu_score if best else none, best.hardware_data_source if best else none) }}</td>
@@ -59,6 +69,7 @@
                   {%- if gpu.vram_gb %} · {{ gpu.vram_gb }} GB VRAM{% endif %}
                   {%- if gpu.inferred_from %} · not named in the ad: taken from {{ gpu.inferred_from }}
                   {%- elif gpu.from_cpu %} · built into the CPU; the ad does not name it{% endif %}</div>
+                {{ maker_note('gpu', taken=false) }}
                 {% else %}<span class="missing">Not stated in the ad</span>{% endif %}</td>
             <td class="slot-score">{{ bench(best.gpu_score if best else none, best.hardware_data_source if best else none) }}</td>
           </tr>
@@ -66,25 +77,38 @@
             <td class="slot-name micro">Memory</td>
             <td>{% if specs.ram_gb %}<span class="part">{{ specs.ram_gb }} GB{% if specs.ram_type %} {{ specs.ram_type }}{% endif %}</span>
                 {% if specs.ram_speed_mts %}<div class="meta">{{ specs.ram_speed_mts }} MT/s</div>{% endif %}
+                {{ maker_note('ram') }}
                 {% else %}<span class="missing">Not stated in the ad</span>{% endif %}</td>
             <td class="slot-score"></td>
           </tr>
           <tr>
             <td class="slot-name micro">Storage</td>
             <td>{% if specs.storage_gb %}<span class="part">{{ storage_size(specs.storage_gb) }}{% if specs.storage_type and specs.storage_type != 'unknown' %} {{ specs.storage_type }}{% endif %}</span>
+                {{ maker_note('storage') }}
                 {% else %}<span class="missing">Not stated in the ad</span>{% endif %}</td>
             <td class="slot-score"></td>
           </tr>
           <tr>
             <td class="slot-name micro">Screen</td>
-            <td>{% if specs.screen_size_inches %}<span class="part">{{ specs.screen_size_inches }}″</span>{% else %}<span class="missing">Not stated</span>{% endif %}</td>
+            <td>{% if specs.screen_size_inches %}<span class="part">{{ specs.screen_size_inches }}″</span>{% else %}<span class="missing">Not stated</span>{% endif %}
+                {% if facts.screen %}<div class="meta">{{ facts.screen }} ({{ maker.source }})</div>{% endif %}
+                {{ maker_note('screen') }}</td>
             <td class="slot-score"></td>
           </tr>
           <tr>
             <td class="slot-name micro">Battery</td>
-            <td>{% if specs.battery_health %}<span class="part">{{ specs.battery_health }}</span>{% else %}<span class="missing">Not stated</span>{% endif %}</td>
+            <td>{% if specs.battery_health %}<span class="part">{{ specs.battery_health }}</span>{% else %}<span class="missing">Condition not stated</span>{% endif %}
+                {% if facts.battery %}<div class="meta">{{ facts.battery }} when new ({{ maker.source }})</div>{% endif %}</td>
             <td class="slot-score"></td>
           </tr>
+          {% if facts.build or facts.weight %}
+          <tr>
+            <td class="slot-name micro">Build</td>
+            <td><span class="part">{{ facts.build or facts.weight }}</span>
+                <div class="meta">{% if facts.build and facts.weight %}{{ facts.weight }} · {% endif %}{{ maker.source }}</div></td>
+            <td class="slot-score"></td>
+          </tr>
+          {% endif %}
           <tr>
             <td class="slot-name micro">OS</td>
             <td>{% if specs.operating_system %}<span class="part">{{ specs.operating_system }}</span>{% else %}<span class="missing">Not stated</span>{% endif %}</td>
