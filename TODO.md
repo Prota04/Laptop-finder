@@ -6,7 +6,11 @@ Open tasks in order of importance, most important first. Finished tasks are unde
 
 - [ ] An ad whose page isn't read in the check that first sees it can wait a long time for it, and meanwhile it has had its one chance at a new-deal alert without what the page says. A check reads about 12 ad pages (the 60 seconds of `ad_page_seconds_per_run` at one page every 5 seconds; the 30 of `ad_pages_per_run` is never reached): new ads' pages first, then older ads' with what's left, each newest posted first (`_ad_page_phase`). The ads a busy check leaves over join the older ads' queue behind every newer ad still waiting. On 16 December 2026 at 22:00, 979 ads waited (1,182 before the pre-check). The [Lenovo Legion 7 16AGP11](https://olx.ba/artikal/lenovo-legion-7-16agp11-ryzen-ai-9-hx-47032gb1tb16-wqxga-oled-80675407), whose description names its GPU, was 82nd after two checks (a stopped check had saved it; such ads are now new to the next check, see Done → Alerts); 14 of the 116 new ads at 21:20 were still waiting too. Read first the ads that missed their new-ad page read, or order the queue by how much the page could change the outcome (the pre-check's best-case score) rather than by posting time, and allow a bigger budget when many ads are new, as after the app was off. Reading every ad's page would not fix this on its own: it lengthens the queue the same pages come from. It would cost about 5.3 hours of requests to catch up on the 3,792 active ads never read (316 checks at 12 pages), then 25–38 minutes a day for the 300–450 ads first seen each day; after an absence, alerts would wait for all new ads' pages (116 ads at 21:20: about 10 minutes).
 
-## 2. Deal quality
+## 2. Fetching speed
+
+- [ ] Try a shorter delay for ad pages than for search pages (for example 2–3 seconds), watching for blocks. (Needs testing against OLX over some days: a block stops the source for hours.)
+
+## 3. Deal quality
 
 - [ ] Many listings have an unknown CPU. Find it for all, or almost all, of them:
   - [x] from the listing itself (title);
@@ -16,11 +20,11 @@ Open tasks in order of importance, most important first. Finished tasks are unde
 - [ ] Score what comes with the laptop, such as battery life and screen quality, from the maker's catalog. (Each ad checked against the maker's specs keeps their battery, screen, build and weight in `parsed_specs.catalog.facts`, as the catalog words them, and the deal page shows them; see Done → Hardware detection.)
 - [ ] Decide whether a plain "Integrisana" (integrated) should still outweigh a dedicated GPU the description names. One active ad in December 2026 ticks only "Integrisana" for an Acer Nitro V ANV16-42, and its description's RTX 5050 is right (another ad for the same model ticks both); `_pick_gpu` (`src/services/listing_parser.py`) disbelieves it.
 
-## 3. Code health
+## 4. Code health
 
 - [ ] The scheduler checks whether a storage method exists before calling it, in 24 places (`getattr(self.storage, "held_alerts", None)` …), so that the partial `DictStorage` test fake works. A renamed method then turns its feature off without a warning: rename `held_alerts` and owed alerts are never sent, while the tests on `DictStorage` still pass. Call the methods directly and use the real `Storage(tmp_path)` in those tests (`test_scheduler.py` already does in 36 places).
 
-## 4. Cleanup
+## 5. Cleanup
 
 - [ ] Delete the unused sync HTTP path and converters, which only tests call: `guarded_get`, the sync `client`, `reset_run_state`, `to_domain` and its lazy `RawListingDomain` import (`src/sources/base.py`); the `@rate_limit` decorator, `acquire_sync` and the sync `with` support (`src/utils/rate_limit.py`); the domain `RawListing` (`src/models/domain.py:96`) and the parser branch that reads it. About 210 lines.
 - [ ] Delete the empty scaffold files: `src/main.py` (it only raises `NotImplementedError`), `src/api/`, `src/adapters/`, `src/services/parser.py`, `src/services/notifier.py`, `src/models/listing.py`, `src/models/profile.py`, `src/models/score.py`. Drop `api/` and `notifier.py` from the README's file tree.
@@ -28,16 +32,15 @@ Open tasks in order of importance, most important first. Finished tasks are unde
 - [ ] Drop the `requests` and `lxml` dependencies: only `scripts/update_benchmarks.py` uses them, and `httpx.Client` and BeautifulSoup's built-in `"html.parser"` do the same.
 - [ ] Remove the scratch files from the project folder (`diagnose_*.py`, `probe_*.html`, `extract_card.py`, `test_nuxt_parser_v2.py`).
 
-## 5. Features and speed
+## 6. Features and speed
 
 - [ ] In "Strict" location mode, filter by place on OLX itself (its search accepts `cities` / `canton`).
 - [ ] The pre-check that skips ad pages now rules out 28% of them instead of 52%: until the page names the hardware, any price may turn out a bargain. A best case that keeps a CPU the title names in part (an "i5" stays an i5) would rule out more.
-- [ ] Try a shorter delay for ad pages than for search pages (for example 2–3 seconds), watching for blocks. (Needs testing against OLX over some days: a block stops the source for hours.)
 - [ ] Show where the scan of older pages is and when it last started over.
 - [ ] Make `max_pages`, `older_pages_per_run` and the request delay editable on the settings page.
 - [ ] Have the app in multiple languages (English and Serbian): the dashboard, alerts and the digest, with the language chosen in the settings. (Only score explanations have a language setting so far: `scoring.explanation_language`, `en` or `rs`.)
 
-## 6. Someday
+## 7. Someday
 
 - [ ] Search each active profile's budget separately. One search from the lowest to the highest budget wastes pages when budgets are far apart, and OLX's 50-page limit may then not reach back far enough. (Parked in December 2026: the active budgets overlap into one range, 150–2,500 KM, so nothing is wasted, and the logs never show the 50-page limit. 50 pages hold about 6 days of ads in that range, so it matters only after the app is off for longer. Worth it once budgets have a gap: merge overlapping ones and search each range, keeping a scan position per search.)
 - [ ] Read ad pages between checks: a separate paced job that reads a few every minute, so a check itself only searches, scores and alerts. (Probably not needed now: alerts no longer wait for older ads' pages, and the time cap keeps checks short. A second job would also share OLX's pace with the checks.)
@@ -62,7 +65,7 @@ Open tasks in order of importance, most important first. Finished tasks are unde
 - [x] Look up every ad that names an exact model code in the maker's catalog, not only those with no CPU, and compare the ad with it part by part: CPU, graphics, memory, storage and screen size. (`src/services/catalog_check.py`. A part the ad leaves out is completed; on a part they disagree on the worse counts and confidence drops by half of what a missing part costs, except that more memory or storage in the ad is an upgrade, which counts at a quarter of that; the screen is the maker's. HP's parts list now also gives the memory, the drive, the panel, the case and a dedicated GPU from the system board; HP model names such as "15-fd0127dx" are no longer asked, as PartSurfer knew none of 17. In a December 2026 re-score with a sample's answers, 322 ads were checked, 196 of them MacBooks.)
 - [x] Decide whom to trust when the maker's catalog and the ad disagree. (In a December 2026 sample of 126 codes they disagreed on the memory size in 11 of 84 ads and the storage in 10 of 75, the ad saying more in 7 and 9 of them: mostly shops that upgraded the laptop and say so ("CW5W8EAW/16GB", "C86LSET/1TB"). So more memory or storage in the ad is an upgrade: the ad's counts, at a quarter of the confidence a missing part costs, as they still disagree. Less, and any other part they disagree on, is still the worse of the two at half the confidence a missing part costs: CPU 2 of 73 (near-identical chips), graphics and memory type never; the screen, 5 of 76 each the ad misread, is the maker's. On the live database copy, its 16 upgrades (7 memory, 9 storage) cost 3.75 points each instead of 7.5. Each check logs the counts.)
 - [x] Add Apple MacBooks, as the catalogs cover only HP, ASUS, Lenovo and Acer. (Every Apple-silicon model, `src/services/macbooks.py`, from Apple's tech specs and Wikipedia's tables: the model is told from Air, Pro or Neo, the chip, the size and the year, and what all the models that fit share is used. A "MacBook Neo" now takes its A18 Pro and 8 GB as known rather than assumed. Intel MacBooks are left out: one model came with several CPUs.)
-- [x] Find the GPU the same way as the CPU (see 2. Deal quality). (Title, characteristics and description: done. The laptop model: a dedicated GPU from other ads for the same exact code, built-in graphics from the CPU taken from other ads.)
+- [x] Find the GPU the same way as the CPU (see 3. Deal quality). (Title, characteristics and description: done. The laptop model: a dedicated GPU from other ads for the same exact code, built-in graphics from the CPU taken from other ads.)
 - [x] Teach the spec reader Apple's M6 (the November 2026 MacBook Pro 14). (`_APPLE_RE` in `src/services/spec_normalizer.py`. PassMark already listed its CPU: 35,687 over 107 samples, above the Ryzen AI 9 HX 370, so 100. Its GPU, which PassMark doesn't list, is 48.4: the M5's 40.7 moved by Geekbench's Metal averages, M6 89,357 against M5 72,805 (+23%; single reviews say 18–34%). In December 2026 two stored ads named it, the MacBook Pro 14 and a Mac mini; neither had a CPU before.)
 - [x] Ads whose graphics type ("Vrsta grafičke") is "Integrisana + Zasebna" (integrated + dedicated) lost the GPU their description names, and their page said Graphics: "Not stated in the ad", for example the [Lenovo Legion 5](https://olx.ba/artikal/lenovo-legion-5-zadnja-cijena-82096928) with an RTX 4060. (Only a plain "Integrisana" now means integrated only; `parse_specs` in `src/services/listing_parser.py` took any type starting with "integr" so. The deal page shows what it knows of a GPU it cannot name, "Dedicated · 8 GB VRAM, model not stated" (or "Integrated, model not stated": 939 active ads whose CPU is unknown), instead of "Not stated in the ad". The spec reader knows the RX 540X-580X, and an RX 540X takes the benchmark of the RX 540 it renames. Re-reading the stored ads with their pages in December 2026 (4,479 of the 4,493; the other 14 are expired and keep no listing) named the GPU of 13 active ads, all "Integrisana + Zasebna", and changed nothing else: 12 from the description (RTX 2050 to 5060, Quadro P3200, T2000 and M600M, GTX 950 and 960M; the Legion 5 is now an RTX 4060 Laptop with 8 GB) and an HP EliteBook 850 G5's RX 540X, read before as the Intel UHD 620. Active ads with a dedicated GPU and no name went from 79 to 67, those with their VRAM from 9 to 4.)
 
