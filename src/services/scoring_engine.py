@@ -1003,6 +1003,11 @@ class ScoringEngine:
 
         specs = listing.parsed_specs
         maker = specs.catalog
+        for part, (said, theirs) in (maker.upgraded.items() if maker is not None else ()):
+            why.append(
+                f"{_DISAGREEMENT_LABELS[part]}: the ad says {said}, {maker.source} says {theirs}. "
+                "An upgrade, as shops often make: the ad's counts."
+            )
         for part, (said, theirs) in (maker.disagreed.items() if maker is not None else ()):
             if part in _DISAGREEMENT_LABELS:
                 why.append(

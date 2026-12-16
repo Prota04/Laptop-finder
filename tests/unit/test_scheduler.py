@@ -1537,7 +1537,7 @@ async def test_a_check_compares_ads_with_the_makers_catalog(base_config_dict, db
         make_raw_listing("L4", "HP 15-fd0127dx", 650, cpu=""),  # a model name: PartSurfer does not know them
     ]
     answers = {
-        "hp b9yx6et": CatalogAnswer("partsurfer", True, cpu="Intel Core Ultra 7 255U", ram_gb=16,
+        "hp b9yx6et": CatalogAnswer("partsurfer", True, cpu="Intel Core Ultra 7 255U", ram_gb=32,
                                     facts={"battery": "56 Wh"}),
         "hp b9yx7et": CatalogAnswer("partsurfer", False),
         "hp b9yx8et": CatalogAnswer("partsurfer", True, cpu="Intel Core Ultra 5 225U", ram_gb=8),
@@ -1564,21 +1564,27 @@ async def test_a_check_compares_ads_with_the_makers_catalog(base_config_dict, db
         "Intel Core Ultra 7 255U", "HP's parts list for the HP B9YX6ET", True)
     assert stored("L1")["catalog"]["taken"] == ["cpu"] and stored("L1")["catalog"]["facts"] == {"battery": "56 Wh"}
     assert stored("L2")["cpu"]["model"] is None and stored("L2")["catalog"] is None
-    # L3 says 16 GB, HP 8 GB: the lower counts, at half the cost of unknown RAM.
+    # L3 says 16 GB, HP 8 GB: an upgrade, the ad's counts at no cost. L2 says
+    # 16 GB, HP 32 GB: the lower counts, at half the cost of unknown RAM.
     l3 = stored("L3")
-    assert l3["ram_gb"] == 8 and l3["catalog"]["disagreed"] == {"ram": ["16 GB", "8 GB"]}
-    row = db.get_listing("L3", source="olx_ba")
-    plain = spec_confidence(parse_specs(row["title"], row["description"], {}), 700.0)
-    assert row["confidence"] == pytest.approx(plain - 0.15 / 2, abs=0.005)  # kept to 2 places
+    assert l3["ram_gb"] == 16 and l3["catalog"]["upgraded"] == {"ram": ["16 GB", "8 GB"]}
+    assert l3["catalog"]["disagreed"] == {}
+    for listing_id, price, cost in (("L3", 700.0, 0.0), ("L1", 800.0, 0.15 / 2)):
+        row = db.get_listing(listing_id, source="olx_ba")
+        plain = spec_confidence(parse_specs(row["title"], row["description"], {}), price)
+        if listing_id == "L1":  # its CPU came from the catalog too
+            plain = spec_confidence(parse_specs(row["title"] + " Core Ultra 7 255U", row["description"], {}), price)
+        assert row["confidence"] == pytest.approx(plain - cost, abs=0.005)  # kept to 2 places
+    assert stored("L1")["ram_gb"] == 16 and stored("L1")["catalog"]["disagreed"] == {"ram": ["16 GB", "32 GB"]}
     kept = db.catalog_answers()
-    assert kept["hp b9yx6et"]["facts"] == {"battery": "56 Wh"} and kept["hp b9yx6et"]["parts"]["ram_gb"] == 16
+    assert kept["hp b9yx6et"]["facts"] == {"battery": "56 Wh"} and kept["hp b9yx6et"]["parts"]["ram_gb"] == 32
     assert not kept["hp b9yx7et"]["found"]
 
     # Answers are kept: a code is not asked again, one the catalog did not
     # know only after a month, and nothing is kept when it cannot be asked.
     await check(NOW + timedelta(days=29))
     assert asked == ["hp b9yx6et", "hp b9yx7et", "hp b9yx8et"]
-    assert stored("L3")["ram_gb"] == 8  # worked out again from the ad as it reads
+    assert stored("L3")["catalog"]["upgraded"] == {"ram": ["16 GB", "8 GB"]}  # worked out again
     del answers["hp b9yx7et"]
     result = await check(NOW + timedelta(days=31))
     assert asked[3:] == ["hp b9yx7et"]

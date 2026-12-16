@@ -74,14 +74,26 @@ def test_what_both_say_alike_stays():
     assert got.parsed_specs.ram_speed_mts == 5600 and got.parsed_specs.catalog.taken == ["ram"]
 
 
-def test_on_a_part_they_disagree_on_the_worse_counts_at_half_the_cost_of_a_missing_one():
-    target = ad("HP ProBook 4 G1i 16 B9YX4ET Core Ultra 5 225U 16GB DDR5 1TB SSD")
+def test_more_memory_or_storage_than_the_maker_gives_is_an_upgrade_at_no_cost():
+    target = ad("HP ProBook 4 G1i 16 B9YX4ET/16GB-1TB Core Ultra 5 225U 16GB DDR5 1TB SSD")
     got = check(target)
     specs = got.parsed_specs
-    assert (specs.ram_gb, specs.storage_gb) == (8, 512)
-    assert specs.catalog.disagreed == {
+    assert (specs.ram_gb, specs.storage_gb) == (16, 1024)
+    assert specs.catalog.upgraded == {
         "ram": ("16 GB DDR5", "8 GB DDR5 5600 MT/s"), "storage": ("1 TB SSD", "512 GB SSD"),
     }
+    assert specs.catalog.disagreed == {} and specs.ram_speed_mts == 5600  # still completed
+    assert got.confidence == target.confidence
+
+
+def test_less_is_a_disagreement_at_half_the_cost_of_a_missing_part():
+    hp = CatalogAnswer("partsurfer", True, ram_gb=16, storage_gb=1024)
+    target = ad("HP ProBook 4 G1i 16 B9YX4ET Core Ultra 5 225U 8GB DDR5 512GB SSD")
+    got = check(target, hp)
+    specs = got.parsed_specs
+    assert (specs.ram_gb, specs.storage_gb) == (8, 512)  # the ad's, the worse
+    assert specs.catalog.disagreed == {"ram": ("8 GB DDR5", "16 GB"), "storage": ("512 GB SSD", "1 TB")}
+    assert specs.catalog.upgraded == {}
     assert got.confidence == pytest.approx(target.confidence - DISAGREEMENT_SHARE * (0.15 + 0.15), abs=0.005)
 
 

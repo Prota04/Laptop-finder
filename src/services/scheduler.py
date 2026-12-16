@@ -1072,6 +1072,7 @@ class PipelineScheduler:
         if result is not None:
             tally["ads"] += 1
             tally.update(f"took {part}" for part in result.taken)
+            tally.update(f"upgraded {part}" for part in result.upgraded)
             tally.update(f"disagree on {part}" for part in result.disagreed)
         return checked
 

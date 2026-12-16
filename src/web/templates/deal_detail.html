@@ -41,6 +41,9 @@
       {%- if part in (maker.disagreed or {}) -%}
         {%- set said = maker.disagreed[part] -%}
         <div class="meta">The ad says {{ said[0] or 'otherwise' }}; {{ maker.source }} says {{ said[1] }}. {{ "The maker's counts." if part == 'screen' else 'The worse counts.' }}</div>
+      {%- elif part in (maker.upgraded or {}) -%}
+        {%- set said = maker.upgraded[part] -%}
+        <div class="meta">The ad says {{ said[0] }}; {{ maker.source }} says {{ said[1] }}. An upgrade: the ad's counts.</div>
       {%- elif taken and part in (maker.taken or []) -%}
         <div class="meta">Completed from {{ maker.source }}</div>
       {%- endif -%}

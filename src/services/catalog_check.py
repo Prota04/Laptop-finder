@@ -7,17 +7,20 @@ catalog knows (:mod:`src.sources.spec_catalog`) or a MacBook model
 * a part the ad leaves out, or names only in part ("Core i5"), is completed
   from the specs;
 * a part both name alike stays as the ad names it;
-* a part they name differently: the worse of the two counts, and confidence
-  drops by half of what a missing part costs (:data:`DISAGREEMENT_SHARE`).
-  Which of them to trust is not settled yet (see TODO.md). When the worse
-  cannot be told (a CPU or GPU the benchmarks do not know), the ad's stays.
+* more memory or storage than the specs give is an upgrade, which shops
+  often make and say so ("C86LSET/1TB"): the ad's counts, at no cost;
+* any other part they name differently: the worse of the two counts, and
+  confidence drops by half of what a missing part costs
+  (:data:`DISAGREEMENT_SHARE`). When the worse cannot be told (a CPU or GPU
+  the benchmarks do not know), the ad's stays.
 
 The parts: the CPU, the graphics, the memory (size, type and speed), the
 storage (size and type) and the screen size. A memory speed is only ever
-completed, as a catalog gives a module's rated speed, not the one it runs at. The screen size is not scored,
-so it has no worse and costs nothing: the maker's counts (in a December 2026
-sample every ad that disagreed had its size misread). What else the specs
-say (battery, screen, build, weight) is kept for people to read.
+completed, as a catalog gives a module's rated speed, not the one it runs
+at. The screen size is not scored, so it has no worse and costs nothing: the
+maker's counts (in a December 2026 sample every ad that disagreed had its
+size misread). What else the specs say (battery, screen, build, weight) is
+kept for people to read.
 
 Pure functions, no I/O.
 """
@@ -93,7 +96,7 @@ def check_against_maker(
         **update,
         "catalog": CatalogCheck(
             source=source, checked=check.checked, taken=check.taken,
-            disagreed=check.disagreed, facts=dict(answer.facts),
+            upgraded=check.upgraded, disagreed=check.disagreed, facts=dict(answer.facts),
         ),
     })
     gain = spec_confidence(new_specs, listing.price) - spec_confidence(specs, listing.price)
@@ -106,7 +109,16 @@ class _Check:
     def __init__(self) -> None:
         self.checked: list[str] = []
         self.taken: list[str] = []
+        self.upgraded: dict[str, tuple[str, str]] = {}
         self.disagreed: dict[str, tuple[str, str]] = {}
+
+    def record(self, part: str, said: str, theirs: str, *, differ: bool, upgraded: bool, filled: bool) -> None:
+        if differ:
+            self.disagreed[part] = (said, theirs)
+        elif upgraded:
+            self.upgraded[part] = (said, theirs)
+        if filled and not differ:
+            self.taken.append(part)
 
 
 def _score(get: Callable[[str], Any] | None, name: str | None) -> float | None:
@@ -168,12 +180,12 @@ def _ram(specs: ParsedSpecs, answer: CatalogAnswer, check: _Check) -> dict[str, 
         return {}
     check.checked.append("ram")
     gb, kind, speed = specs.ram_gb, specs.ram_type, specs.ram_speed_mts
-    differ = filled = False
+    differ = filled = upgraded = False
     if answer.ram_gb:
         if gb is None:
             gb, filled = answer.ram_gb, True
         elif gb != answer.ram_gb:
-            gb, differ = min(gb, answer.ram_gb), True
+            upgraded, differ = gb > answer.ram_gb, gb < answer.ram_gb  # the ad's counts either way
     their_kind = answer.ram_type
     if their_kind:
         ours_gen, their_gen = sn.ram_generation(kind), sn.ram_generation(their_kind)
@@ -187,13 +199,11 @@ def _ram(specs: ParsedSpecs, answer: CatalogAnswer, check: _Check) -> dict[str, 
     # the laptop may run slower (HP's 5600 modules run at 5200 in some).
     if answer.ram_speed_mts and speed is None and sn.ram_generation(kind) == sn.ram_generation(their_kind):
         speed, filled = answer.ram_speed_mts, True
-    if differ:
-        check.disagreed["ram"] = (
-            _memory(specs.ram_gb, specs.ram_type, specs.ram_speed_mts),
-            _memory(answer.ram_gb, answer.ram_type, answer.ram_speed_mts),
-        )
-    elif filled:
-        check.taken.append("ram")
+    check.record(
+        "ram", _memory(specs.ram_gb, specs.ram_type, specs.ram_speed_mts),
+        _memory(answer.ram_gb, answer.ram_type, answer.ram_speed_mts),
+        differ=differ, upgraded=upgraded, filled=filled,
+    )
     return {"ram_gb": gb, "ram_type": kind, "ram_speed_mts": speed}
 
 
@@ -210,24 +220,22 @@ def _storage(specs: ParsedSpecs, answer: CatalogAnswer, check: _Check) -> dict[s
         return {}
     check.checked.append("storage")
     gb, kind = specs.storage_gb, specs.storage_type if specs.storage_type in _DRIVE_RANK else None
-    differ = filled = False
+    differ = filled = upgraded = False
     if answer.storage_gb:
         if gb is None:
             gb, filled = answer.storage_gb, True
         elif gb != answer.storage_gb:
-            gb, differ = min(gb, answer.storage_gb), True
+            upgraded, differ = gb > answer.storage_gb, gb < answer.storage_gb  # the ad's counts either way
     if answer.storage_type in _DRIVE_RANK:
         if kind is None:
             kind, filled = answer.storage_type, True
         elif _DRIVE_RANK[kind] != _DRIVE_RANK[answer.storage_type]:
             differ = True
             kind = min(kind, answer.storage_type, key=_DRIVE_RANK.__getitem__)
-    if differ:
-        check.disagreed["storage"] = (
-            _drive(specs.storage_gb, specs.storage_type), _drive(answer.storage_gb, answer.storage_type),
-        )
-    elif filled:
-        check.taken.append("storage")
+    check.record(
+        "storage", _drive(specs.storage_gb, specs.storage_type), _drive(answer.storage_gb, answer.storage_type),
+        differ=differ, upgraded=upgraded, filled=filled,
+    )
     return {"storage_gb": gb, "storage_type": kind or specs.storage_type}
 
 

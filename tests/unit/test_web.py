@@ -1440,9 +1440,10 @@ async def test_the_deal_page_shows_the_makers_specs(client, storage):
         parsed_specs=ParsedSpecs(
             cpu=CpuSpecs(normalized_name="Intel Core Ultra 5 225U", model="225U",
                          inferred_from=source, inferred_exact=True),
-            ram_gb=8, ram_type="DDR5", storage_gb=512, storage_type="SSD", screen_size_inches=16.0,
+            ram_gb=8, ram_type="DDR5", storage_gb=1024, storage_type="SSD", screen_size_inches=16.0,
             catalog=CatalogCheck(
-                source=source, checked=["cpu", "gpu", "ram", "storage", "screen"], taken=["cpu", "storage"],
+                source=source, checked=["cpu", "gpu", "ram", "storage", "screen"], taken=["cpu"],
+                upgraded={"storage": ("1 TB SSD", "512 GB SSD")},
                 disagreed={"ram": ("16 GB", "8 GB DDR5 5600 MT/s"), "screen": ("12″", "16″")},
                 facts={"battery": "56 Wh", "screen": "RAW PANEL 16 WUXGA AG 300", "build": "plastic"},
             ),
@@ -1454,7 +1455,7 @@ async def test_the_deal_page_shows_the_makers_specs(client, storage):
             for row in page.select("table.slots tr")}
     assert f"Not named in the ad: taken from {source}" in rows["CPU"]
     assert f"The ad says 16 GB; {source} says 8 GB DDR5 5600 MT/s. The worse counts." in rows["Memory"]
-    assert f"Completed from {source}" in rows["Storage"]
+    assert f"The ad says 1 TB SSD; {source} says 512 GB SSD. An upgrade: the ad's counts." in rows["Storage"]
     assert "The maker's counts." in rows["Screen"] and "RAW PANEL 16 WUXGA AG 300" in rows["Screen"]
     assert "56 Wh when new" in rows["Battery"] and rows["Build"].startswith("Build plastic")
     assert f"checked against {source}" in page.select_one("#specs-h").parent.get_text(" ", strip=True)

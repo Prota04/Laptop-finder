@@ -88,8 +88,12 @@ class CatalogCheck(BaseModel):
     checked: list[str] = Field(default_factory=list)
     #: Of those, the parts the ad leaves out (or in part), completed from the specs.
     taken: list[str] = Field(default_factory=list)
-    #: Of those, the parts the ad names differently: part -> (what the ad
-    #: says, what the specs say).
+    #: Of those, the memory or storage the ad says is bigger than the specs
+    #: give: an upgrade, so the ad's counts. Part -> (what the ad says, what
+    #: the specs say).
+    upgraded: dict[str, tuple[str, str]] = Field(default_factory=dict)
+    #: Of those, the parts the ad names differently otherwise: part -> (what
+    #: the ad says, what the specs say).
     disagreed: dict[str, tuple[str, str]] = Field(default_factory=dict)
     #: What else the specs say, for people to read: battery, screen, build, weight.
     facts: dict[str, str] = Field(default_factory=dict)

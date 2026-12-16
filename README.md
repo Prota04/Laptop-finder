@@ -225,24 +225,26 @@ storage and the screen size.
 
 - A part the ad leaves out, or names only in part ("Core i5", "16GB" without
   a type), is completed from them, as good as the ad naming it.
-- A part they name differently: until it is known which to trust, the worse
-  of the two is scored (the slower CPU or GPU, the smaller memory or drive,
-  an HDD over an SSD, older memory), and confidence drops by half of what a
-  missing part costs (15 points for a CPU or GPU, 7.5 for memory or storage,
-  with the default penalties). When the worse cannot be told (a CPU the
-  benchmarks do not know), the ad's stays.
+- More memory or storage than the maker gives is an upgrade, which shops
+  often make and say so ("C86LSET/1TB"): the ad's counts, at no cost.
+- Any other part they name differently: the worse of the two is scored (the
+  slower CPU or GPU, the smaller memory or drive, an HDD over an SSD, older
+  memory), and confidence drops by half of what a missing part costs (15
+  points for a CPU or GPU, 7.5 for memory or storage, with the default
+  penalties). When the worse cannot be told (a CPU the benchmarks do not
+  know), the ad's stays.
 - The screen size is not scored: the maker's is shown when they differ.
 - A memory speed is only completed, never compared: catalogs give a module's
   rated speed, which the laptop may run slower.
 
 The deal page says what came from where ("Completed from HP's parts list for
-the HP B9YX4ET", "The ad says 16 GB; HP's parts list says 8 GB. The worse
-counts."), and shows the battery's capacity, the display and the build the
-maker gives. The score explanation names every disagreement. Each check logs
-how many ads it compared and on which parts they disagreed ("maker's specs:
-322 ads checked; disagree on ram 11, ..."). Other ads are not asked for a
-part the maker's specs speak to, and a part they contradict is not passed on
-to other ads.
+the HP B9YX4ET", "The ad says 1 TB SSD; HP's parts list says 256 GB SSD. An
+upgrade: the ad's counts."), and shows the battery's capacity, the display
+and the build the maker gives. The score explanation names every upgrade and
+disagreement. Each check logs how many ads it compared, and the parts
+upgraded and disagreed on ("maker's specs: 322 ads checked; disagree on ram
+4, ..., upgraded storage 9"). Other ads are not asked for a part the maker's
+specs speak to, and a part they contradict is not passed on to other ads.
 
 In December 2026, 1,264 of the 4,112 active ads named an exact code a catalog
 can look up (728 codes). In a sample of 126 codes, HP knew all 28 product
@@ -250,8 +252,9 @@ numbers asked and Icecat 22 of 81 Lenovo, ASUS and Acer codes. Among the ads
 for the codes found, the catalog and the ad disagreed on the CPU in 2 of 73
 (near-identical chips: "7445H" against "7445HS"), on the graphics and the
 memory type never, on the memory size in 11 of 84 and the storage in 10 of
-75, mostly shops that upgraded the laptop and say so ("C86LSET/1TB"), and on
-the screen in 5 of 76, each time a size misread from the ad.
+75, and on the screen in 5 of 76, each time a size misread from the ad. In 7
+of the 11 and 9 of the 10 the ad said more, mostly shops that upgraded the
+laptop and say so: hence the ad's counts there.
 
 #### Placeholder characteristics
 
