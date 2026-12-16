@@ -9,3 +9,6 @@ __pycache__/
 logs/
 .env
 config.local.json
+
+# Kept local only: the task list is not part of the repo
+TODO.md
