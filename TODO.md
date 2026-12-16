@@ -4,7 +4,10 @@ Open tasks in order of importance, most important first. Finished tasks are unde
 
 ## 1. Bugs
 
-None open.
+- [ ] An ad whose graphics type ("Vrsta grafičke") is "Integrisana + Zasebna" (integrated + dedicated) loses the GPU its description names, and its page says Graphics: "Not stated in the ad". For example, the [Lenovo Legion 5](https://olx.ba/artikal/lenovo-legion-5-zadnja-cijena-82096928) whose description says "Grafička kartica: NVIDIA GeForce RTX 4060 8 GB GDDR6". `parse_specs` (`src/services/listing_parser.py`) takes any type starting with "integr" to mean integrated only, so `_pick_gpu` disbelieves the description's dedicated GPU, as it should for a plain "Integrisana". What is left is a dedicated GPU with 8 GB and no name: no GPU score in any profile ("GPU score is weak or missing"), and in Best Value 55% confidence. Read only "Integrisana" as integrated. On December 2026 data that names the GPU of 12 active ads, all of them "Integrisana + Zasebna", and changes no other of the 4,493 stored: RTX 2050 to 5060, Quadro P3200, T2000 and M600M, GTX 950 and 960M. Also:
+  - The deal page drops what it knows about a GPU without a name: the Graphics row shows "Not stated in the ad" even when the ad says dedicated and how much VRAM (`src/web/templates/deal_detail.html`). 78 active ads, 9 with their VRAM. Show "Dedicated · 8 GB VRAM, model not stated" instead.
+  - "Radeon RX 540X" is read as built-in "AMD Radeon Graphics": the reader knows "RX 540" but not the X models (1 active ad, an HP EliteBook 850 G5 whose title and description both name it).
+  - Not part of this: one active ad ticks only "Integrisana" for an Acer Nitro V ANV16-42, and its description's RTX 5050 is right (another ad for the same model ticks both). Whether a plain "Integrisana" should still outweigh a GPU the description names is a separate call.
 
 ## 2. Deal quality
 
