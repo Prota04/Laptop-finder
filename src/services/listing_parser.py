@@ -665,7 +665,8 @@ def parse_specs(title: str, description: str | None, params: dict[str, str]) -> 
         [title, gpu_named],
         description,
         " | ".join(x for x in (title, param_text) if x),
-        str(params.get(_GPU_KIND_KEY) or "").lower().startswith("integr"),
+        # Only a plain "Integrisana": "Integrisana + Zasebna" has a card too.
+        str(params.get(_GPU_KIND_KEY) or "").strip().lower() == "integrisana",
     )
     if gpu.is_dedicated and gpu.vram_gb is None:
         vram = _NUMBER_RE.match(str(params.get(_VRAM_KEY) or ""))

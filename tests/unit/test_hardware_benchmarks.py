@@ -115,6 +115,15 @@ class TestLaptopGpus:
         with_data(gpus={"nvidia t1200 laptop gpu": 34.9})
         assert benchmark_score("gpu", "NVIDIA Quadro T1200").score == 34.9
 
+    def test_rx_540x_is_the_rx_540(self):
+        with_data(gpus={"amd radeon rx 540": 11.6, "amd radeon 540x": 9.3})
+        match = benchmark_score("gpu", "AMD Radeon RX 540X")
+        assert (match.score, match.tier) == (11.6, "exact")
+
+    def test_an_x_model_listed_on_its_own_keeps_its_figure(self):
+        with_data(gpus={"amd radeon rx 560x": 18.2, "amd radeon rx 560": 18.4})
+        assert benchmark_score("gpu", "AMD Radeon RX 560X").score == 18.2
+
 
 class TestPrecedence:
     """Hand-set figure > data/benchmarks.json > estimate > unknown."""

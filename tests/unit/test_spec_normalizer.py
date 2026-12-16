@@ -178,6 +178,34 @@ class TestGpuNames:
         assert gpu.canonical == expected
         assert gpu.is_dedicated is dedicated
 
+    @pytest.mark.parametrize(
+        ("text", "expected", "vram"),
+        [
+            ("AMD Radeon RX 540X 2 GB GDDR5", "AMD Radeon RX 540X", 2),
+            ("HP 850 G5 i7 16GB RAM 512GB NVME AMD RX 540X 2GB", "AMD Radeon RX 540X", 2),
+            ("rx 550x", "AMD Radeon RX 550X", None),
+            ("Radeon RX 560X 4GB", "AMD Radeon RX 560X", 4),
+            ("RX 570X", "AMD Radeon RX 570X", None),
+            ("RX580X", "AMD Radeon RX 580X", None),
+            ("Radeon RX 540", "AMD Radeon RX 540", None),
+            ("Radeon 540X", "AMD Radeon 540X", None),
+        ],
+    )
+    def test_the_x_models_of_the_rx_500s(self, text, expected, vram):
+        from src.services.hardware_benchmarks import benchmark_score
+
+        gpu = sn.normalize_gpu(text)
+        assert (gpu.canonical, gpu.is_dedicated, gpu.vram_gb) == (expected, True, vram)
+        match = benchmark_score("gpu", gpu.canonical)
+        assert match is not None and match.tier == "exact", gpu.canonical
+
+    def test_their_memory_is_not_the_ram(self):
+        assert sn.normalize_ram("HP 850 G5 i7 16GB RAM 512GB NVME AMD RX 540X 2GB") == 16
+        assert sn.normalize_ram("8GB RX 560X 4GB") == 8
+
+    def test_an_rx_model_with_no_x_version_stays_unread(self):
+        assert sn.normalize_gpu("RX 6600X").canonical is None
+
     def test_4k_display_is_not_a_gpu(self):
         assert sn.normalize_gpu("Dell XPS 4K UHD touch").canonical is None
 

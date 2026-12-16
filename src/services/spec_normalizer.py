@@ -462,8 +462,9 @@ _QUADRO_RE = re.compile(r"\bquadro[\s\-]+(rtx[\s\-]*)?([tpmk]?[\s\-]?\d{3,4}m?)\
 _NVIDIA_T_RE = re.compile(r"\bt(400|500|550|600|1000|1200|2000)\b", re.IGNORECASE)
 _TESLA_RE = re.compile(r"\btesla[\s\-]+([a-z]?\d{2,4})\b", re.IGNORECASE)
 
+#: The RX 540X-580X are 2018's names for the RX 540-580.
 _RX_RE = re.compile(
-    r"\b(?:radeon[\s\-]+)?rx[\s\-]*([4-9]\d{2,3})[\s\-]?(xtx|xt|m|s)?(?![a-z0-9])", re.IGNORECASE
+    r"\b(?:radeon[\s\-]+)?rx[\s\-]*(5[4-8]0x|[4-9]\d{2,3})[\s\-]?(xtx|xt|m|s)?(?![a-z0-9])", re.IGNORECASE
 )
 _RADEON_PRO_RE = re.compile(
     r"\b(?:radeon[\s\-]+pro[\s\-]+(?:wx[\s\-]*)?|firepro[\s\-]+)(w?\d{3,4}[mx]?)\b", re.IGNORECASE
@@ -494,7 +495,7 @@ _VRAM_RE = re.compile(
 
 #: "GTX 1650 4GB": a figure this small right after a graphics card is its own memory.
 _GPU_VRAM_RE = re.compile(
-    r"\b(?:rtx|gtx|mx|rx|quadro)[\s\-]*[a-z]?\d{3,4}(?:[\s\-]?(?:ti|super|xt|ada|m))?[\s,]+([246])\s?gb\b",
+    r"\b(?:rtx|gtx|mx|rx|quadro)[\s\-]*[a-z]?\d{3,4}(?:[\s\-]?(?:ti|super|xt|x|ada|m))?[\s,]+([246])\s?gb\b",
     re.IGNORECASE,
 )
 
@@ -502,7 +503,7 @@ _GPU_VRAM_RE = re.compile(
 #: "32GB RTX 5060 8GB": with the RAM already stated, a figure after the card is the card's.
 _RAM_THEN_VRAM_RE = re.compile(
     r"((?<!\d)\d{1,2}\s?gb\b.{0,30}?\b(?:rtx|gtx|rx|quadro)[\s\-]*[a-z]?\d{3,4}"
-    r"(?:[\s\-]?(?:ti|super|xt|ada|m))?[\s,]+)\d{1,2}\s?gb\b",
+    r"(?:[\s\-]?(?:ti|super|xt|x|ada|m))?[\s,]+)\d{1,2}\s?gb\b",
     re.IGNORECASE,
 )
 
@@ -579,7 +580,7 @@ def _normalize_gpu_inner(text: str | None) -> GpuNorm:
     # --- Dedicated AMD / Intel Arc ------------------------------------------ #
     m = _RX_RE.search(t)
     if m:
-        model, variant = m.group(1), (m.group(2) or "").upper()
+        model, variant = m.group(1).upper(), (m.group(2) or "").upper()
         joined = f"{model}{variant}" if variant in ("M", "S", "") else f"{model} {variant}"
         return dedicated(f"AMD Radeon RX {joined}", f"RX {model[0]}")
     m = _RADEON_PRO_RE.search(t)
