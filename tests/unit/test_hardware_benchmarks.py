@@ -220,6 +220,7 @@ class TestOrder:
             ("Intel Core i7-12800H", "Intel Core i5-1145G7"),
             ("Intel Core i5 11th Gen", "Intel Core i5 8th Gen"),
             ("Apple M3", "Apple M1"),
+            ("Apple M6", "Apple M5"),
             ("Intel Core i3-10110U", "Intel Celeron N4020"),
             ("Intel Core 7", "Intel Core 5"),  # no model number: estimated as the U part
             ("Intel Core 7 240H", "Intel Core 7"),
@@ -237,6 +238,8 @@ class TestOrder:
             ("NVIDIA GeForce RTX 5060 Laptop", "NVIDIA GeForce RTX 4050 Laptop"),
             ("Intel Iris Xe Graphics", "Intel HD Graphics 520"),
             ("NVIDIA RTX A3000", "Intel UHD Graphics 605"),
+            ("Apple M6 GPU", "Apple M5 GPU"),
+            ("Apple M4 Pro GPU", "Apple M6 GPU"),
         ],
     )
     def test_gpu_order(self, better, worse):

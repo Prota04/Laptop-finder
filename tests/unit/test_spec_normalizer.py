@@ -90,6 +90,7 @@ class TestCpuNames:
             ("Intel®Core™i5-1235U", "Intel Core i5-1235U", 12),
             ("Macbook Air M1 8GB", "Apple M1", 1),
             ("MacBook Pro M3 Pro 18GB", "Apple M3 Pro", 3),
+            ("Apple MacBook Pro 14 M6 12C-CPU 12C-GPU 16GB 1TB 96W,us", "Apple M6", 6),
             ("Dell Vostro 15 5510 | i5 11. gen", "Intel Core i5 11th Gen", 11),
             ("Thinkbook G2 i5-11th,8G ddr4", "Intel Core i5 11th Gen", 11),
             ("HP Elitebook 840 G7 Core i5 10th gen.", "Intel Core i5 10th Gen", 10),
@@ -351,6 +352,7 @@ def test_graphics_memory_is_not_mistaken_for_ram(title, ram):
         ("Ryzen AI 5 340", "AMD Radeon 840M"),
         ("MacBook Air M2", "Apple M2 GPU"),
         ("M3 Pro", "Apple M3 Pro GPU"),
+        ("MacBook Pro 14 M6", "Apple M6 GPU"),
         # The model does not settle it, or there is no built-in graphics.
         ("Core i5 11th gen", None),
         ("Intel Core i7", None),
@@ -401,7 +403,7 @@ def test_ram_generation(kind, gen):
      "i7-13620H", "Core 7 150U", "Core Ultra 7 155U", "Core Ultra 5 125H", "Core Ultra 5 225H",
      "Core Ultra 7 258V", "Celeron N4020", "Pentium Silver N5030", "Ryzen 5 3500U",
      "Ryzen 7 4800H", "Ryzen 7 6800H", "Ryzen 5 7520U", "Ryzen 7 8845HS", "Ryzen AI 5 330",
-     "Ryzen AI 9 HX 370", "Apple M1", "M4 Max", "Apple M5"],
+     "Ryzen AI 9 HX 370", "Apple M1", "M4 Max", "Apple M5", "Apple M6"],
 )
 def test_every_named_integrated_gpu_has_a_benchmark(cpu):
     from src.services.hardware_benchmarks import benchmark_score
