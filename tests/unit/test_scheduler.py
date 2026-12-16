@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from src.config import AppConfig, SourceConfig
-from src.models.domain import CpuSpecs, GpuSpecs, Listing, ParsedSpecs
+from src.models.domain import AdDetails, CpuSpecs, GpuSpecs, Listing, ParsedSpecs
 from src.services.listing_parser import ListingParser, parse_specs, spec_confidence
 from src.services.scheduler import (
     ADAPTER_REGISTRY,
@@ -999,6 +999,114 @@ async def test_held_alert_of_a_sold_laptop_is_dropped(base_config_dict, db):
     assert result.inactive_marked == 1
     assert result.notification_candidates == []
     assert held_ids(db) == []
+
+
+# --------------------------------------------------------------------------- #
+# A check stopped partway, as when the app is closed during it
+# --------------------------------------------------------------------------- #
+
+
+class HangingPages(FakeAdapter):
+    """Searches, then hangs on its first ad page."""
+
+    reads_ad_pages = True
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.reading = asyncio.Event()
+
+    async def fetch_ad_details(self, listing_id: str, url: str) -> AdDetails:
+        self.reading.set()
+        await asyncio.Event().wait()
+        raise AssertionError("never reached")
+
+
+class PagesBeforeAlerts(FakeAdapter):
+    """Records each ad page read and how many alerts had gone out by then."""
+
+    reads_ad_pages = True
+
+    def __init__(self, *args, notifier: RecordingNotifier, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.notifier = notifier
+        self.read: list[tuple[str, int]] = []
+
+    async def fetch_ad_details(self, listing_id: str, url: str) -> AdDetails:
+        self.read.append((listing_id, len(self.notifier.sent)))
+        return AdDetails(source="olx_ba", listing_id=listing_id, fetched_at=NOW)
+
+
+async def stop_during_ad_pages(cfg, db, listings, notifier) -> None:
+    """Run a check that saves ``listings`` and stop it at its first ad page."""
+    adapter = HangingPages(listings=listings)
+    sched = PipelineScheduler(cfg, db, adapter_factory=adapter_map_factory({"olx_ba": adapter}),
+                              notifier=notifier, now_fn=lambda: NOW)
+    task = asyncio.create_task(sched.run_once())
+    await adapter.reading.wait()
+    await sched.stop()
+    assert task.cancelled()
+
+
+def vague_thinkpad():
+    """An ad whose page is worth reading: no CPU named, within the budget."""
+    return make_raw_listing("L1", "Lenovo ThinkPad T480", 700, cpu=None)
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_check_is_recorded_as_interrupted(base_config_dict, db):
+    cfg = make_app_cfg(base_config_dict, notification={"minimum_score": 0.0})
+    await stop_during_ad_pages(cfg, db, [vague_thinkpad()], RecordingNotifier())
+    (run,) = db.recent_runs()
+    assert run["status"] == "interrupted"
+    assert run["listings_new"] == 1
+    assert "stopped before it finished" in run["errors_json"]
+
+
+@pytest.mark.asyncio
+async def test_the_ads_of_a_stopped_check_are_new_in_the_next_one(base_config_dict, db):
+    cfg = make_app_cfg(base_config_dict, notification={"minimum_score": 0.0})
+    notifier = RecordingNotifier()
+    await stop_during_ad_pages(cfg, db, [vague_thinkpad()], notifier)
+    assert notifier.sent == []
+    assert db.unalerted_listings() == {("olx_ba", "L1")}
+
+    # The next check's search does not reach the ad (it stops before its page),
+    # yet the ad is new there: its page is read before the alerts, and it is alerted.
+    other = make_raw_listing("L2", "Dell Latitude 7490", 800)
+    adapter = PagesBeforeAlerts(listings=[other], errors=["page 2 failed"], notifier=notifier)
+    sched = PipelineScheduler(cfg, db, adapter_factory=adapter_map_factory({"olx_ba": adapter}),
+                              notifier=notifier, now_fn=lambda: NOW)
+    second = await sched.run_once()
+    assert second.new_listings == 1  # L2: only ads saved by this check count as found new
+    assert adapter.read == [("L1", 0)]
+    alerted = {c.listing.listing_id: c for c in notifier.sent}
+    assert set(alerted) == {"L1", "L2"}
+    assert alerted["L1"].event_type == "new_deal"
+    assert "new listing above score threshold" in alerted["L1"].reason_summary
+    assert db.unalerted_listings() == set()
+
+
+@pytest.mark.asyncio
+async def test_a_check_that_gets_through_its_alerts_leaves_no_ad_new(base_config_dict, db):
+    # An ad under the alert score when first seen is not alerted as new later,
+    # once it qualifies: that is a listing, no longer a new one.
+    cfg = make_app_cfg(base_config_dict, notification={"minimum_score": 99.0})
+    notifier = RecordingNotifier()
+    await sqlite_scheduler(cfg, db, two_raw(), notifier=notifier).run_once()
+    assert notifier.sent == [] and db.unalerted_listings() == set()
+
+    lower = make_app_cfg(base_config_dict, notification={"minimum_score": 0.0})
+    result = await sqlite_scheduler(lower, db, two_raw(), notifier=notifier).run_once()
+    assert result.notification_candidates == []
+
+
+@pytest.mark.asyncio
+async def test_stop_without_a_check_in_progress_does_nothing(base_config_dict, db):
+    sched = sqlite_scheduler(make_app_cfg(base_config_dict), db, two_raw())
+    await sched.stop()
+    result = await sched.run_once()
+    await sched.stop()
+    assert result.status == "success"
 
 
 @pytest.mark.asyncio

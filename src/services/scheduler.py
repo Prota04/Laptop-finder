@@ -233,7 +233,7 @@ class RunResult:
     started_at: datetime
     finished_at: datetime | None = None
     dry_run: bool = False
-    status: Literal["success", "partial", "failed", "skipped"] = "success"
+    status: Literal["success", "partial", "failed", "skipped", "interrupted"] = "success"
     enabled_sources: list[str] = field(default_factory=list)
     skipped_sources: list[str] = field(default_factory=list)
     failed_sources: list[str] = field(default_factory=list)
@@ -392,6 +392,8 @@ class PipelineScheduler:
         self.catalog_lookup = catalog_lookup
         self._paused_until: dict[str, datetime] = {}
         self.active_run_id: str | None = None
+        #: The task running the check in progress, for :meth:`stop`.
+        self._check_task: asyncio.Task[Any] | None = None
         #: How far the check in progress is (None between checks).
         self.progress: RunProgress | None = None
         #: The outcome of the last check that ran to its end.
@@ -439,6 +441,16 @@ class PipelineScheduler:
                 if not held:
                     return self._skipped(run_id, dry_run, "another process is running a check")
                 return await self._run_guarded(dry_run=dry_run, run_id=run_id)
+
+    async def stop(self) -> None:
+        """Stop the check in progress in this process, if any, and wait until
+        it has recorded how far it got. Call it before closing the storage:
+        a check stopped later cannot write its run log."""
+        task = self._check_task
+        if task is None or task.done() or task is asyncio.current_task():
+            return
+        task.cancel()
+        await asyncio.wait({task})
 
     def _skipped(self, run_id: str | None, dry_run: bool, reason: str) -> RunResult:
         result = RunResult(
@@ -489,14 +501,20 @@ class PipelineScheduler:
         self.active_run_id = result.run_id
         self.progress = RunProgress(result.run_id, result.started_at, self._progress_plan())
         self._adapters, self._page_budgets, self._catalog_asked = {}, {}, 0
+        self._check_task = asyncio.current_task()
         log.info("run %s started (dry_run=%s)", result.run_id, dry_run)
         try:
             await self._run_phases(result)
+        except asyncio.CancelledError:  # the app is closing (see stop())
+            result.status = "interrupted"
+            result.warnings.append("the check was stopped before it finished")
+            raise
         except Exception as exc:  # truly unexpected - keep the log honest
             log.exception("run %s crashed", result.run_id)
             result.errors.append(f"fatal: {exc}")
             result.status = "failed"
         finally:
+            self._check_task = None
             await self._close_adapters()
             result.finished_at = self._now_fn()
             self.active_run_id = None
@@ -562,6 +580,9 @@ class PipelineScheduler:
         self._save_scan_positions(r, batches)
         fetched_keys = {_key(l) for l in listings}
         listings = listings + self._stored_listings(r, fetched_keys)
+        # An ad stays new until a check gets through its alerts, so the ads of
+        # a check that stopped before them are new here too.
+        new_keys = self._unalerted(r, new_keys)
         # New ads' pages come before scoring: an ad is alerted as new only now.
         listings = await self._ad_page_phase(r, listings, "ad_pages", lambda l: _key(l) in new_keys)
         await self._catalog_phase(r, listings, lambda l: _key(l) in new_keys)
@@ -574,6 +595,7 @@ class PipelineScheduler:
         # 9) Candidates + 11) send --------------------------------------------- #
         self._step("alerts")
         self._notification_phase(r, fetched_keys, new_keys, drops, dry_run=r.dry_run)
+        self._alerts_done(r, new_keys)
         self._digest_phase(r)
 
         # 12) Older ads' pages, with what is left of the budget: they cannot
@@ -795,6 +817,27 @@ class PipelineScheduler:
             else:  # 'unchanged'
                 r.unchanged_listings += 1
         return new_keys, drops
+
+    def _unalerted(self, r: RunResult, new_keys: set[ListingKey]) -> set[ListingKey]:
+        """The ads still new: this check's, and those a check that stopped
+        before its alerts had saved."""
+        try:
+            stored = self.storage.unalerted_listings()
+        except Exception as exc:  # defensive: then only this check's ads are new
+            r.warnings.append(f"ads not yet through a check's alerts could not be read: {exc}")
+            return set(new_keys)
+        carried = stored - new_keys
+        if carried:
+            log.info("%d ad(s) saved by a check that stopped before its alerts are new again",
+                     len(carried))
+        return new_keys | stored
+
+    def _alerts_done(self, r: RunResult, keys: set[ListingKey]) -> None:
+        """The new ads have been through this check's alerts: no longer new."""
+        try:
+            self.storage.clear_unalerted(keys)
+        except Exception as exc:  # defensive: the next check treats them as new again
+            r.warnings.append(f"new ads could not be marked as through the alerts: {exc}")
 
     def _sweep_phase(self, r: RunResult, batches: Mapping[str, _SourceBatch]) -> None:
         """Deactivate listings that disappeared (PRD §16)."""
@@ -1363,7 +1406,7 @@ class PipelineScheduler:
         for pr in r.profile_results:
             for sl in pr.scored:
                 key = _key(sl.listing)
-                if key not in fetched_keys and key not in held:
+                if key not in fetched_keys and key not in held and key not in new_keys:
                     continue
                 if sl.final_score < self._notify_threshold(sl.profile_name):
                     continue
@@ -1763,7 +1806,12 @@ def start_loop(  # pragma: no cover - wiring helper
     minutes = interval_minutes or scheduler.config.check_interval_minutes
 
     async def _job() -> None:
-        await scheduler.run_once()
+        try:
+            await scheduler.run_once()
+        except asyncio.CancelledError:
+            # The app is closing (PipelineScheduler.stop); the check has logged
+            # it. Without this the scheduler logs it as a failed job.
+            log.info("check stopped: the app is closing")
 
     sched = AsyncIOScheduler()
     sched.add_job(

@@ -41,7 +41,7 @@ __all__ = [
 #: Run statuses the scheduler writes, by how they should be shown.
 _RUN_LEVELS = {
     "success": "ok", "running": "note", "partial": "warn", "skipped": "warn",
-    "failed": "err", "blocked": "err",
+    "interrupted": "warn", "failed": "err", "blocked": "err",
 }
 
 
@@ -82,6 +82,7 @@ def clock(seconds: int | float | None) -> str:
 _CHECK_TITLES = {
     "success": "Check finished",
     "partial": "Check finished with warnings",
+    "interrupted": "Check stopped before it finished",
     "failed": "Check failed",
 }
 

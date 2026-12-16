@@ -39,7 +39,7 @@ logger = logging.getLogger(__name__)
 #: v5: listings.listing_json (re-scoring), scores.is_current / performance_score.
 #: A new table needs no new version: CREATE TABLE IF NOT EXISTS adds it, and
 #: older code that does not know it still opens the database (ad_details,
-#: held_alerts, catalog_specs).
+#: held_alerts, catalog_specs, unalerted_listings).
 SCHEMA_VERSION = 6
 
 _TABLES_SQL = """
@@ -153,6 +153,15 @@ CREATE TABLE IF NOT EXISTS held_alerts (
     event_type      TEXT NOT NULL DEFAULT 'new_deal',  -- 'new_deal' | 'price_drop'
     old_price_eur   REAL,                              -- price_drop: the price it fell from
     held_since      TEXT NOT NULL,
+    PRIMARY KEY (source, listing_id)
+);
+
+-- Ads saved as new that no check has yet taken through its alerts: the check
+-- that saved them stopped first. A later check treats them as new.
+CREATE TABLE IF NOT EXISTS unalerted_listings (
+    source          TEXT NOT NULL,
+    listing_id      TEXT NOT NULL,
+    saved_at        TEXT NOT NULL,
     PRIMARY KEY (source, listing_id)
 );
 
@@ -390,7 +399,8 @@ class Storage:
         """Insert or refresh a listing. Returns 'new' | 'unchanged' | 'updated'.
 
         * First sighting → row inserted, price history seeded, ``first_seen_at``
-          stamped (PRD §13.1 "detect new listings").
+          stamped (PRD §13.1 "detect new listings"), and the listing marked as
+          not yet through a check's alerts (:meth:`unalerted_listings`).
         * Repeat sighting → fields refreshed; a price-history row is added only
           when the price actually changed ('updated'), else 'unchanged'.
         """
@@ -448,6 +458,11 @@ class Storage:
                     )
                     if listing.price_bam is not None:
                         self._record_price(conn, listing.source, listing.listing_id, listing.price_bam, now_iso)
+                    conn.execute(
+                        "INSERT OR IGNORE INTO unalerted_listings (source, listing_id, saved_at) "
+                        "VALUES (?, ?, ?)",
+                        (listing.source, listing.listing_id, now_iso),
+                    )
                     return "new"
 
                 old_price: float | None = existing["price_bam"]
@@ -1042,6 +1057,30 @@ class Storage:
                 )
         except sqlite3.Error as exc:
             raise StorageError(f"replace_held_alerts failed: {exc}") from exc
+
+    # ------------------------------------------------------------------ #
+    # Listings not yet through a check's alerts
+    # ------------------------------------------------------------------ #
+
+    def unalerted_listings(self) -> set[tuple[str, str]]:
+        """(source, listing id) of the listings saved as new that no check has
+        taken through its alerts yet."""
+        conn = self._require_conn()
+        with self._lock:
+            rows = conn.execute("SELECT source, listing_id FROM unalerted_listings").fetchall()
+        return {(r["source"], r["listing_id"]) for r in rows}
+
+    def clear_unalerted(self, keys: Iterable[tuple[str, str]]) -> None:
+        """Mark ``keys`` as through a check's alerts."""
+        conn = self._require_conn()
+        try:
+            with self._tx():
+                conn.executemany(
+                    "DELETE FROM unalerted_listings WHERE source = ? AND listing_id = ?",
+                    list(keys),
+                )
+        except sqlite3.Error as exc:
+            raise StorageError(f"clear_unalerted failed: {exc}") from exc
 
     # ------------------------------------------------------------------ #
     # Run logs

@@ -66,7 +66,8 @@ def test_confidence_level(confidence, level):
 
 @pytest.mark.parametrize(
     "status, level",
-    [("success", "ok"), ("partial", "warn"), ("failed", "err"), ("blocked", "err"), ("odd", "warn"), (None, "warn")],
+    [("success", "ok"), ("partial", "warn"), ("interrupted", "warn"), ("failed", "err"), ("blocked", "err"),
+     ("odd", "warn"), (None, "warn")],
 )
 def test_run_level(status, level):
     assert run_level(status) == level

@@ -399,6 +399,33 @@ class TestHeldAlerts:
         assert store.held_alerts() == []
 
 
+class TestUnalertedListings:
+    def test_a_new_listing_waits_until_cleared(self, store) -> None:
+        store.upsert_listing(make_listing("1"))
+        store.upsert_listing(make_listing("2"))
+        assert store.unalerted_listings() == {("olx_ba", "1"), ("olx_ba", "2")}
+        store.clear_unalerted([("olx_ba", "1")])
+        assert store.unalerted_listings() == {("olx_ba", "2")}
+
+    def test_seeing_a_listing_again_does_not_make_it_new(self, store) -> None:
+        store.upsert_listing(make_listing("1", price=750.0))
+        store.clear_unalerted([("olx_ba", "1")])
+        store.upsert_listing(make_listing("1", price=700.0))
+        assert store.unalerted_listings() == set()
+
+    def test_saved_with_the_listing_or_not_at_all(self, store, monkeypatch) -> None:
+        import sqlite3
+
+        def locked(*_args, **_kwargs):
+            raise sqlite3.OperationalError("database is locked")
+
+        with monkeypatch.context() as m:
+            m.setattr(store, "_record_price", locked)
+            with pytest.raises(StorageError):
+                store.upsert_listing(make_listing("1"))
+        assert store.unalerted_listings() == set()
+
+
 class TestRunLogs:
     def _entry(self, minute: int) -> RunLogEntry:
         start = datetime(2026, 11, 3, 12, minute, tzinfo=timezone.utc)
