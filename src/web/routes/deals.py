@@ -79,6 +79,10 @@ def _chips(q: CatalogQuery, params: list[tuple[str, str]], facets: dict) -> list
         lo = f"{q.price_min:g}" if q.price_min is not None else "0"
         hi = f"{q.price_max:g}" if q.price_max is not None else "∞"
         add(f"{lo}–{hi} BAM", "price_min", "price_max")
+    if q.storage_min is not None or q.storage_max is not None:
+        lo = storage_size(q.storage_min) if q.storage_min is not None else "0 GB"
+        hi = storage_size(q.storage_max) if q.storage_max is not None else "∞"
+        add(f"Storage {lo}–{hi}", "storage_min", "storage_max")
     for facet in ("ram", "graphics", "condition"):
         for opt in facets[facet]:
             if opt["checked"]:

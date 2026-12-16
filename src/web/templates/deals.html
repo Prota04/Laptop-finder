@@ -81,7 +81,22 @@
       </div>
     </details>
 
-    {% for key, title in [('ram', 'Memory'), ('graphics', 'Graphics'), ('condition', 'Condition')] %}
+    {% for key, title in [('ram', 'Memory'), ('storage', 'Storage (GB)'), ('graphics', 'Graphics'), ('condition', 'Condition')] %}
+    {% if key == 'storage' %}
+    <details class="facet" open>
+      <summary><span class="micro">{{ title }}</span></summary>
+      <div class="facet-body">
+        <div class="range-row">
+          <input type="number" name="storage_min" min="0" step="1" inputmode="numeric" aria-label="Minimum storage in GB"
+                 placeholder="{{ storage_bounds[0]|int if storage_bounds else 'Min' }}" value="{{ q.storage_min|int if q.storage_min is not none else '' }}">
+          <span>–</span>
+          <input type="number" name="storage_max" min="0" step="1" inputmode="numeric" aria-label="Maximum storage in GB"
+                 placeholder="{{ storage_bounds[1]|int if storage_bounds else 'Max' }}" value="{{ q.storage_max|int if q.storage_max is not none else '' }}">
+        </div>
+        <p class="meta" style="margin:4px 0 0">Ads give 1 TB as 1000 or 1024 GB: either counts.</p>
+      </div>
+    </details>
+    {% else %}
     <details class="facet" open>
       <summary><span class="micro">{{ title }}</span></summary>
       <div class="facet-body">
@@ -93,6 +108,7 @@
         {% endfor %}
       </div>
     </details>
+    {% endif %}
     {% endfor %}
 
     <details class="facet" {{ 'open' if q.max_age_days else '' }}>

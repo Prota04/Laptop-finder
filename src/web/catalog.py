@@ -1,8 +1,8 @@
 """The deals catalog: faceted filters with live counts over scored listings.
 
 The score, profile and sort order are applied in SQL by
-:func:`src.web.deal_queries.fetch_deals`; the facets (price, RAM, graphics,
-condition, age, confidence, text) are applied here, in Python, over the
+:func:`src.web.deal_queries.fetch_deals`; the facets (price, RAM, storage,
+graphics, condition, age, confidence, text) are applied here, in Python, over the
 active listings. Each facet's counts are taken with every *other* facet
 applied, so a count says how many results ticking that option would give.
 """
@@ -24,6 +24,9 @@ RAM_BUCKETS: list[tuple[str, str]] = [
     ("gt32", "More than 32 GB"),
     ("unknown", "Not stated"),
 ]
+#: Ads give one drive size two ways (1 TB as 1000 or 1024 GB, 500 or 512
+#: GB): a size this close to a bound of the storage range is within it.
+STORAGE_SLACK = 0.03
 GRAPHICS: list[tuple[str, str]] = [
     ("dedicated", "Dedicated GPU"),
     ("integrated", "Integrated"),
@@ -78,6 +81,8 @@ class CatalogQuery:
     price_min: float | None = None
     price_max: float | None = None
     ram: frozenset[str] = field(default_factory=frozenset)
+    storage_min: float | None = None  # GB
+    storage_max: float | None = None
     graphics: frozenset[str] = field(default_factory=frozenset)
     condition: frozenset[str] = field(default_factory=frozenset)
     max_age_days: int | None = None
@@ -106,6 +111,8 @@ class CatalogQuery:
             price_min=_number(one("price_min")),
             price_max=_number(one("price_max")),
             ram=chosen("ram", RAM_BUCKETS),
+            storage_min=_number(one("storage_min")),
+            storage_max=_number(one("storage_max")),
             graphics=chosen("graphics", GRAPHICS),
             condition=chosen("condition", CONDITIONS),
             max_age_days=int(age) if age in {k for k, _ in AGES if k} else None,
@@ -122,7 +129,8 @@ class CatalogQuery:
             for x in (
                 self.profile_name, self.min_score is not None,
                 self.price_min is not None or self.price_max is not None,
-                self.ram, self.graphics, self.condition, self.max_age_days,
+                self.ram, self.storage_min is not None or self.storage_max is not None,
+                self.graphics, self.condition, self.max_age_days,
                 self.confident_only, self.text,
             )
         )
@@ -140,6 +148,10 @@ def _predicates(q: CatalogQuery, full_trust: float, now: datetime) -> dict[str, 
         preds["price"] = lambda d: d.get("price_bam") is not None and lo <= d["price_bam"] <= hi
     if q.ram:
         preds["ram"] = lambda d: ram_bucket(d.get("ram_gb")) in q.ram
+    if q.storage_min is not None or q.storage_max is not None:
+        low = q.storage_min * (1 - STORAGE_SLACK) if q.storage_min is not None else float("-inf")
+        high = q.storage_max * (1 + STORAGE_SLACK) if q.storage_max is not None else float("inf")
+        preds["storage"] = lambda d: _storage_gb(d) is not None and low <= _storage_gb(d) <= high
     if q.graphics:
         preds["graphics"] = lambda d: graphics_kind(d["specs"]) in q.graphics
     if q.condition:
@@ -155,6 +167,11 @@ def _predicates(q: CatalogQuery, full_trust: float, now: datetime) -> dict[str, 
             needle in str(d.get(k) or "").lower() for k in ("title", "cpu_name", "gpu_name")
         )
     return preds
+
+
+def _storage_gb(d: dict[str, Any]) -> float | None:
+    gb = d["specs"].get("storage_gb")
+    return gb if isinstance(gb, (int, float)) and gb > 0 else None
 
 
 def _passes(d: dict[str, Any], preds: dict[str, Predicate], skip: str | None = None) -> bool:
@@ -202,12 +219,14 @@ def build_catalog(
         if _passes(d, preds, skip="confident") and (d.get("confidence") or 0) < full_trust
     )
     prices = [d["price_bam"] for d in rows if d.get("price_bam") is not None]
+    drives = [gb for d in rows if (gb := _storage_gb(d)) is not None]
     return {
         "deals": results[: q.limit],
         "total": len(results),
         "scanned": len(rows),
         "low_confidence": hidden_by_confidence,
         "price_bounds": (min(prices), max(prices)) if prices else None,
+        "storage_bounds": (min(drives), max(drives)) if drives else None,
         "facets": {
             "ram": _options(rows, preds, "ram", RAM_BUCKETS, lambda d: ram_bucket(d.get("ram_gb")), q.ram),
             "graphics": _options(rows, preds, "graphics", GRAPHICS, lambda d: graphics_kind(d["specs"]), q.graphics),

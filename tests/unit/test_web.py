@@ -862,6 +862,10 @@ def _second_deal(storage: Storage, *, title: str = "ASUS TUF Gaming RTX 3050 16G
         ({"graphics": "integrated"}, [TITLE], ["ASUS TUF"]),
         ({"ram": "gt32"}, [], [TITLE, "ASUS TUF"]),
         ({"ram": "24-32"}, ["ASUS TUF"], [TITLE]),
+        ({"storage_max": "512"}, [TITLE], ["ASUS TUF"]),
+        ({"storage_min": "600", "storage_max": ""}, ["ASUS TUF"], [TITLE]),
+        ({"storage_min": "500", "storage_max": "1000"}, [TITLE, "ASUS TUF"], []),  # 1000 takes in 1024
+        ({"storage_max": "256"}, [], [TITLE, "ASUS TUF"]),
         ({"condition": "used"}, [TITLE], ["ASUS TUF"]),
         ({"price_max": "1000"}, [TITLE], ["ASUS TUF"]),
         ({"price_min": "1000", "price_max": ""}, ["ASUS TUF"], [TITLE]),
@@ -918,12 +922,16 @@ async def test_sort_headers_toggle_and_keep_the_filters(client):
 async def test_active_filters_show_as_removable_chips(client):
     from bs4 import BeautifulSoup
 
-    r = await client.get("/deals", params=[("graphics", "integrated"), ("ram", "12-16"), ("confident", "1")])
+    r = await client.get("/deals", params=[
+        ("graphics", "integrated"), ("ram", "12-16"), ("storage_min", "512"), ("storage_max", "1024"),
+        ("confident", "1"),
+    ])
     chips = {a.text.replace("×", "").replace("remove", "").strip(): a["href"]
              for a in BeautifulSoup(r.text, "lxml").select("a.chip")}
-    assert set(chips) == {"Confident only", "Integrated", "12–16 GB"}
+    assert set(chips) == {"Confident only", "Integrated", "12–16 GB", "Storage 512 GB–1 TB"}
     assert "graphics=" not in chips["Integrated"] and "ram=12-16" in chips["Integrated"]
-    assert "Filters (Active: 3)" in r.text
+    assert "storage_m" not in chips["Storage 512 GB–1 TB"] and "storage_min=512" in chips["Integrated"]
+    assert "Filters (Active: 4)" in r.text
 
 
 @pytest.mark.asyncio
