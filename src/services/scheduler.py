@@ -52,6 +52,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator, Literal, Mapping, Sequence
 
+import httpx
+
 try:
     import fcntl
 except ImportError:  # shortcut: no lock file on Windows, upgrade with msvcrt.locking if it runs there
@@ -61,10 +63,13 @@ from ..config import AppConfig, SearchProfile, SourceConfig, load_config
 from ..models.domain import AdDetails, Listing, RunLogEntry, ScoreResult
 from ..sources.base import BaseSourceAdapter, FetchPlan, FetchResult
 from ..sources.olx_adapter import OlxAdapter
+from ..sources import spec_catalog
 from ..utils.formatters import format_deal_digest
 from ..utils.rate_limit import BlockedError, RateLimitExceeded
 from . import digest
 from .listing_parser import ListingParser, ParseError, ParseResult, parser_version
+from .catalog_check import check_against_maker, maker_specs
+from .laptop_models import laptop_models
 from .model_inference import ModelEvidence, borrow_hardware
 from .hardware_benchmarks import BenchmarkMatch, benchmark_score
 from .best_case import ProfileBar, could_be_a_deal
@@ -123,6 +128,11 @@ SCAN_POSITION_KEY = "fetch_resume:{source}"
 
 #: How long a marketplace that blocked the app is left alone.
 BLOCK_PAUSE = timedelta(hours=6)
+
+#: Exact model codes a check looks up in the makers' catalogs, at most, and how
+#: long a code a catalog did not know waits before it is asked again.
+CATALOG_LOOKUPS_PER_RUN = 10
+CATALOG_RETRY = timedelta(days=30)
 
 #: Job id used by :func:`start_loop`.
 LOOP_JOB_ID = "pipeline"
@@ -362,6 +372,7 @@ class PipelineScheduler:
         default_mode: str | None = None,
         now_fn: Callable[[], datetime] | None = None,
         lock_path: Path | None = None,
+        catalog_lookup: Callable[..., Any] | None = None,
     ) -> None:
         self.config = config
         self.storage = storage
@@ -376,6 +387,9 @@ class PipelineScheduler:
         self._run_lock = asyncio.Lock()
         #: A file every process on the same database locks around a check.
         self._lock_path = lock_path
+        #: Asks a maker's catalog about an exact code (:func:`spec_catalog.look_up`);
+        #: without it no catalog is asked.
+        self.catalog_lookup = catalog_lookup
         self._paused_until: dict[str, datetime] = {}
         self.active_run_id: str | None = None
         #: How far the check in progress is (None between checks).
@@ -386,6 +400,7 @@ class PipelineScheduler:
         # and what each source may still spend on ad pages in it.
         self._adapters: dict[str, Any] = {}
         self._page_budgets: dict[str, _PageBudget] = {}
+        self._catalog_asked = 0
 
     # -- public API ---------------------------------------------------------- #
 
@@ -473,7 +488,7 @@ class PipelineScheduler:
         )
         self.active_run_id = result.run_id
         self.progress = RunProgress(result.run_id, result.started_at, self._progress_plan())
-        self._adapters, self._page_budgets = {}, {}
+        self._adapters, self._page_budgets, self._catalog_asked = {}, {}, 0
         log.info("run %s started (dry_run=%s)", result.run_id, dry_run)
         try:
             await self._run_phases(result)
@@ -549,6 +564,7 @@ class PipelineScheduler:
         listings = listings + self._stored_listings(r, fetched_keys)
         # New ads' pages come before scoring: an ad is alerted as new only now.
         listings = await self._ad_page_phase(r, listings, "ad_pages", lambda l: _key(l) in new_keys)
+        await self._catalog_phase(r, listings, lambda l: _key(l) in new_keys)
         listings = self._borrow_phase(r, listings)
 
         # 7) Score per profile ------------------------------------------------- #
@@ -564,6 +580,7 @@ class PipelineScheduler:
         # make an alert now, so they do not hold the alerts up. Their specs are
         # saved; the next check scores them.
         await self._ad_page_phase(r, listings, "older_ad_pages", lambda l: _key(l) not in new_keys)
+        await self._catalog_phase(r, listings, lambda l: _key(l) not in new_keys)
 
     # -- fetch ------------------------------------------------------------------ #
 
@@ -968,9 +985,102 @@ class PipelineScheduler:
             for p in self.config.active_profiles
         )
 
+    async def _catalog_phase(
+        self, r: RunResult, listings: Sequence[Listing], wanted: Callable[[Listing], bool]
+    ) -> None:
+        """Look up the exact model codes of ``wanted`` ads in the makers'
+        catalogs (:mod:`src.sources.spec_catalog`), those of ads that do not
+        name their CPU first; the borrow phase compares the ads with the
+        answers kept."""
+        left = CATALOG_LOOKUPS_PER_RUN - self._catalog_asked
+        getter = getattr(self.storage, "catalog_answers", None)
+        if left <= 0 or self.catalog_lookup is None or not callable(getter):
+            return
+        icecat = self.config.catalog.icecat_username
+        now = self._now_fn()
+        try:
+            known = getter()
+        except Exception as exc:  # defensive: the codes are asked another time
+            r.warnings.append(f"catalog answers unreadable: {exc}")
+            return
+        unnamed: dict[str, bool] = {}  # code -> whether an ad for it leaves its CPU out
+        for listing in listings:
+            if not wanted(listing) or listing.is_accessory_or_parts:
+                continue
+            cpu = listing.parsed_specs.cpu
+            cpu_unnamed = not cpu.model or bool(cpu.inferred_from)
+            for model in laptop_models(listing.title, listing.description):
+                answer = known.get(model.key)
+                if not model.exact or not spec_catalog.catalog_for(model.key, icecat=bool(icecat)):
+                    continue
+                if answer and (answer["found"] or now - datetime.fromisoformat(answer["looked_up_at"]) < CATALOG_RETRY):
+                    continue
+                unnamed[model.key] = unnamed.get(model.key, False) or cpu_unnamed
+        codes = sorted(unnamed, key=lambda code: not unnamed[code])  # stable: new ads' order kept
+        refused: set[str] = set()
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            for code in codes[:left]:
+                catalog = spec_catalog.catalog_for(code, icecat=bool(icecat))
+                if catalog in refused:
+                    continue
+                if self._catalog_asked:
+                    await asyncio.sleep(spec_catalog.DELAY_SECONDS)
+                self._catalog_asked += 1
+                answer = await self.catalog_lookup(client, code, icecat_username=icecat)
+                if answer is None:  # not this check: its other codes would fail too
+                    refused.add(catalog)
+                    r.warnings.append(f"{catalog} could not be asked about {code}; a later check asks again")
+                    continue
+                try:
+                    self.storage.save_catalog_answer(
+                        code, source=answer.source, found=answer.found, cpu=answer.cpu,
+                        gpu=answer.gpu, parts=answer.parts(), facts=answer.facts, looked_up_at=now,
+                    )
+                except Exception as exc:  # defensive: asked again next check
+                    r.warnings.append(f"catalog answer for {code} not saved: {exc}")
+                log.info("catalog %s for %s: %s", catalog, code, answer.cpu if answer.found else "not found")
+
+    def _catalog_answers(self) -> dict[str, spec_catalog.CatalogAnswer]:
+        """Exact code -> what a catalog said, for the codes a catalog knew."""
+        getter = getattr(self.storage, "catalog_answers", None)
+        if not callable(getter):
+            return {}
+        fields = set(spec_catalog.PARTS)
+        return {
+            code: spec_catalog.CatalogAnswer(
+                a["source"], found=True, cpu=a["cpu"], gpu=a["gpu"], facts=dict(a.get("facts") or {}),
+                **{k: v for k, v in (a.get("parts") or {}).items() if k in fields},
+            )
+            for code, a in getter().items() if a["found"]
+        }
+
+    def _check_against_makers(
+        self, listing: Listing, answers: Mapping[str, spec_catalog.CatalogAnswer], scores: Any, tally: Counter[str],
+    ) -> Listing:
+        """``listing`` compared with the maker's specs for its laptop, if known
+        (:mod:`src.services.catalog_check`); ``tally`` counts what was found."""
+        found = maker_specs(listing, answers)
+        if found is None:
+            return listing
+        scoring = self.config.scoring
+        hardware, spec = scoring.unknown_hardware_confidence_penalty, scoring.missing_spec_confidence_penalty
+        checked = check_against_maker(
+            listing, *found, scores=scores,
+            missing_costs={"cpu": hardware, "gpu": hardware, "ram": spec, "storage": spec},
+        )
+        result = checked.parsed_specs.catalog
+        if result is not None:
+            tally["ads"] += 1
+            tally.update(f"took {part}" for part in result.taken)
+            tally.update(f"upgraded {part}" for part in result.upgraded)
+            tally.update(f"disagree on {part}" for part in result.disagreed)
+        return checked
+
     def _borrow_phase(self, r: RunResult, listings: Sequence[Listing]) -> list[Listing]:
-        """``listings`` with the CPU and GPU they leave out taken from other ads
-        for the same laptop (see :mod:`src.services.model_inference`).
+        """``listings`` checked against the maker's specs for their laptop
+        (:mod:`src.services.catalog_check`), then with the CPU and GPU they
+        still leave out taken from other ads for the same laptop (see
+        :mod:`src.services.model_inference`).
 
         Every stored ad that names its hardware is evidence, expired ones too.
         What an earlier check took is worked out again, as the evidence
@@ -978,6 +1088,8 @@ class PipelineScheduler:
         """
         try:
             evidence = ModelEvidence.gather(self._evidence_listings(listings))
+            answers = self._catalog_answers()
+            scores = self._build_score_provider()
         except Exception as exc:  # defensive: the ads are scored as they are
             log.exception("model evidence not gathered")
             r.warnings.append(f"hardware not taken from other ads: {exc}")
@@ -985,11 +1097,14 @@ class PipelineScheduler:
         save = getattr(self.storage, "update_specs", None)
         out: list[Listing] = []
         failed = 0
+        tally: Counter[str] = Counter()
         for listing in listings:
             try:
-                borrowed = listing.parsed_specs.cpu.inferred_from or listing.parsed_specs.gpu.inferred_from
+                specs = listing.parsed_specs
+                borrowed = specs.cpu.inferred_from or specs.gpu.inferred_from or specs.catalog is not None
                 plain = self.parser.refresh_specs(listing) if borrowed else listing
-                new = borrow_hardware(plain, evidence)
+                checked = self._check_against_makers(plain, answers, scores, tally)
+                new = borrow_hardware(checked, evidence)
                 if (new.parsed_specs, new.confidence) != (listing.parsed_specs, listing.confidence):
                     if callable(save):
                         save(new)
@@ -1000,6 +1115,11 @@ class PipelineScheduler:
             out.append(new)
         if failed:
             r.warnings.append(f"hardware of {failed} listing(s) could not be taken from other ads")
+        if tally:
+            log.info(
+                "maker's specs: %d ads checked; %s", tally.pop("ads", 0),
+                ", ".join(f"{k} {v}" for k, v in sorted(tally.items())) or "nothing taken, no disagreement",
+            )
         return out
 
     def _evidence_listings(self, listings: Sequence[Listing]) -> list[Listing]:

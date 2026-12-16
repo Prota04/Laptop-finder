@@ -484,6 +484,16 @@ class LocationConfig(BaseModel):
 # --------------------------------------------------------------------------- #
 
 
+class CatalogConfig(BaseModel):
+    """The makers' catalogs that name the hardware of an exact model code."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    #: A free Open Icecat account's username (icecat.biz); without one only
+    #: HP's parts list is asked.
+    icecat_username: str | None = None
+
+
 class AppConfig(BaseModel):
     """Fully validated application configuration (root of config.json)."""
 
@@ -506,6 +516,7 @@ class AppConfig(BaseModel):
     )
     notification: NotificationConfig = Field(default_factory=NotificationConfig)
     location: LocationConfig = Field(default_factory=LocationConfig)
+    catalog: CatalogConfig = Field(default_factory=CatalogConfig)
     profiles: list[SearchProfile] = Field(default_factory=list)
 
     @model_validator(mode="before")

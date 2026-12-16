@@ -129,6 +129,9 @@ _MISSING_SPEC_PENALTY_DEFAULT = 0.15
 _UNKNOWN_HW_PENALTY_DEFAULT = 0.30
 _FULL_TRUST_CONFIDENCE_DEFAULT = 0.6
 _ZERO_CONFIDENCE_FACTOR_DEFAULT = 0.5
+#: Scored parts the ad and the maker's specs can disagree on
+#: (:mod:`src.services.catalog_check`), as the explanation names them.
+_DISAGREEMENT_LABELS = {"cpu": "CPU", "gpu": "Graphics", "ram": "Memory", "storage": "Storage"}
 
 _LOCAL_CURRENCIES = {"BAM", "EUR"}
 
@@ -999,6 +1002,18 @@ class ScoringEngine:
             why.append(f"GPU score is weak according to {gpu_source}.")
 
         specs = listing.parsed_specs
+        maker = specs.catalog
+        for part, (said, theirs) in (maker.upgraded.items() if maker is not None else ()):
+            why.append(
+                f"{_DISAGREEMENT_LABELS[part]}: the ad says {said}, {maker.source} says {theirs}. "
+                "An upgrade, as shops often make: the ad's counts, and confidence is slightly lower."
+            )
+        for part, (said, theirs) in (maker.disagreed.items() if maker is not None else ()):
+            if part in _DISAGREEMENT_LABELS:
+                why.append(
+                    f"{_DISAGREEMENT_LABELS[part]}: the ad says {said or 'otherwise'}, {maker.source} says "
+                    f"{theirs}. The worse counts, and confidence is lower."
+                )
         if comps.get("ram") is None:
             why.append("RAM unknown — confidence reduced.")
         else:

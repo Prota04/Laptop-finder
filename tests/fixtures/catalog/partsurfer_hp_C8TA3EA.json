@@ -1,0 +1,59 @@
+{
+ "Status": {
+  "Code": "S-0001",
+  "Message": "Transaction completed successfully"
+ },
+ "Body": {
+  "SearchString": "C8TA3EA",
+  "ProductBOM": [
+   {
+    "KeywordName": "AC Adapter",
+    "ProductName": "Victus Gaming Laptop 15-fb3004nm",
+    "ProductNumber": "C8TA3EA",
+    "EnhancedDescription": "SKO-AC ADPTR 120W PFC SMART RC 4.5 Slim"
+   },
+   {
+    "KeywordName": "Battery - Internal",
+    "ProductName": "Victus Gaming Laptop 15-fb3004nm",
+    "ProductNumber": "C8TA3EA",
+    "EnhancedDescription": "SKO-BATT 3C 52Wh 4.55Ah LI SD03052XL-PL"
+   },
+   {
+    "KeywordName": "Display",
+    "ProductName": "Victus Gaming Laptop 15-fb3004nm",
+    "ProductNumber": "C8TA3EA",
+    "EnhancedDescription": "RAW PANEL 15.6FHD AG UWVA 300e144Hz"
+   },
+   {
+    "KeywordName": "Drive",
+    "ProductName": "Victus Gaming Laptop 15-fb3004nm",
+    "ProductNumber": "C8TA3EA",
+    "EnhancedDescription": "SKO-SSD 512G PCIe4x4 2280 NVMe M.2-NO SG"
+   },
+   {
+    "KeywordName": "Hardware Kit",
+    "ProductName": "Victus Gaming Laptop 15-fb3004nm",
+    "ProductNumber": "C8TA3EA",
+    "EnhancedDescription": "BRACKET PANEL"
+   },
+   {
+    "KeywordName": "Memory (DIMM)",
+    "ProductName": "Victus Gaming Laptop 15-fb3004nm",
+    "ProductNumber": "C8TA3EA",
+    "EnhancedDescription": "SKO-SODIMM 16GB DDR5 5600 1.1v NECC"
+   },
+   {
+    "KeywordName": "PC Board",
+    "ProductName": "Victus Gaming Laptop 15-fb3004nm",
+    "ProductNumber": "C8TA3EA",
+    "EnhancedDescription": "SPS-MB DSC RTX30506GBR77445HSnSDC WINDOWS"
+   },
+   {
+    "KeywordName": "Plastics Kit",
+    "ProductName": "Victus Gaming Laptop 15-fb3004nm",
+    "ProductNumber": "C8TA3EA",
+    "EnhancedDescription": "BASE ENCLOSURE PFB"
+   }
+  ]
+ }
+}

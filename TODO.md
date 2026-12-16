@@ -8,10 +8,13 @@ None open.
 
 ## 2. Deal quality
 
+- [ ] The spec reader does not know Apple's M6 (the November 2026 MacBook Pro 14): add it to the CPU names (`_APPLE_RE` in `src/services/spec_normalizer.py`) and a score to the benchmark table. The MacBook table already has the model.
 - [ ] Many listings have an unknown CPU. Find it for all, or almost all, of them:
   - [x] from the listing itself (title);
   - [x] from the "karakteristike" (characteristics) tab or the description of the ad, which often name the CPU when the title doesn't;
   - [x] from the laptop model named in the listing. (Taken from other ads for the same exact code or model line, `src/services/model_inference.py`: 589 of the 1,341 active ads with no CPU model got one in December 2026.)
+  - [x] from the maker's catalog, by the exact code (see Done → Hardware detection). Left in December 2026: 872 of 3,943 ads (22%) had no CPU model, most naming only a model line (238) or nothing a catalog could look up (382).
+- [ ] Score what comes with the laptop, such as battery life and screen quality, from the maker's catalog. (Each ad checked against the maker's specs keeps their battery, screen, build and weight in `parsed_specs.catalog.facts`, as the catalog words them, and the deal page shows them; see Done → Hardware detection.)
 
 ## 3. Code health
 
@@ -37,7 +40,6 @@ None open.
 ## 6. Someday
 
 - [ ] Search each active profile's budget separately. One search from the lowest to the highest budget wastes pages when budgets are far apart, and OLX's 50-page limit may then not reach back far enough. (Parked in December 2026: the active budgets overlap into one range, 150–2,500 KM, so nothing is wasted, and the logs never show the 50-page limit. 50 pages hold about 6 days of ads in that range, so it matters only after the app is off for longer. Worth it once budgets have a gap: merge overlapping ones and search each range, keeping a scan position per search.)
-- [ ] Full spec lookup by the exact laptop model (from the title or description, if given). If that works, also score things that come with the laptop, such as battery life and screen quality. (Blocked: needs an online catalog. Icecat's open API answered no tried code without an account, and Lenovo PSREF refuses scripted requests.)
 - [ ] Read ad pages between checks: a separate paced job that reads a few every minute, so a check itself only searches, scores and alerts. (Probably not needed now: alerts no longer wait for older ads' pages, and the time cap keeps checks short. A second job would also share OLX's pace with the checks.)
 
 ## Done
@@ -56,6 +58,10 @@ None open.
 
 ### Hardware detection
 
+- [x] Look the hardware up by the exact laptop model in the maker's catalog: HP PartSurfer for HP codes, Icecat's open catalog for Lenovo, ASUS and Acer (needs a free account's username in `catalog.icecat_username`). (`src/sources/spec_catalog.py`; at most 10 codes a check, every answer kept. In December 2026, 252 of the 872 ads with no CPU model named an exact code; Icecat knew 49 of the 134 Lenovo, ASUS and Acer codes, HP's coverage was tried on one code. The rest name only a model line or nothing.)
+- [x] Look up every ad that names an exact model code in the maker's catalog, not only those with no CPU, and compare the ad with it part by part: CPU, graphics, memory, storage and screen size. (`src/services/catalog_check.py`. A part the ad leaves out is completed; on a part they disagree on the worse counts and confidence drops by half of what a missing part costs, except that more memory or storage in the ad is an upgrade, which counts at a quarter of that; the screen is the maker's. HP's parts list now also gives the memory, the drive, the panel, the case and a dedicated GPU from the system board; HP model names such as "15-fd0127dx" are no longer asked, as PartSurfer knew none of 17. In a December 2026 re-score with a sample's answers, 322 ads were checked, 196 of them MacBooks.)
+- [x] Decide whom to trust when the maker's catalog and the ad disagree. (In a December 2026 sample of 126 codes they disagreed on the memory size in 11 of 84 ads and the storage in 10 of 75, the ad saying more in 7 and 9 of them: mostly shops that upgraded the laptop and say so ("CW5W8EAW/16GB", "C86LSET/1TB"). So more memory or storage in the ad is an upgrade: the ad's counts, at a quarter of the confidence a missing part costs, as they still disagree. Less, and any other part they disagree on, is still the worse of the two at half the confidence a missing part costs: CPU 2 of 73 (near-identical chips), graphics and memory type never; the screen, 5 of 76 each the ad misread, is the maker's. On the live database copy, its 16 upgrades (7 memory, 9 storage) cost 3.75 points each instead of 7.5. Each check logs the counts.)
+- [x] Add Apple MacBooks, as the catalogs cover only HP, ASUS, Lenovo and Acer. (Every Apple-silicon model, `src/services/macbooks.py`, from Apple's tech specs and Wikipedia's tables: the model is told from Air, Pro or Neo, the chip, the size and the year, and what all the models that fit share is used. A "MacBook Neo" now takes its A18 Pro and 8 GB as known rather than assumed. Intel MacBooks are left out: one model came with several CPUs.)
 - [x] Find the GPU the same way as the CPU (see 2. Deal quality). (Title, characteristics and description: done. The laptop model: a dedicated GPU from other ads for the same exact code, built-in graphics from the CPU taken from other ads.)
 
 ### Profiles

@@ -1,0 +1,250 @@
+{
+ "msg": "OK",
+ "data": {
+  "GeneralInfo": {
+   "Title": "Lenovo ThinkBook 16 G9 AHP AMD Ryzen™ 7 250 Laptop 40.6 cm (16\") WUXGA 32 GB DDR5-SDRAM 512 GB SSD Wi-Fi 7 (802.11be) Grey"
+  },
+  "FeaturesGroups": [
+   {
+    "FeatureGroup": {
+     "ID": "148",
+     "Name": {
+      "Value": "Design",
+      "Language": "EN"
+     }
+    },
+    "Features": [
+     {
+      "Feature": {
+       "Name": {
+        "Value": "Housing material"
+       }
+      },
+      "PresentationValue": "Acrylonitrile butadiene styrene (ABS), Polycarbonate (PC)"
+     }
+    ]
+   },
+   {
+    "FeatureGroup": {
+     "ID": "5",
+     "Name": {
+      "Value": "Display",
+      "Language": "EN"
+     }
+    },
+    "Features": [
+     {
+      "Feature": {
+       "Name": {
+        "Value": "Display diagonal"
+       }
+      },
+      "PresentationValue": "40.6 cm (16\")"
+     },
+     {
+      "Feature": {
+       "Name": {
+        "Value": "Display resolution"
+       }
+      },
+      "PresentationValue": "1920 x 1200 pixels"
+     },
+     {
+      "Feature": {
+       "Name": {
+        "Value": "Panel type"
+       }
+      },
+      "PresentationValue": "IPS"
+     },
+     {
+      "Feature": {
+       "Name": {
+        "Value": "Display brightness"
+       }
+      },
+      "PresentationValue": "400 cd/m²"
+     },
+     {
+      "Feature": {
+       "Name": {
+        "Value": "Colour gamut"
+       }
+      },
+      "PresentationValue": "45%"
+     },
+     {
+      "Feature": {
+       "Name": {
+        "Value": "Maximum refresh rate"
+       }
+      },
+      "PresentationValue": "60 Hz"
+     }
+    ]
+   },
+   {
+    "FeatureGroup": {
+     "ID": "1",
+     "Name": {
+      "Value": "Processor",
+      "Language": "EN"
+     }
+    },
+    "Features": [
+     {
+      "Feature": {
+       "Name": {
+        "Value": "Processor family"
+       }
+      },
+      "PresentationValue": "AMD Ryzen™ 7"
+     },
+     {
+      "Feature": {
+       "Name": {
+        "Value": "Processor model"
+       }
+      },
+      "PresentationValue": "250"
+     }
+    ]
+   },
+   {
+    "FeatureGroup": {
+     "ID": "3",
+     "Name": {
+      "Value": "Memory",
+      "Language": "EN"
+     }
+    },
+    "Features": [
+     {
+      "Feature": {
+       "Name": {
+        "Value": "Internal memory"
+       }
+      },
+      "PresentationValue": "32 GB"
+     },
+     {
+      "Feature": {
+       "Name": {
+        "Value": "Internal memory type"
+       }
+      },
+      "PresentationValue": "DDR5-SDRAM"
+     },
+     {
+      "Feature": {
+       "Name": {
+        "Value": "Memory clock speed"
+       }
+      },
+      "PresentationValue": "5600 MHz"
+     }
+    ]
+   },
+   {
+    "FeatureGroup": {
+     "ID": "47",
+     "Name": {
+      "Value": "Storage",
+      "Language": "EN"
+     }
+    },
+    "Features": [
+     {
+      "Feature": {
+       "Name": {
+        "Value": "Total storage capacity"
+       }
+      },
+      "PresentationValue": "512 GB"
+     },
+     {
+      "Feature": {
+       "Name": {
+        "Value": "Storage media"
+       }
+      },
+      "PresentationValue": "SSD"
+     }
+    ]
+   },
+   {
+    "FeatureGroup": {
+     "ID": "163",
+     "Name": {
+      "Value": "Graphics",
+      "Language": "EN"
+     }
+    },
+    "Features": [
+     {
+      "Feature": {
+       "Name": {
+        "Value": "Discrete graphics card model"
+       }
+      },
+      "PresentationValue": "Not available"
+     },
+     {
+      "Feature": {
+       "Name": {
+        "Value": "Discrete graphics card"
+       }
+      },
+      "PresentationValue": "No"
+     },
+     {
+      "Feature": {
+       "Name": {
+        "Value": "On-board graphics card model"
+       }
+      },
+      "PresentationValue": "AMD Radeon 780M"
+     }
+    ]
+   },
+   {
+    "FeatureGroup": {
+     "ID": "143",
+     "Name": {
+      "Value": "Battery",
+      "Language": "EN"
+     }
+    },
+    "Features": [
+     {
+      "Feature": {
+       "Name": {
+        "Value": "Battery capacity"
+       }
+      },
+      "PresentationValue": "48 Wh"
+     }
+    ]
+   },
+   {
+    "FeatureGroup": {
+     "ID": "14",
+     "Name": {
+      "Value": "Weight & dimensions",
+      "Language": "EN"
+     }
+    },
+    "Features": [
+     {
+      "Feature": {
+       "Name": {
+        "Value": "Weight"
+       }
+      },
+      "PresentationValue": "1.7 kg"
+     }
+    ]
+   }
+  ]
+ }
+}

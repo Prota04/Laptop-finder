@@ -36,6 +36,7 @@ def _build_services(config_path: str):
     from src.config import load_config
     from src.services.notification_service import NotificationService
     from src.services.scheduler import PipelineScheduler
+    from src.sources import spec_catalog
     from src.storage.database import Storage
     from src.utils.logger import setup_logging
 
@@ -48,7 +49,8 @@ def _build_services(config_path: str):
     notifier = NotificationService(cfg, storage)
     db = storage.db_path
     scheduler = PipelineScheduler(
-        cfg, storage, notifier=notifier, lock_path=db.with_name(db.name + ".lock")
+        cfg, storage, notifier=notifier, lock_path=db.with_name(db.name + ".lock"),
+        catalog_lookup=spec_catalog.look_up,
     )
     return cfg, storage, scheduler
 

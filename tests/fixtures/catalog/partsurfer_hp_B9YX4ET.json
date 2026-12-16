@@ -1,0 +1,53 @@
+{
+ "Status": {
+  "Code": "S-0001",
+  "Message": "Transaction completed successfully"
+ },
+ "Body": {
+  "SearchString": "B9YX4ET",
+  "ProductBOM": [
+   {
+    "KeywordName": "AC Adapter",
+    "ProductName": "HP P4G1i16 U5 225U 16 8GB/512 PC",
+    "ProductNumber": "B9YX4ET",
+    "EnhancedDescription": "SKO-65W ADPTR, nPFC, USB-C 1.8m, Ceto"
+   },
+   {
+    "KeywordName": "Drive",
+    "ProductName": "HP P4G1i16 U5 225U 16 8GB/512 PC",
+    "ProductNumber": "B9YX4ET",
+    "EnhancedDescription": "SKO-SSD 512GB 2280 PCIe-4x4 NVMe VAL"
+   },
+   {
+    "KeywordName": "Memory (DIMM)",
+    "ProductName": "HP P4G1i16 U5 225U 16 8GB/512 PC",
+    "ProductNumber": "B9YX4ET",
+    "EnhancedDescription": "SKO-SODIMM 8GB DDR5 5600 1.1v NECC"
+   },
+   {
+    "KeywordName": "Unknown Keyword",
+    "ProductName": "HP P4G1i16 U5 225U 16 8GB/512 PC",
+    "ProductNumber": "B9YX4ET",
+    "EnhancedDescription": "SKO-BATT 3C56Wh 4.84Ah RX03056XL-PL"
+   },
+   {
+    "KeywordName": "Unknown Keyword",
+    "ProductName": "HP P4G1i16 U5 225U 16 8GB/512 PC",
+    "ProductNumber": "B9YX4ET",
+    "EnhancedDescription": "SPS-BASE ENCLOSURE PLASTIC"
+   },
+   {
+    "KeywordName": "Unknown Keyword",
+    "ProductName": "HP P4G1i16 U5 225U 16 8GB/512 PC",
+    "ProductNumber": "B9YX4ET",
+    "EnhancedDescription": "SPS-MB UMA PHU5KT WIN"
+   },
+   {
+    "KeywordName": "Unknown Keyword",
+    "ProductName": "HP P4G1i16 U5 225U 16 8GB/512 PC",
+    "ProductNumber": "B9YX4ET",
+    "EnhancedDescription": "SPS-RAW PANEL 16 WUXGA AG 300 W/CBL"
+   }
+  ]
+ }
+}
