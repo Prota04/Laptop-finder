@@ -79,7 +79,7 @@ def _chips(q: CatalogQuery, params: list[tuple[str, str]], facets: dict) -> list
         lo = f"{q.price_min:g}" if q.price_min is not None else "0"
         hi = f"{q.price_max:g}" if q.price_max is not None else "∞"
         add(f"{lo}–{hi} BAM", "price_min", "price_max")
-    for facet in ("ram", "graphics", "condition"):
+    for facet in ("ram", "storage", "graphics", "condition"):
         for opt in facets[facet]:
             if opt["checked"]:
                 chips.append({"label": opt["label"], "url": without_value("/deals", params, facet, opt["value"])})

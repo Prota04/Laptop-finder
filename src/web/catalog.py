@@ -1,8 +1,8 @@
 """The deals catalog: faceted filters with live counts over scored listings.
 
 The score, profile and sort order are applied in SQL by
-:func:`src.web.deal_queries.fetch_deals`; the facets (price, RAM, graphics,
-condition, age, confidence, text) are applied here, in Python, over the
+:func:`src.web.deal_queries.fetch_deals`; the facets (price, RAM, storage,
+graphics, condition, age, confidence, text) are applied here, in Python, over the
 active listings. Each facet's counts are taken with every *other* facet
 applied, so a count says how many results ticking that option would give.
 """
@@ -15,13 +15,21 @@ from typing import Any, Callable, Iterable
 
 from src.web.deal_queries import fetch_deals
 
-__all__ = ["CatalogQuery", "build_catalog", "graphics_kind", "ram_bucket"]
+__all__ = ["CatalogQuery", "build_catalog", "graphics_kind", "ram_bucket", "storage_bucket"]
 
 RAM_BUCKETS: list[tuple[str, str]] = [
     ("le8", "8 GB or less"),
     ("12-16", "12–16 GB"),
     ("24-32", "24–32 GB"),
     ("gt32", "More than 32 GB"),
+    ("unknown", "Not stated"),
+]
+#: Drive sizes as ads give them: 256, 512 and 1 TB (1000 or 1024 GB) are most.
+STORAGE_BUCKETS: list[tuple[str, str]] = [
+    ("lt512", "Less than 512 GB"),
+    ("512", "About 512 GB"),
+    ("1tb", "About 1 TB"),
+    ("gt1tb", "More than 1 TB"),
     ("unknown", "Not stated"),
 ]
 GRAPHICS: list[tuple[str, str]] = [
@@ -51,6 +59,19 @@ def ram_bucket(gb: Any) -> str:
     return "gt32"
 
 
+def storage_bucket(gb: Any) -> str:
+    """The size group of a drive: 500 GB counts as about 512, 1000 as about 1 TB."""
+    if not isinstance(gb, (int, float)) or gb <= 0:
+        return "unknown"
+    if gb < 450:
+        return "lt512"
+    if gb <= 720:
+        return "512"
+    if gb <= 1440:
+        return "1tb"
+    return "gt1tb"
+
+
 def graphics_kind(specs: dict[str, Any]) -> str:
     gpu = specs.get("gpu") or {}
     if gpu.get("gpu_type") == "dedicated" or gpu.get("is_dedicated"):
@@ -78,6 +99,7 @@ class CatalogQuery:
     price_min: float | None = None
     price_max: float | None = None
     ram: frozenset[str] = field(default_factory=frozenset)
+    storage: frozenset[str] = field(default_factory=frozenset)
     graphics: frozenset[str] = field(default_factory=frozenset)
     condition: frozenset[str] = field(default_factory=frozenset)
     max_age_days: int | None = None
@@ -106,6 +128,7 @@ class CatalogQuery:
             price_min=_number(one("price_min")),
             price_max=_number(one("price_max")),
             ram=chosen("ram", RAM_BUCKETS),
+            storage=chosen("storage", STORAGE_BUCKETS),
             graphics=chosen("graphics", GRAPHICS),
             condition=chosen("condition", CONDITIONS),
             max_age_days=int(age) if age in {k for k, _ in AGES if k} else None,
@@ -122,7 +145,7 @@ class CatalogQuery:
             for x in (
                 self.profile_name, self.min_score is not None,
                 self.price_min is not None or self.price_max is not None,
-                self.ram, self.graphics, self.condition, self.max_age_days,
+                self.ram, self.storage, self.graphics, self.condition, self.max_age_days,
                 self.confident_only, self.text,
             )
         )
@@ -140,6 +163,8 @@ def _predicates(q: CatalogQuery, full_trust: float, now: datetime) -> dict[str, 
         preds["price"] = lambda d: d.get("price_bam") is not None and lo <= d["price_bam"] <= hi
     if q.ram:
         preds["ram"] = lambda d: ram_bucket(d.get("ram_gb")) in q.ram
+    if q.storage:
+        preds["storage"] = lambda d: storage_bucket(d["specs"].get("storage_gb")) in q.storage
     if q.graphics:
         preds["graphics"] = lambda d: graphics_kind(d["specs"]) in q.graphics
     if q.condition:
@@ -210,6 +235,10 @@ def build_catalog(
         "price_bounds": (min(prices), max(prices)) if prices else None,
         "facets": {
             "ram": _options(rows, preds, "ram", RAM_BUCKETS, lambda d: ram_bucket(d.get("ram_gb")), q.ram),
+            "storage": _options(
+                rows, preds, "storage", STORAGE_BUCKETS, lambda d: storage_bucket(d["specs"].get("storage_gb")),
+                q.storage,
+            ),
             "graphics": _options(rows, preds, "graphics", GRAPHICS, lambda d: graphics_kind(d["specs"]), q.graphics),
             "condition": _options(
                 rows, preds, "condition", CONDITIONS, lambda d: d.get("condition") or "unknown", q.condition

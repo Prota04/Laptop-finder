@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from src.web.catalog import CatalogQuery, graphics_kind, ram_bucket
+from src.web.catalog import CatalogQuery, graphics_kind, ram_bucket, storage_bucket
 from src.web.deal_queries import storage_size
 from src.web.presenters import (
     confidence_level,
@@ -158,6 +158,13 @@ def test_storage_size(gb, text):
                                         (16, "12-16"), (24, "24-32"), (32, "24-32"), (64, "gt32")])
 def test_ram_bucket(gb, bucket):
     assert ram_bucket(gb) == bucket
+
+
+@pytest.mark.parametrize("gb, bucket", [(None, "unknown"), (0, "unknown"), (128, "lt512"), (256, "lt512"),
+                                        (320, "lt512"), (480, "512"), (500, "512"), (512, "512"),
+                                        (1000, "1tb"), (1024, "1tb"), (1536, "gt1tb"), (2048, "gt1tb")])
+def test_storage_bucket(gb, bucket):
+    assert storage_bucket(gb) == bucket
 
 
 @pytest.mark.parametrize(
