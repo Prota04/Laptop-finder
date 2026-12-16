@@ -1455,7 +1455,7 @@ async def test_the_deal_page_shows_the_makers_specs(client, storage):
             for row in page.select("table.slots tr")}
     assert f"Not named in the ad: taken from {source}" in rows["CPU"]
     assert f"The ad says 16 GB; {source} says 8 GB DDR5 5600 MT/s. The worse counts." in rows["Memory"]
-    assert f"The ad says 1 TB SSD; {source} says 512 GB SSD. An upgrade: the ad's counts." in rows["Storage"]
+    assert f"The ad says 1 TB SSD; {source} says 512 GB SSD. An upgrade: the ad's counts, at a little confidence." in rows["Storage"]
     assert "The maker's counts." in rows["Screen"] and "RAW PANEL 16 WUXGA AG 300" in rows["Screen"]
     assert "56 Wh when new" in rows["Battery"] and rows["Build"].startswith("Build plastic")
     assert f"checked against {source}" in page.select_one("#specs-h").parent.get_text(" ", strip=True)

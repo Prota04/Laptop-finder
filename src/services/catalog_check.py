@@ -8,7 +8,8 @@ catalog knows (:mod:`src.sources.spec_catalog`) or a MacBook model
   from the specs;
 * a part both name alike stays as the ad names it;
 * more memory or storage than the specs give is an upgrade, which shops
-  often make and say so ("C86LSET/1TB"): the ad's counts, at no cost;
+  often make and say so ("C86LSET/1TB"): the ad's counts, and confidence
+  drops slightly, as they still disagree (:data:`UPGRADE_SHARE`);
 * any other part they name differently: the worse of the two counts, and
   confidence drops by half of what a missing part costs
   (:data:`DISAGREEMENT_SHARE`). When the worse cannot be told (a CPU or GPU
@@ -37,10 +38,12 @@ from src.services.macbooks import macbook_specs
 from src.services.model_inference import built_in, fits, gpu_unnamed_in, taken_cpu, taken_gpu
 from src.sources.spec_catalog import CatalogAnswer
 
-__all__ = ["CATALOG_NAMES", "DISAGREEMENT_SHARE", "check_against_maker", "maker_specs"]
+__all__ = ["CATALOG_NAMES", "DISAGREEMENT_SHARE", "UPGRADE_SHARE", "check_against_maker", "maker_specs"]
 
 #: Of what a missing part costs, the share a disagreement costs.
 DISAGREEMENT_SHARE = 0.5
+#: ... and the share an upgrade costs (more memory or storage in the ad).
+UPGRADE_SHARE = 0.25
 #: How the deal page names each catalog.
 CATALOG_NAMES = {"icecat": "Icecat's catalog", "partsurfer": "HP's parts list", "apple": "Apple's specs"}
 #: Screen sizes this close are the same screen ("15.6" and HP's "15").
@@ -101,6 +104,7 @@ def check_against_maker(
     })
     gain = spec_confidence(new_specs, listing.price) - spec_confidence(specs, listing.price)
     cost = sum(missing_costs.get(part, 0.0) * DISAGREEMENT_SHARE for part in check.disagreed)
+    cost += sum(missing_costs.get(part, 0.0) * UPGRADE_SHARE for part in check.upgraded)
     confidence = round(max(0.0, min(1.0, listing.confidence + max(gain, 0.0) - cost)), 2)
     return listing.model_copy(update={"parsed_specs": new_specs, "confidence": confidence})
 

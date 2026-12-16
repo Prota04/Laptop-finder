@@ -226,7 +226,9 @@ storage and the screen size.
 - A part the ad leaves out, or names only in part ("Core i5", "16GB" without
   a type), is completed from them, as good as the ad naming it.
 - More memory or storage than the maker gives is an upgrade, which shops
-  often make and say so ("C86LSET/1TB"): the ad's counts, at no cost.
+  often make and say so ("C86LSET/1TB"): the ad's counts, and confidence
+  drops slightly, by a quarter of what a missing part costs (about 4 points
+  with the default penalties), as the two still disagree.
 - Any other part they name differently: the worse of the two is scored (the
   slower CPU or GPU, the smaller memory or drive, an HDD over an SSD, older
   memory), and confidence drops by half of what a missing part costs (15
@@ -239,7 +241,7 @@ storage and the screen size.
 
 The deal page says what came from where ("Completed from HP's parts list for
 the HP B9YX4ET", "The ad says 1 TB SSD; HP's parts list says 256 GB SSD. An
-upgrade: the ad's counts."), and shows the battery's capacity, the display
+upgrade: the ad's counts, at a little confidence."), and shows the battery's capacity, the display
 and the build the maker gives. The score explanation names every upgrade and
 disagreement. Each check logs how many ads it compared, and the parts
 upgraded and disagreed on ("maker's specs: 322 ads checked; disagree on ram

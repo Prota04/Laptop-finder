@@ -1564,12 +1564,12 @@ async def test_a_check_compares_ads_with_the_makers_catalog(base_config_dict, db
         "Intel Core Ultra 7 255U", "HP's parts list for the HP B9YX6ET", True)
     assert stored("L1")["catalog"]["taken"] == ["cpu"] and stored("L1")["catalog"]["facts"] == {"battery": "56 Wh"}
     assert stored("L2")["cpu"]["model"] is None and stored("L2")["catalog"] is None
-    # L3 says 16 GB, HP 8 GB: an upgrade, the ad's counts at no cost. L2 says
-    # 16 GB, HP 32 GB: the lower counts, at half the cost of unknown RAM.
+    # L3 says 16 GB, HP 8 GB: an upgrade, the ad's counts at a quarter of the
+    # cost of unknown RAM. L1 says 16 GB, HP 32 GB: the lower counts, at half.
     l3 = stored("L3")
     assert l3["ram_gb"] == 16 and l3["catalog"]["upgraded"] == {"ram": ["16 GB", "8 GB"]}
     assert l3["catalog"]["disagreed"] == {}
-    for listing_id, price, cost in (("L3", 700.0, 0.0), ("L1", 800.0, 0.15 / 2)):
+    for listing_id, price, cost in (("L3", 700.0, 0.15 / 4), ("L1", 800.0, 0.15 / 2)):
         row = db.get_listing(listing_id, source="olx_ba")
         plain = spec_confidence(parse_specs(row["title"], row["description"], {}), price)
         if listing_id == "L1":  # its CPU came from the catalog too

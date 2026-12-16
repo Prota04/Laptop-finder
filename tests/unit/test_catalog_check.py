@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from src.models.domain import GpuSpecs, Listing
-from src.services.catalog_check import DISAGREEMENT_SHARE, check_against_maker, maker_specs
+from src.services.catalog_check import DISAGREEMENT_SHARE, UPGRADE_SHARE, check_against_maker, maker_specs
 from src.services.listing_parser import parse_specs, spec_confidence
 from src.sources.spec_catalog import CatalogAnswer
 
@@ -74,7 +74,7 @@ def test_what_both_say_alike_stays():
     assert got.parsed_specs.ram_speed_mts == 5600 and got.parsed_specs.catalog.taken == ["ram"]
 
 
-def test_more_memory_or_storage_than_the_maker_gives_is_an_upgrade_at_no_cost():
+def test_more_memory_or_storage_than_the_maker_gives_is_an_upgrade_at_a_little_confidence():
     target = ad("HP ProBook 4 G1i 16 B9YX4ET/16GB-1TB Core Ultra 5 225U 16GB DDR5 1TB SSD")
     got = check(target)
     specs = got.parsed_specs
@@ -83,7 +83,8 @@ def test_more_memory_or_storage_than_the_maker_gives_is_an_upgrade_at_no_cost():
         "ram": ("16 GB DDR5", "8 GB DDR5 5600 MT/s"), "storage": ("1 TB SSD", "512 GB SSD"),
     }
     assert specs.catalog.disagreed == {} and specs.ram_speed_mts == 5600  # still completed
-    assert got.confidence == target.confidence
+    assert got.confidence == pytest.approx(target.confidence - UPGRADE_SHARE * (0.15 + 0.15), abs=0.005)
+    assert UPGRADE_SHARE < DISAGREEMENT_SHARE
 
 
 def test_less_is_a_disagreement_at_half_the_cost_of_a_missing_part():

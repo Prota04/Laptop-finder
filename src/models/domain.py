@@ -89,8 +89,8 @@ class CatalogCheck(BaseModel):
     #: Of those, the parts the ad leaves out (or in part), completed from the specs.
     taken: list[str] = Field(default_factory=list)
     #: Of those, the memory or storage the ad says is bigger than the specs
-    #: give: an upgrade, so the ad's counts. Part -> (what the ad says, what
-    #: the specs say).
+    #: give: an upgrade, so the ad's counts, at a little confidence. Part ->
+    #: (what the ad says, what the specs say).
     upgraded: dict[str, tuple[str, str]] = Field(default_factory=dict)
     #: Of those, the parts the ad names differently otherwise: part -> (what
     #: the ad says, what the specs say).
