@@ -1438,6 +1438,29 @@ async def test_the_deal_page_says_where_borrowed_hardware_comes_from(client, sto
     assert "taken from another ad for the HP B9YX6ET" in page.select_one("table.slots").get_text(" ", strip=True)
 
 
+@pytest.mark.parametrize(
+    ("gpu", "shown"),
+    [
+        (GpuSpecs(gpu_type="dedicated", is_dedicated=True, vram_gb=8), "Dedicated · 8 GB VRAM, model not stated"),
+        (GpuSpecs(gpu_type="dedicated", is_dedicated=True), "Dedicated, model not stated"),
+        (GpuSpecs(gpu_type="integrated", is_dedicated=False), "Integrated, model not stated"),
+        (GpuSpecs(), "Not stated in the ad"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_the_deal_page_shows_what_it_knows_of_an_unnamed_gpu(client, storage, gpu, shown):
+    now = datetime.now(timezone.utc)
+    storage.upsert_listing(Listing(
+        listing_id="G1", source="olx_ba", title="Lenovo Legion 5 16GB 512GB",
+        price=1500.0, currency="BAM", parsed_specs=ParsedSpecs(gpu=gpu, ram_gb=16),
+        first_seen_at=now, last_seen_at=now, confidence=0.6,
+    ))
+    page = _soup((await client.get("/deals/olx_ba/G1")).text)
+    graphics = next(row for row in page.select("table.slots tr")
+                    if row.select_one(".slot-name").get_text(strip=True) == "Graphics")
+    assert shown in graphics.select("td")[1].get_text("", strip=True)
+
+
 @pytest.mark.asyncio
 async def test_the_deal_page_shows_the_makers_specs(client, storage):
     now = datetime.now(timezone.utc)

@@ -16,6 +16,7 @@ from src.services.listing_parser import (
     ListingParser,
     ParseResult,
     parse_raw_listings,
+    parse_specs,
 )
 from src.sources.base import RawListing
 
@@ -410,6 +411,39 @@ class TestGraphicsAndMemory:
         gpu = parser.parse([listing], olx_source).listings[0].parsed_specs.gpu
         assert gpu.normalized_name is None
         assert gpu.is_dedicated is True
+
+    @pytest.mark.parametrize("kind", ["Integrisana + Zasebna", "Zasebna", None])
+    def test_a_card_the_description_names_is_believed_unless_only_integrated_is_ticked(self, kind):
+        # Lenovo Legion 5, olx.ba ad 82096928: both ticked, the card only in the description.
+        params = {"Memorija grafičke": "8 GB", "Model procesora": "Intel Core i7-13650HX"}
+        if kind:
+            params["Vrsta grafičke"] = kind
+        specs = parse_specs(
+            "Lenovo Legion 5 ZADNJA CIJENA",
+            "Grafička kartica: NVIDIA GeForce RTX 4060 8 GB GDDR6",
+            params,
+        )
+        assert specs.gpu.normalized_name == "NVIDIA GeForce RTX 4060 Laptop"
+        assert (specs.gpu.gpu_type, specs.gpu.vram_gb) == ("dedicated", 8)
+
+    def test_a_card_the_description_names_is_not_believed_when_only_integrated_is_ticked(self):
+        specs = parse_specs(
+            "Lenovo Legion 5 ZADNJA CIJENA",
+            "Grafička kartica: NVIDIA GeForce RTX 4060 8 GB GDDR6",
+            {"Vrsta grafičke": "Integrisana", "Model procesora": "Intel Core i7-13650HX"},
+        )
+        assert specs.gpu.is_dedicated is not True
+        assert specs.gpu.normalized_name != "NVIDIA GeForce RTX 4060 Laptop"
+
+    def test_a_card_the_title_names_beats_the_integrated_characteristic(self):
+        # HP EliteBook 850 G5, olx.ba ad 80165541.
+        specs = parse_specs(
+            "HP 850 G5 i7 8 GEN 16GB RAM 512GB NVME AMD RX 540X 2GB FULL HD",
+            "GRAFIKA: AMD Radeon RX 540X 2 GB GDDR5",
+            {"Vrsta grafičke": "Integrisana + Zasebna", "Grafička karta": "Intel UHD Graphics 620"},
+        )
+        assert (specs.gpu.normalized_name, specs.gpu.vram_gb) == ("AMD Radeon RX 540X", 2)
+        assert specs.ram_gb == 16
 
     def test_a_vague_integrated_name_gets_the_exact_one(self, parser, olx_source):
         listing = raw(title="Dell Latitude 7490 i5-8250U 8GB Intel UHD Graphics")

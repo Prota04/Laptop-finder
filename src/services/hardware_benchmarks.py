@@ -181,7 +181,8 @@ def lookup_keys(kind: HardwareKind, key: str) -> tuple[str, ...]:
     part, so its laptop entry comes first. Then the plain entry: usually a GPU
     sold only for laptops (GTX 1650 Ti, MX450), else the desktop card, a little
     faster. The low-power Max-Q build comes last.
-    A "Quadro T1200" is also tried as the "NVIDIA T1200" it was sold as."""
+    A "Quadro T1200" is also tried as the "NVIDIA T1200" it was sold as, and a
+    "Radeon RX 540X" as the RX 540 it renames."""
     if kind == "cpu":
         return (key,)
     base = key.removesuffix(f" {LAPTOP_GPU}").removesuffix(f" {MAX_Q}")
@@ -189,6 +190,9 @@ def lookup_keys(kind: HardwareKind, key: str) -> tuple[str, ...]:
     m = re.fullmatch(r"nvidia quadro (t\d{3,4})", base)
     if m:
         bases.append(f"nvidia {m.group(1)}")
+    m = re.fullmatch(r"(amd radeon rx 5[4-8]0)x", base)
+    if m:
+        bases.append(m.group(1))
     return tuple(k for b in bases for k in (f"{b} {LAPTOP_GPU}", b, f"{b} {MAX_Q}"))
 
 

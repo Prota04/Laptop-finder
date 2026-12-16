@@ -73,6 +73,9 @@
                   {%- if gpu.inferred_from %} · not named in the ad: taken from {{ gpu.inferred_from }}
                   {%- elif gpu.from_cpu %} · built into the CPU; the ad does not name it{% endif %}</div>
                 {{ maker_note('gpu', taken=false) }}
+                {% elif gpu.gpu_type in ('dedicated', 'integrated') %}<span class="part">{{ gpu.gpu_type|capitalize }}
+                  {%- if gpu.vram_gb %} · {{ gpu.vram_gb }} GB VRAM{% endif %}</span><span class="missing">, model not stated</span>
+                {{ maker_note('gpu', taken=false) }}
                 {% else %}<span class="missing">Not stated in the ad</span>{% endif %}</td>
             <td class="slot-score">{{ bench(best.gpu_score if best else none, best.hardware_data_source if best else none) }}</td>
           </tr>
