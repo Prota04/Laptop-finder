@@ -155,10 +155,10 @@ class RateLimiter:
         with self._sync_lock:
             return self._wait_time_locked()
 
-    def _wait_time_locked(self) -> float:
+    def _wait_time_locked(self, interval: float | None = None) -> float:
         if self._last_slot is None:
             return 0.0
-        due = self._last_slot + self.min_interval_seconds
+        due = self._last_slot + (self.min_interval_seconds if interval is None else interval)
         return max(0.0, due - self._clock())
 
     def reset(self) -> None:
@@ -194,13 +194,17 @@ class RateLimiter:
             self._async_lock = asyncio.Lock()
         return self._async_lock
 
-    async def acquire(self) -> float:
-        """Await until a slot is free; returns seconds actually waited."""
+    async def acquire(self, interval: float | None = None) -> float:
+        """Await until a slot is free; returns seconds actually waited.
+
+        ``interval``: the gap to keep after the previous request instead of
+        ``min_interval_seconds``, for requests paced differently.
+        """
         lock = self._get_async_lock()
         async with lock:
             with self._sync_lock:
                 self._consume_budget_locked()
-                waited = self._wait_time_locked()
+                waited = self._wait_time_locked(interval)
             if waited > 0:
                 await self._sleep_async(waited)
             with self._sync_lock:

@@ -156,6 +156,30 @@ class TestFetchAdDetails:
         with pytest.raises(PayloadError):
             await adapter.fetch_ad_details("81634756", URL)
 
+    @pytest.mark.asyncio
+    async def test_ad_pages_keep_their_own_delay(self):
+        waits: list[float] = []
+
+        async def sleeper(seconds: float) -> None:
+            waits.append(seconds)
+
+        config = SourceConfig(name="olx_ba", delay_between_requests_seconds=5.0, ad_page_delay_seconds=2.0)
+        adapter = OlxAdapter(config, sleeper=sleeper, clock=lambda: 100.0, backoff_delays=(0.0,))
+        adapter.async_client._transport = httpx.MockTransport(
+            lambda r: httpx.Response(200, text=ad_page_html(PAGE_ATTRIBUTES))
+        )
+        adapter.async_client._mounts = {}
+        await adapter.fetch_ad_details("81634756", URL)
+        await adapter.fetch_ad_details("81634756", URL)
+        await adapter.retry_get(URL)  # a search page
+        assert waits == [2.0, 5.0]
+
+    def test_ad_pages_follow_the_search_delay_unless_told_otherwise(self):
+        assert OlxAdapter(SourceConfig(name="olx_ba")).ad_page_interval is None
+        assert SourceConfig(name="olx_ba", delay_between_requests_seconds=4.0).ad_page_delay == 4.0
+        slow = SourceConfig(name="olx_ba", ad_page_delay_seconds=2.0, respect_rate_limits=False)
+        assert OlxAdapter(slow).ad_page_interval is None
+
     def test_only_adapters_that_can_say_so_read_pages(self):
         assert OlxAdapter.reads_ad_pages is True
         assert FakeAdapter.reads_ad_pages is False
@@ -471,6 +495,7 @@ class TestAdPagePhase:
             result = await sched.run_once()
             assert adapter.page_requests == ["A1"]
             assert any("blocked while reading ad pages" in w for w in result.warnings)
+            assert not any("until the app restarts" in w for w in result.warnings)
             assert sched._paused_until["olx_ba"] > NOW
             assert st.unalerted_listings() == {("olx_ba", "A2"), ("olx_ba", "A3")}
 
@@ -480,6 +505,37 @@ class TestAdPagePhase:
             assert st.unalerted_listings() == {("olx_ba", "A2"), ("olx_ba", "A3")}
         finally:
             st.close()
+
+    @pytest.mark.asyncio
+    async def test_a_block_at_a_shorter_delay_brings_back_the_search_delay(self, base_config_dict, tmp_path):
+        base_config_dict["sources"][0]["ad_page_delay_seconds"] = 2.0
+        st = Storage(tmp_path / "p.db")
+        listings = [raw(f"A{i}", f"Laptop Core 5 model {i}", 1500, hours_old=i) for i in range(1, 4)]
+        adapter = PageAdapter(listings=listings, pages={f"A{i}": {} for i in range(1, 4)}, block_after=1)
+        made: list[SourceConfig] = []
+        sched = pipeline(base_config_dict, st, adapter)
+        sched.adapter_factory = lambda sc: made.append(sc) or adapter
+        try:
+            result = await sched.run_once()
+            assert made[0].ad_page_delay == 2.0
+            assert any(
+                "blocked with ad pages 2 s apart; they are 5 s apart, as search pages are, "
+                "until the app restarts" in w for w in result.warnings
+            )
+            sched._paused_until.clear()  # the pause is over
+            adapter.block_after = None
+            await sched.run_once()
+            assert made[-1].ad_page_delay == 5.0
+            assert adapter.page_requests == ["A1", "A2", "A3"]
+        finally:
+            st.close()
+
+    def test_the_budget_counts_ad_pages_at_their_own_delay(self):
+        from src.services.scheduler import _PageBudget
+
+        sc = SourceConfig(name="olx_ba", delay_between_requests_seconds=5.0, ad_page_delay_seconds=3.0)
+        assert _PageBudget().pages_left(sc, new_ads=False) == 20  # 60 s, 3 s apart
+        assert _PageBudget().pages_left(sc, new_ads=True) == 30  # ad_pages_per_run
 
     @pytest.mark.asyncio
     async def test_search_and_ad_pages_share_one_adapter(self, base_config_dict, tmp_path):

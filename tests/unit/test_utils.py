@@ -267,6 +267,16 @@ class TestRateLimiterAsync:
         assert waited == pytest.approx(3.0)
 
     @pytest.mark.asyncio
+    async def test_a_request_can_keep_its_own_gap(self):
+        clock = FakeClock(100.0)
+        sleeper = RecordingSleeper(clock)
+        lim = RateLimiter(5.0, clock=clock, sleeper=sleeper)
+        await lim.acquire()
+        clock.advance(1.0)
+        assert await lim.acquire(2.0) == pytest.approx(1.0)  # 2 s after the previous one
+        assert await lim.acquire() == pytest.approx(5.0)  # back to the usual gap
+
+    @pytest.mark.asyncio
     async def test_async_context_manager(self):
         clock = FakeClock()
         sleeper = RecordingSleeper(clock)

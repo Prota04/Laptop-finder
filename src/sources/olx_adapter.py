@@ -139,6 +139,12 @@ class OlxAdapter(BaseSourceAdapter):
             if kwargs.get("backoff_delays") is None:
                 kwargs["backoff_delays"] = source_config.retry.backoff_seconds
         super().__init__(source_config, **kwargs)
+        #: The gap kept before an ad page request; None: the same as before a search page.
+        self.ad_page_interval: float | None = (
+            source_config.ad_page_delay_seconds
+            if source_config is not None and source_config.respect_rate_limits
+            else None
+        )
 
     # -- identity ---------------------------------------------------------- #
 
@@ -386,7 +392,8 @@ class OlxAdapter(BaseSourceAdapter):
         """Read the ad's own page: its description and characteristics.
 
         Search results carry only a few characteristics; the CPU and GPU model
-        are on this page. Paced like every other request.
+        are on this page. Paced :attr:`ad_page_interval` after the previous
+        request.
 
         Raises:
             BlockedError: OLX refused the request or served a bot check.
@@ -396,7 +403,9 @@ class OlxAdapter(BaseSourceAdapter):
         """
         now = datetime.now(timezone.utc)
         try:
-            resp = await self.retry_get(url, max_retries=self._retry_budget())
+            resp = await self.retry_get(
+                url, max_retries=self._retry_budget(), min_interval=self.ad_page_interval
+            )
         except PermanentHTTPError as exc:
             if exc.status_code in (404, 410):  # the ad was removed
                 return AdDetails(source=self.get_source_name(), listing_id=listing_id,

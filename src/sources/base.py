@@ -362,6 +362,7 @@ class BaseSourceAdapter(ABC):
         extra_headers: Mapping[str, str] | None = None,
         max_retries: int = 3,
         acceptable_status: Iterable[int] = (200,),
+        min_interval: float | None = None,
     ) -> httpx.Response:
         """Async GET with pacing, block awareness and exponential backoff.
 
@@ -369,6 +370,8 @@ class BaseSourceAdapter(ABC):
         ``max_retries`` times using :data:`DEFAULT_BACKOFF_DELAYS`. A block
         verdict from :class:`BlockDetector` short-circuits immediately —
         retrying a blocking endpoint would be impolite (PRD §3.1).
+        ``min_interval`` paces this request differently from the limiter's
+        own interval (see :meth:`RateLimiter.acquire`).
         """
         ok = set(acceptable_status)
 
@@ -393,7 +396,7 @@ class BaseSourceAdapter(ABC):
                     f"{self.get_source_name()}: target blocked "
                     f"({self.block_detector.blocked_reason})",
                 )
-            await self.rate_limiter.acquire()
+            await self.rate_limiter.acquire(min_interval)
             resp = await self.async_client.get(
                 url, params=params, headers=dict(extra_headers or {}) or None
             )
