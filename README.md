@@ -127,7 +127,7 @@ Each run then reads:
    pages, they go back to the search pages' delay until the app restarts,
    and the check's warnings say so.
 
-   An ad whose page could not make it a deal is skipped. The ad is scored
+   An ad whose page could not make it a deal is read last. The ad is scored
    as if the page came out as well as possible: the CPU and GPU at the top
    of the benchmark scale (an integrated GPU at most 50, Apple's uncapped),
    unknown RAM and storage large and fast, full confidence, and its price
@@ -136,11 +136,15 @@ Each run then reads:
    What the ad does state stays: its price, the RAM and storage it names,
    its condition and age. If that best case still fails every active
    profile's filters, or stays under each profile's alert score, the page
-   is not read. On December 2026 data this skipped 28% of the page reads
+   cannot make an alert. So it is not read before the alerts, and among
+   older ads' pages it gets only what a check leaves once every page that
+   could make a deal is read: the page still names the CPU and GPU the deals
+   page shows. On December 2026 data this put 28% of the page reads last
    (52% before prices were compared with similar ads: an ad near the top
-   of a budget can now be a deal if its hardware turns out strong). The ad
-   is checked again on every run, so a price drop can make its page worth
-   reading.
+   of a budget can now be a deal if its hardware turns out strong). On 17
+   December 2026, 1,127 ads waited there (782 of them with no CPU model):
+   about 56 checks of 20 pages, at 3 seconds apart. The ad is checked again
+   on every run, so a price drop can make its page worth reading sooner.
 
 With the defaults, a run makes about three search requests, 5 seconds apart. OLX
 serves only the first 50 pages (2,400 ads) of a search, so the price range has
