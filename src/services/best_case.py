@@ -9,6 +9,8 @@ leave open came out as well as possible:
   GPU the ad calls integrated scores at most :data:`INTEGRATED_GPU_CEILING`
   (Apple's are left uncapped);
 * unknown RAM and storage large, of the fastest type and solid-state;
+* the screen's unknown parts at their best (a 3840 x 2400 OLED, 240 Hz,
+  600 nits, all of DCI-P3), and a 100 Wh battery when its capacity is unknown;
 * full confidence, as if the page named every part;
 * the price as low as can be for what the page may reveal: the market side
   of the price score (what ads with the same hardware ask) at its best.
@@ -28,7 +30,7 @@ from datetime import datetime
 from typing import Any, Sequence
 
 from src.config import SearchProfile
-from src.models.domain import CpuSpecs, GpuSpecs, Listing
+from src.models.domain import CpuSpecs, GpuSpecs, Listing, ScreenSpecs
 from src.services.market_price import PriceJudgement
 from src.services.scoring_engine import ScoringEngine
 
@@ -48,6 +50,10 @@ _CEILINGS = {_BEST_CPU: TOP_SCORE, _BEST_GPU: TOP_SCORE, _BEST_INTEGRATED_GPU: I
 #: Unknown memory and storage, at their best.
 _BEST_RAM_GB, _BEST_RAM_TYPE, _BEST_RAM_SPEED = 64, "LPDDR5X", 8533
 _BEST_STORAGE_GB = 4096
+_BEST_SCREEN = ScreenSpecs(
+    width_px=3840, height_px=2400, panel="OLED", refresh_hz=240, nits=600, gamut_p3_pct=100
+)
+_BEST_BATTERY_WH = 100.0
 
 
 @dataclass(frozen=True)
@@ -108,6 +114,8 @@ def best_case(listing: Listing, profile: SearchProfile | None = None) -> Listing
         "storage_gb": specs.storage_gb or _BEST_STORAGE_GB,
         "storage_type": specs.storage_type if specs.storage_type not in (None, "unknown") else "SSD",
         "operating_system": os_name,
+        "screen": specs.screen.merged_over(_BEST_SCREEN) if specs.screen else _BEST_SCREEN,
+        "battery_wh": specs.battery_wh or _BEST_BATTERY_WH,
     })
     return listing.model_copy(update={"parsed_specs": best, "confidence": 1.0})
 

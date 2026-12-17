@@ -45,6 +45,8 @@ WEIGHT_COMPONENTS = frozenset(
         "condition",
         "freshness",
         "distance",
+        "screen",
+        "battery",
     }
 )
 

@@ -99,6 +99,32 @@ class CatalogCheck(BaseModel):
     facts: dict[str, str] = Field(default_factory=dict)
 
 
+class ScreenSpecs(BaseModel):
+    """What the maker's specs or the ad say about the screen, besides its size.
+    A part neither states is None."""
+
+    model_config = ConfigDict(frozen=True)
+
+    width_px: int | None = None
+    height_px: int | None = None
+    panel: Literal["OLED", "mini-LED", "IPS", "VA", "TN"] | None = None
+    refresh_hz: int | None = None
+    nits: int | None = None
+    #: Colour gamut as a share of DCI-P3: NTSC is about the same, 100% sRGB about 74%.
+    gamut_p3_pct: int | None = None
+
+    def merged_over(self, other: "ScreenSpecs | None") -> "ScreenSpecs":
+        """These parts, with ``other``'s where these say nothing."""
+        if other is None:
+            return self
+        return ScreenSpecs(**{
+            name: other_value if value is None else value
+            for name, value, other_value in (
+                (n, getattr(self, n), getattr(other, n)) for n in type(self).model_fields
+            )
+        })
+
+
 class ParsedSpecs(BaseModel):
     """PRD §8 ``parsed_specs`` container (cpu/gpu blocks + scalar fields)."""
 
@@ -112,6 +138,10 @@ class ParsedSpecs(BaseModel):
     storage_gb: int | None = None
     storage_type: Literal["SSD", "HDD", "hybrid", "unknown"] | None = None
     screen_size_inches: float | None = None
+    #: Resolution, panel, refresh rate, brightness and colour gamut, as far as known.
+    screen: ScreenSpecs | None = None
+    #: The battery's capacity when new, in watt-hours.
+    battery_wh: float | None = None
     battery_health: str | None = None
     operating_system: str | None = None
     #: The ad checked against the maker's specs for its laptop, when they are known.

@@ -705,6 +705,8 @@ def parse_specs(title: str, description: str | None, params: dict[str, str]) -> 
         storage_gb=stor.capacity_gb,
         storage_type=_storage_type(stor.type),
         screen_size_inches=sn.normalize_screen_inches(text),
+        screen=sn.normalize_screen(text),
+        battery_wh=sn.normalize_battery_wh(text),
         battery_health=sn.normalize_battery(text),
         operating_system=sn.normalize_os(text),
     )

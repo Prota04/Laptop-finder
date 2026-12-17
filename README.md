@@ -15,7 +15,7 @@ Key features:
 
 - **Multi-source monitoring** — pluggable adapter pattern (`BaseSourceAdapter`); OLX.ba live today, more sources scaffolded.
 - **Hardware benchmarks** — CPU and GPU scores from PassMark's lists, saved in `data/benchmarks.json` and scaled for laptops, with estimates from the family, generation and power class for the rest. No lookups on other sites during a check.
-- **Weighted scoring engine** — pure-function scoring with per-profile weights (price value, CPU/GPU scores, RAM, storage, condition, freshness, distance) plus confidence penalties for missing specs.
+- **Weighted scoring engine** — pure-function scoring with per-profile weights (price value, CPU/GPU scores, RAM, storage, condition, freshness, distance, screen, battery) plus confidence penalties for missing specs.
 - **Location** — pick where you are like on OLX (the whole country, a canton or region, or some places in one); keep only ads from there or also from a radius around it, and score nearer ads higher.
 - **SQLite persistence** — listings, parsed specs, scores, price history, notification history and run logs with versioned schema migrations.
 - **FastAPI web dashboard** — server-rendered Jinja2 pages: overview, filterable deals table, deal detail, logs, and editors for profiles and settings.
@@ -326,6 +326,8 @@ A profile = filters + scoring weights. Weights must sum to a positive value
 
 `distance` only counts while a location is set (see below); without one it is
 ignored and the other weights share the 100%.
+`screen` and `battery` can be weighed too; see
+[How a listing is scored](#how-a-listing-is-scored).
 
 Inactive examples included in the default config: **Gaming Budget** (GPU-heavy,
 dedicated-GPU required) and **Student Basic** (cheap, RAM/storage-focused).
@@ -405,6 +407,27 @@ travel or display-focused profile.
   that GPU, not as one "integrated" class.
 - **RAM**: size first, then type (DDR5/LPDDR5 +6, DDR3 −10; an unstated type
   counts as DDR4), then speed against that type's usual speed (±2.5 at most).
+- **Screen** and **Battery** (`screen`, `battery` weights; 0 unless a profile
+  sets them, as the Office & Business, Student Basic and Photo & Video
+  Editing presets do). The maker's specs come first (Icecat, HP's parts
+  list, Apple), then what the ad says: resolution ("FHD", "2.8K",
+  "2560x1600"), panel (OLED, IPS, TN...), refresh rate, brightness, colour
+  gamut, and the battery's watt-hours. Most ads say little: on 17 December
+  2026, 33% of active ads had a screen score and 11% a battery score. So an
+  ad that says nothing of them is scored on its other parts and loses no
+  confidence, and both scales put a typical laptop at 50, so stating an
+  ordinary screen costs an ad nothing against stating none.
+  - Screen: 50 for a typical 1920 × 1080 IPS 60 Hz screen; resolution
+    −25 (1366 × 768) to +25 (3840 × 2400), OLED and mini-LED +15, VA −10,
+    TN −20, refresh rate up to +15 (240 Hz), brightness up to +10 (600
+    nits), gamut up to +10 (all of DCI-P3). A part nothing names counts as
+    typical.
+  - Battery: rough hours of light use, 15 hours = 100: the watt-hours,
+    times the battery's health when the ad gives it ("85%", "slaba"), times
+    how long each watt-hour lasts: 0.29 hours for Apple silicon, Snapdragon
+    X and Intel Core Ultra 2xxV, 0.15 for most laptops, 0.11 with an H-class
+    CPU, 0.07 with a dedicated GPU. A MacBook Air's 52.6 Wh comes to about
+    15 hours, a gaming laptop's 57.5 Wh to 4.
 - Each run reads the specs of listings saved by earlier runs again from their
   stored text, so better spec reading reaches them too.
 

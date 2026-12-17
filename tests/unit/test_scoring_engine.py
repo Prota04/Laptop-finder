@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from src.config import ExchangeRatesConfig, ProfileFilters, SearchProfile
-from src.models.domain import CpuSpecs, GpuSpecs, Listing, ParsedSpecs
+from src.models.domain import CpuSpecs, GpuSpecs, Listing, ParsedSpecs, ScreenSpecs
 from src.services.scoring_engine import (
     DEFAULT_WEIGHTS,
     ExcludedListing,
@@ -499,7 +499,8 @@ class TestExplanationsAndShape:
         s = res.scored_listings[0]
         assert isinstance(s, ScoredListing)
         assert s.matched_profile is True
-        assert set(s.component_scores) == set(DEFAULT_WEIGHTS)
+        # Screen and battery are worked out for every ad, weighed or not.
+        assert set(s.component_scores) == set(DEFAULT_WEIGHTS) | {"screen", "battery"}
 
     def test_best_value_sort_tiebreaks(self) -> None:
         a = make_listing("A", price_bam=500)
@@ -649,3 +650,69 @@ def test_graphics_built_into_the_cpu_are_scored_and_named() -> None:
     s = score([listing], provider=provider).scored_listings[0]
     assert s.component_scores["gpu_score"] == 32.0
     assert "Graphics: AMD Radeon 780M, built into the CPU." in s.reasons
+
+
+# --------------------------------------------------------------------------- #
+# Screen and battery
+# --------------------------------------------------------------------------- #
+
+
+def with_extras(listing: Listing, screen: ScreenSpecs | None = None, battery_wh: float | None = None,
+                **specs) -> Listing:
+    return listing.model_copy(update={"parsed_specs": listing.parsed_specs.model_copy(
+        update={"screen": screen, "battery_wh": battery_wh, **specs})})
+
+
+class TestScreenAndBattery:
+    def test_screen_score(self) -> None:
+        from src.services.scoring_engine import screen_score
+
+        budget = ScreenSpecs(width_px=1920, height_px=1080, panel="IPS", refresh_hz=60, nits=250, gamut_p3_pct=45)
+        oled = ScreenSpecs(width_px=2880, height_px=1800, panel="OLED", refresh_hz=120, nits=400, gamut_p3_pct=100)
+        # A typical screen scores 50, so saying "FHD" costs an ad nothing against saying nothing.
+        assert screen_score(ScreenSpecs(width_px=1920, height_px=1080)) == 50.0
+        assert screen_score(budget) == pytest.approx(48.3, abs=0.1)  # a little dim
+        assert screen_score(ScreenSpecs(width_px=1366, height_px=768, panel="TN")) == pytest.approx(5.0, abs=0.1)
+        assert screen_score(oled) == 100.0
+        assert screen_score(ScreenSpecs(nits=400)) is None and screen_score(None) is None
+
+    @pytest.mark.parametrize(
+        ("cpu", "model", "dedicated", "health", "hours"),
+        [
+            ("Apple M2", "M2", None, None, 15.3),          # 52.6 Wh MacBook Air
+            ("Intel Core i5-1235U", "1235U", None, None, 7.9),
+            ("Intel Core i7-12700H", "12700H", None, None, 5.8),
+            ("Intel Core i7-12700H", "12700H", True, None, 3.7),
+            ("Intel Core i5-1235U", "1235U", None, "50%", 3.9),
+        ],
+    )
+    def test_battery_hours(self, cpu, model, dedicated, health, hours) -> None:
+        from src.services.scoring_engine import battery_hours
+
+        specs = ParsedSpecs(cpu=CpuSpecs(normalized_name=cpu, model=model), gpu=GpuSpecs(is_dedicated=dedicated),
+                            battery_wh=52.6, battery_health=health)
+        assert battery_hours(specs) == pytest.approx(hours, abs=0.1)
+
+    def test_unknown_screen_or_battery_costs_no_confidence(self) -> None:
+        profile = make_profile(weights={**DEFAULT_WEIGHTS, "screen": 10, "battery": 10})
+        plain = score([make_listing("A")], profile).scored_listings[0]
+        assert plain.component_scores["screen"] is None and plain.component_scores["battery"] is None
+        assert plain.confidence == score([make_listing("A")]).scored_listings[0].confidence
+
+    def test_a_better_screen_ranks_higher_when_the_profile_weighs_it(self) -> None:
+        profile = make_profile(weights={**DEFAULT_WEIGHTS, "screen": 20})
+        dim = with_extras(make_listing("DIM"), ScreenSpecs(width_px=1366, height_px=768, panel="TN"))
+        oled = with_extras(make_listing("OLED"), ScreenSpecs(width_px=2880, height_px=1800, panel="OLED"))
+        res = score([dim, oled], profile)
+        assert [s.listing.listing_id for s in res.scored_listings] == ["OLED", "DIM"]
+        reasons = res.scored_listings[0].reasons
+        assert any(r.startswith("Screen: 2880 × 1800 OLED") for r in reasons)
+        # Without the weight, the screen changes nothing.
+        flat = score([dim, oled])
+        assert flat.scored_listings[0].final_score == flat.scored_listings[1].final_score
+
+    def test_battery_reason(self) -> None:
+        profile = make_profile(weights={**DEFAULT_WEIGHTS, "battery": 10})
+        listing = with_extras(make_listing("B"), battery_wh=56.0)
+        reasons = score([listing], profile).scored_listings[0].reasons
+        assert "Battery: 56 Wh, about 8 hours of light use (56/100)." in reasons

@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 
 import pytest
 
+from src.models.domain import ScreenSpecs
 from src.services import spec_normalizer as sn
 
 
@@ -527,3 +528,52 @@ class TestShorthandAndNSeries:
     )
     def test_not_these(self, text):
         assert sn.normalize_cpu(text).model is None
+
+
+class TestScreenAndBattery:
+    """The screen's quality and the battery's capacity, from the makers'
+    catalogs (Icecat, HP's parts list, Apple) and from ads."""
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ('39.6 cm (15.6") 1920 x 1080 pixels IPS-Level 250 cd/m² 45% 60 Hz',
+             dict(width_px=1920, height_px=1080, panel="IPS", refresh_hz=60, nits=250, gamut_p3_pct=45)),
+            ('39.6 cm (15.6") 1920 x 1080 pixels TN 300 cd/m² 45%',
+             dict(width_px=1920, height_px=1080, panel="TN", nits=300, gamut_p3_pct=45)),
+            ("RAW PANEL 15.6 FHD UWVA 300n144Hz",
+             dict(width_px=1920, height_px=1080, panel="IPS", refresh_hz=144, nits=300)),
+            ("RAW PANEL 17.3 FHD 300 UWVA W/CBL", dict(width_px=1920, height_px=1080, panel="IPS", nits=300)),
+            ("RAW PANEL 14 HD SVA 220", dict(width_px=1366, height_px=768, panel="TN", nits=220)),
+            ("16.2-inch Liquid Retina XDR, 3456 × 2234, 500 nits, 120 Hz ProMotion",
+             dict(width_px=3456, height_px=2234, panel="mini-LED", refresh_hz=120, nits=500, gamut_p3_pct=100)),
+            ("ASUS Zenbook 14 OLED 2.8K 120Hz 16GB",
+             dict(width_px=2880, height_px=1800, panel="OLED", refresh_hz=120)),
+            ('Lenovo LOQ 15.6" FHD IPS 144Hz RTX 4050',
+             dict(width_px=1920, height_px=1080, panel="IPS", refresh_hz=144)),
+            ("Ekran 15.6 WUXGA IPS 300 nits 100% sRGB",
+             dict(width_px=1920, height_px=1200, panel="IPS", nits=300, gamut_p3_pct=74)),
+            ("Lenovo IdeaPad 3 15 FHD TN", dict(width_px=1920, height_px=1080, panel="TN")),
+            ("HDMI 4K izlaz, ekran FHD", dict(width_px=1920, height_px=1080)),
+            ("Rezolucija: 1920 x 1080", dict(width_px=1920, height_px=1080)),
+            # Exact pixels right after a name win; a name well before them stays.
+            ("Dell Pro 14 PC14250 14 FHD 1920x1200 Intel Core 5", dict(width_px=1920, height_px=1200)),
+            ("ASUS Zenbook 2.8K OLED | Rezolucija: 1920 x 1080", dict(width_px=2880, height_px=1800, panel="OLED")),
+        ],
+    )
+    def test_screen(self, text, expected):
+        assert sn.normalize_screen(text) == ScreenSpecs(**expected)
+
+    @pytest.mark.parametrize(
+        "text",
+        ["Laptop Dell Latitude 7410 x360 i5", "HP 250 G9 FHD kamera Intel UHD Graphics", "Laptop 2k KM hitno",
+         "Intel HD Graphics 620", "HDMI 4K izlaz", None],
+    )
+    def test_not_a_screen(self, text):
+        assert sn.normalize_screen(text) is None
+
+    @pytest.mark.parametrize(
+        ("text", "wh"), [("baterija 56Wh", 56.0), ("Battery 52,6 Wh", 52.6), ("punjač 65W", None), ("200 kWh", None)]
+    )
+    def test_battery_capacity(self, text, wh):
+        assert sn.normalize_battery_wh(text) == wh

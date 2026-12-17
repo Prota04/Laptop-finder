@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from src.models.domain import Condition
+from src.models.domain import Condition, ScreenSpecs
 
 # --------------------------------------------------------------------------- #
 # Result containers
@@ -1346,6 +1346,147 @@ def normalize_screen_inches(text: str | None) -> float | None:
             val = float(m.group(1).replace(",", "."))
             if 10.0 <= val <= 20.0:
                 return val
+    return None
+
+
+# --------------------------------------------------------------------------- #
+# Screen quality and battery capacity: what the ad or the maker's specs say
+# --------------------------------------------------------------------------- #
+
+#: "1920 x 1080", "2560×1600": a sane laptop screen, not "Latitude 7410 x360".
+_PIXELS_RE = re.compile(r"(?<![\d.,])(\d{4})\s?[x×*]\s?(\d{3,4})(?!\d|[.,]\d)")
+#: Resolution names, most specific first.
+_RESOLUTION_NAMES: tuple[tuple[re.Pattern[str], tuple[int, int]], ...] = tuple(
+    (re.compile(r"(?<![a-z0-9.,])(?:" + rx + r")(?![a-z0-9])", re.IGNORECASE), size)
+    for rx, size in (
+        (r"4k\+?|uhd\+?|2160p|wquxga", (3840, 2160)),
+        (r"3[.,]2k", (3200, 2000)),
+        (r"3k|2[.,]8k", (2880, 1800)),
+        (r"2[.,]5k|wqxga|qhd\+", (2560, 1600)),
+        (r"2k|w?qhd|1440p", (2560, 1440)),
+        (r"wuxga|fhd\+|full[\s\-]?hd\+", (1920, 1200)),
+        (r"fhd|full[\s\-]?hd|1080p", (1920, 1080)),
+        (r"hd\+|1600\s?x\s?900", (1600, 900)),
+        # A bare "HD" only as a panel's name (HP's "HD SVA"): else it is "HD Graphics".
+        (r"hd(?=\s+(?:sva|u?wva|tn|ips|ag|bv|led)(?![a-z]))|hd[\s\-]ready", (1366, 768)),
+    )
+)
+#: A resolution that is not the screen's: a webcam, an HDMI output, Intel's
+#: "UHD Graphics", a price ("2k KM").
+_NOT_THE_SCREEN_AFTER = re.compile(
+    r"\s*(?:ir\s*)?(?:kamer|camera|cam\b|webcam|web\s?cam|graphics|grafi|video|izlaz|output|monitor|tv\b"
+    r"|@|km\b|eur|€)",
+    re.IGNORECASE,
+)
+_NOT_THE_SCREEN_BEFORE = re.compile(
+    r"(?:kamer\w*|camera|webcam|hdmi|izlaz|output)(?:\W{1,3}\d(?:[.,]\d)?)?\W{0,3}$", re.IGNORECASE
+)
+_PANELS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(?<![a-z])(?:am)?oled(?![a-z])", re.IGNORECASE), "OLED"),
+    (re.compile(r"mini[\s\-]?led|retina\s+xdr|(?<![a-z])xdr(?![a-z])", re.IGNORECASE), "mini-LED"),
+    (re.compile(r"(?<![a-z])(?:ips|u?wva)(?![a-z])|retina", re.IGNORECASE), "IPS"),
+    (re.compile(r"(?<![a-z])va(?=[\s\-]*(?:panel|ekran|display|matric))", re.IGNORECASE), "VA"),
+    # HP's SVA panels are TN-like; a bare "TN" only next to a screen word.
+    (re.compile(
+        r"(?<![a-z])sva(?![a-z])|(?<![a-z])tn(?=[\s\-]*(?:panel|ekran|display|matric|\d{3}\s?(?:cd|nit)))"
+        r"|(?:fhd|hd|panel|ekran|display)[\s,/\-]{1,3}tn(?![a-z])",
+        re.IGNORECASE,
+    ), "TN"),
+)
+_REFRESH_RE = re.compile(r"(?<![\d.,])(\d{2,3})\s?hz(?![a-z])", re.IGNORECASE)
+_PROMOTION_RE = re.compile(r"(?<![a-z])promotion(?![a-z])", re.IGNORECASE)
+#: "400 nits", "300 cd/m²", HP's "300n144Hz", and HP's bare "UWVA 300" / "FHD 300 UWVA".
+_NITS_RE = re.compile(
+    r"(?<![\d.,])(\d{3,4})\s?(?:nits?(?![a-z])|cd/m[²2]|n(?=\d))"
+    r"|(?<![a-z])(?:u?wva|sva|ips)\s+(\d{3,4})(?![\d.,])(?!\s*(?:gb|mb|hz))"
+    r"|(?<![\d.,])(\d{3})\s+(?:u?wva|sva)(?![a-z])",
+    re.IGNORECASE,
+)
+#: "100% sRGB", "sRGB 100%", "100% DCI-P3", "45% NTSC"; Icecat's bare "250 cd/m² 45%" is NTSC.
+_GAMUT_RE = re.compile(
+    r"(?<![\d.,])(\d{2,3})\s?%\s?(srgb|ntsc|dci[\s\-]?p3|p3|adobe)"
+    r"|(srgb|ntsc|dci[\s\-]?p3|adobe\s?rgb)\s?(\d{2,3})\s?%"
+    r"|cd/m[²2]\s+(\d{2,3})\s?%",
+    re.IGNORECASE,
+)
+#: A gamut's share of DCI-P3, per percent of it.
+_P3_PER_PERCENT = {"srgb": 0.74, "ntsc": 1.0, "p3": 1.0, "adobe": 0.9}
+_RETINA_RE = re.compile(r"(?<![a-z])retina(?![a-z])", re.IGNORECASE)
+_BATTERY_WH_RE = re.compile(r"(?<![\d.,])(\d{2,3}(?:[.,]\d{1,2})?)\s?wh(?![a-z])", re.IGNORECASE)
+
+
+def normalize_screen(text: str | None) -> ScreenSpecs | None:
+    """Resolution, panel, refresh rate, brightness and colour gamut; the first
+    of each the text names. None when it names none of them."""
+    t = clean_text(text)
+    if not t:
+        return None
+    width, height = _screen_pixels(t)
+    # The first named; at the same place, the more specific ("Retina XDR").
+    panel = min(
+        ((m.start(), i, name) for i, (rx, name) in enumerate(_PANELS) if (m := rx.search(t))),
+        default=(0, 0, None),
+    )[2]
+    rates = [int(m.group(1)) for m in _REFRESH_RE.finditer(t) if 48 <= int(m.group(1)) <= 500]
+    if _PROMOTION_RE.search(t):
+        rates.append(120)
+    nits = next(
+        (n for m in _NITS_RE.finditer(t) if 200 <= (n := int(m.group(1) or m.group(2) or m.group(3))) <= 2000),
+        None,
+    )
+    gamut = _gamut(t)
+    if gamut is None and _RETINA_RE.search(t):
+        gamut = 100  # Apple's Retina screens since 2016 are wide-gamut (DCI-P3)
+    screen = ScreenSpecs(
+        width_px=width, height_px=height, panel=panel,
+        refresh_hz=max(rates) if rates else None, nits=nits, gamut_p3_pct=gamut,
+    )
+    return screen if screen != ScreenSpecs() else None
+
+
+def _screen_pixels(t: str) -> tuple[int | None, int | None]:
+    found: list[tuple[int, int, int]] = []
+    for m in _PIXELS_RE.finditer(t):
+        w, h = int(m.group(1)), int(m.group(2))
+        if 1024 <= w <= 7680 and 600 <= h and 1.2 <= w / h <= 2.4 and _is_the_screen(t, m):
+            found.append((m.start(), w, h))
+    for rx, (w, h) in _RESOLUTION_NAMES:
+        found.extend((m.start() + _PIXELS_WIN_WITHIN, w, h) for m in rx.finditer(t) if _is_the_screen(t, m))
+    if not found:
+        return None, None
+    _, w, h = min(found)
+    return w, h
+
+
+#: How far after a resolution's name its exact pixels still win ("FHD 1920x1200").
+_PIXELS_WIN_WITHIN = 20
+
+
+def _is_the_screen(t: str, m: re.Match[str]) -> bool:
+    return not (
+        _NOT_THE_SCREEN_AFTER.match(t, m.end()) or _NOT_THE_SCREEN_BEFORE.search(t[max(0, m.start() - 25):m.start()])
+    )
+
+
+def _gamut(t: str) -> int | None:
+    m = _GAMUT_RE.search(t)
+    if m is None:
+        return None
+    if m.group(5):
+        pct, kind = m.group(5), "ntsc"
+    else:
+        pct, kind = m.group(1) or m.group(4), (m.group(2) or m.group(3)).lower()
+    kind = "p3" if "p3" in kind else "adobe" if "adobe" in kind else kind
+    share = int(pct) * _P3_PER_PERCENT[kind]
+    return round(min(share, 100.0)) if 20 <= int(pct) <= 150 else None
+
+
+def normalize_battery_wh(text: str | None) -> float | None:
+    """The battery's capacity in watt-hours: "56 Wh", "52,6Wh"."""
+    for m in _BATTERY_WH_RE.finditer(clean_text(text)):
+        wh = float(m.group(1).replace(",", "."))
+        if 20 <= wh <= 120:
+            return wh
     return None
 
 

@@ -266,6 +266,22 @@ async def test_settings_profile_new_page(client):
 
 
 @pytest.mark.asyncio
+async def test_screen_and_battery_can_be_weighed(tmp_path, storage, base_config_dict, write_config):
+    cfg_file = write_config(base_config_dict)
+    app = create_app(storage=storage, config=AppConfig.model_validate(base_config_dict), config_path=cfg_file)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://x") as c:
+        page = (await c.get("/settings/profiles/new")).text
+        assert 'name="weight_screen"' in page and 'name="weight_battery"' in page
+        r = await c.post("/settings/profiles/save", data={
+            "name": "Travel", "active": "on", "is_new": "true", "price_min": "500", "price_max": "1500",
+            "weight_price_value": "60", "weight_screen": "20", "weight_battery": "20",
+        }, follow_redirects=False)
+        assert r.status_code == 303
+        weights = app.state.config.get_profile("Travel").weights
+        assert (weights["screen"], weights["battery"]) == pytest.approx((20.0, 20.0))
+
+
+@pytest.mark.asyncio
 async def test_settings_profile_edit_page(client):
     r = await client.get(f"/settings/profiles/{PROFILE}/edit")
     assert r.status_code == 200
