@@ -136,8 +136,20 @@ _ULTRA3_RE = re.compile(
 )
 #: Shop shorthand for the same parts: "HP PB4G1iR 14 5-120U", "ProBook 7-150U".
 _CORE_SHORT_RE = re.compile(r"(?<![a-z0-9.\-/])([357])-([12]\d{2})(hx|[uh])(?![a-z0-9])")
-#: "C5-320U": Core 5 320U.
-_CORE_C_SHORT_RE = re.compile(r"(?<![a-z0-9])c([357])-([123]\d{2})(hx|[uh])(?![a-z0-9])")
+#: "C5-320U", "C5 120U", "IC7 150U" (Intel Core 7), "Intel 7 230H": a plain Core.
+_CORE_C_SHORT_RE = re.compile(
+    r"(?<![a-z0-9])(?:i?c|intel[\s\-]+)([3579])[\s\-]?([123]\d{2})(hx|[uh])(?![a-z0-9])"
+)
+#: "i5 120U", "i7 240H", "i7-155H": a Core 5/7 or a Core Ultra, written like
+#: the older Core i5.
+_CORE_I_SERIES_RE = re.compile(
+    r"(?<![a-z0-9])(?:core[\s\-]*)?i([3579])[\s\-]*([12]\d{2})(hx|[uhv])(?![a-z0-9])"
+)
+#: "Intel Ultra 225H": a Core Ultra without its tier, which its number tells.
+_ULTRA_NO_TIER_RE = re.compile(
+    r"(?<![a-z0-9])(?:core[\s\-]*)?ultra[\s\-]+([12][235678][1-9])(hx|[uhv])(?![a-z0-9])"
+)
+_ULTRA_TIER_BY_DIGIT = {"2": "5", "3": "5", "5": "7", "6": "7", "7": "9", "8": "9"}
 #: Core 3/5/7 series 1 and later: "Core 5 120U", "Core 7-240H", "Core5 120" (no suffix given).
 _CORE_SERIES_RE = re.compile(
     r"(?<![a-z0-9])core[\s\-]*([3579])[\s\-]*" + _PROCESSOR_WORD +
@@ -167,7 +179,25 @@ _LEGACY_INTEL_RE = re.compile(
     r"(?<![a-z0-9])(pentium|celeron|atom)(?:[\s\-]+(?:gold|silver|dual[\s\-]?core|quad[\s\-]?core|processor|procesor))*"
     r"(?:[\s\-]+([nbjgtx]?\d{3,4}[a-z]{0,2})(?![a-z0-9])" + _NOT_A_MODEL + r")?(?![a-z0-9])"
 )
-_INTEL_N_RE = re.compile(r"(?<![a-z0-9])n(95|97|100|150|200|305)(?![a-z0-9])")
+#: Intel's N-series chips by number: (name before the number, family).
+_INTEL_N_NAMES: dict[str, tuple[str, str]] = {
+    **{n: ("Intel N", "Intel N-series") for n in ("50", "95", "97", "100", "150", "200", "250")},
+    **{n: ("Intel Core i3-N", "Intel Core i3") for n in ("300", "305")},
+    **{n: ("Intel Core 3 N", "Intel Core 3") for n in ("350", "355")},
+    **{n: ("Intel Celeron N", "Intel Celeron") for n in (
+        "2840", "3060", "3350", "3450", "4000", "4020", "4100", "4120", "4500", "4505", "5100", "5105")},
+    "4200": ("Intel Pentium N", "Intel Pentium"),
+    **{n: ("Intel Pentium Silver N", "Intel Pentium Silver") for n in ("5000", "5030", "6000", "6005")},
+}
+#: "N100", "Intel N4500", "Celeron N4020", "Core 3 N355", "Core3 N355", "3N355",
+#: "i3-N305", "Processor N100". Group 1: the CPU word right before it, if any.
+_INTEL_N_RE = re.compile(
+    r"(?<![a-z0-9])((?:intel|celeron|pentium(?:[\s\-]+silver)?|process?or|core[\s\-]*i?3|i3)[\s\-]*)?"
+    r"3?n(\d{2,4})(?![a-z0-9])"
+)
+#: Makers whose older laptops are named like N-series chips: the Dell
+#: Inspiron N4020 and N5030, the Samsung N150 netbook.
+_N_NAMED_LAPTOPS_RE = re.compile(r"(?<![a-z0-9])(?:dell|inspiron|samsung)(?![a-z0-9])")
 _XEON_RE = re.compile(
     r"(?<![a-z0-9])xeon(?:[\s\-]+((?:e[357]|w|d)[\s\-]?\d{3,5}[a-z]{0,2}(?:\s?v\d)?))?(?![a-z0-9])"
 )
@@ -272,6 +302,10 @@ def _normalize_cpu_inner(text: str | None) -> CpuNorm:
     add(_CORE_C_SHORT_RE.search(low), lambda m: CpuNorm(
         f"Intel Core {m.group(1)} {m.group(2)}{m.group(3).upper()}", True,
         f"Intel Core {m.group(1)}", int(m.group(2)[0]), f"{m.group(2)}{m.group(3).upper()}"))
+    add(_CORE_I_SERIES_RE.search(low), lambda m: _ultra_or_core(
+        m.group(1), m.group(2), m.group(3).upper()))
+    add(_ULTRA_NO_TIER_RE.search(low), lambda m: _ultra_or_core(
+        _ULTRA_TIER_BY_DIGIT[m.group(1)[1]], m.group(1), m.group(2).upper()))
     add(_RYZEN_AI_RE.search(low), _build_ryzen_ai)
     add(_RYZEN_RE.search(low), _build_ryzen)
     add(_RYZEN_3DIGIT_RE.search(low), lambda m: CpuNorm(
@@ -286,9 +320,7 @@ def _normalize_cpu_inner(text: str | None) -> CpuNorm:
         "Apple Silicon", int(m.group(2)), f"A{m.group(2)}" + (" Pro" if m.group(3) or "macbook" in low else "")))
     add(_XEON_RE.search(low), lambda m: _build_word("Intel Xeon", m.group(1)))
     add(_LEGACY_INTEL_RE.search(low), lambda m: _build_word(f"Intel {m.group(1).title()}", m.group(2)))
-    if "intel" in low or "cpu" in low or "procesor" in low:
-        add(_INTEL_N_RE.search(low), lambda m: CpuNorm(
-            f"Intel N{m.group(1)}", True, "Intel N-series", None, f"N{m.group(1)}"))
+    add(_intel_n_match(low), _build_intel_n)
     add(_ATHLON_RE.search(low), lambda m: _build_word(
         " ".join(x for x in ("AMD Athlon", (m.group(1) or "").title()) if x), m.group(2), "AMD Athlon"))
     add(_EPYC_RE.search(low), lambda m: _build_word("AMD EPYC", m.group(1)))
@@ -340,6 +372,22 @@ def _build_ryzen_ai(m: re.Match[str]) -> CpuNorm | None:
     family = "AMD Ryzen AI" + (" Max" if m.group(1) else "") + (f" {m.group(2)}" if m.group(2) else "")
     model = ("HX " if m.group(3) else "") + m.group(4)
     return CpuNorm(f"{family} {model}", True, family, int(m.group(4)[0]), model)
+
+
+def _intel_n_match(low: str) -> re.Match[str] | None:
+    """The first Intel N-series chip named. A bare "N4020" counts unless the ad
+    names a maker whose laptops are called that; "Celeron N4020" always does."""
+    bare_ok = not _N_NAMED_LAPTOPS_RE.search(low)
+    return next(
+        (m for m in _INTEL_N_RE.finditer(low)
+         if m.group(2) in _INTEL_N_NAMES and (bare_ok or m.group(1))),
+        None,
+    )
+
+
+def _build_intel_n(m: re.Match[str]) -> CpuNorm:
+    name, family = _INTEL_N_NAMES[m.group(2)]
+    return CpuNorm(f"{name}{m.group(2)}", True, family, None, f"N{m.group(2)}")
 
 
 def _build_word(word: str, model: str | None, family: str | None = None) -> CpuNorm:
