@@ -480,3 +480,12 @@ class TestRefreshSpecs:
         ).listings[0]
         assert listing.parsed_specs.ram_gb is None
         assert parser.refresh_specs(listing) is listing
+
+
+def test_the_screen_and_battery_are_read_from_the_ad():
+    from src.services.listing_parser import parse_specs
+
+    specs = parse_specs("Lenovo IdeaPad 5 OLED 16GB", "Baterija 57Wh, 120Hz", {"Rezolucija": "2880 x 1800"})
+    assert (specs.screen.width_px, specs.screen.height_px, specs.screen.panel, specs.screen.refresh_hz) == (
+        2880, 1800, "OLED", 120)
+    assert specs.battery_wh == 57.0

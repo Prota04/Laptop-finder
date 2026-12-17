@@ -149,6 +149,15 @@ class TestCouldBeADeal:
         assert not worth(cfg, ad(cfg, "Lenovo IdeaPad 8GB RAM", 9000))
 
 
+def test_the_screen_and_battery_the_ad_leaves_open_are_at_their_best(base_config_dict):
+    cfg = AppConfig.model_validate(base_config_dict)
+    best = best_case(ad(cfg, "Lenovo IdeaPad 15 FHD 60Hz", 900)).parsed_specs
+    # What the ad says stays; the rest is the best there is.
+    assert (best.screen.width_px, best.screen.refresh_hz) == (1920, 60)
+    assert (best.screen.panel, best.screen.nits, best.screen.gamut_p3_pct) == ("OLED", 600, 100)
+    assert best.battery_wh == 100.0
+
+
 # --------------------------------------------------------------------------- #
 # In the pipeline
 # --------------------------------------------------------------------------- #

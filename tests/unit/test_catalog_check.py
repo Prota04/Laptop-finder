@@ -66,7 +66,7 @@ def test_what_the_ad_leaves_out_is_taken_from_the_makers_specs():
 def test_what_both_say_alike_stays():
     target = ad('HP ProBook 4 G1i 16" B9YX4ET Core Ultra 5 225U 8GB DDR5 5600 512GB SSD')
     got = check(target)
-    assert got.parsed_specs.model_copy(update={"catalog": None}) == target.parsed_specs
+    assert got.parsed_specs.model_copy(update={"catalog": None, "battery_wh": None}) == target.parsed_specs
     assert got.parsed_specs.catalog.taken == [] and got.parsed_specs.catalog.disagreed == {}
     assert got.confidence == target.confidence
     # A part the ad names in part is completed: here the memory's speed.
@@ -202,3 +202,19 @@ def test_a_macbook_neo_gets_its_chip_and_memory_from_apples_specs():
 def test_parts_and_accessories_are_left_alone():
     target = ad("HP B9YX4ET matična ploča", is_accessory_or_parts=True)
     assert check(target) is target
+
+
+def test_the_makers_screen_and_battery_come_first_then_the_ads():
+    from src.models.domain import ScreenSpecs
+
+    answer = CatalogAnswer(
+        "icecat", found=True, cpu="Intel Core Ultra 5 225U",
+        facts={"battery": "56 Wh", "screen": '40.6 cm (16") 1920 x 1200 pixels IPS 300 cd/m² 45%'},
+    )
+    target = ad('HP ProBook 4 G1i 16" B9YX4ET 2.5K 120Hz 60Wh')
+    assert target.parsed_specs.screen == ScreenSpecs(width_px=2560, height_px=1600, refresh_hz=120)
+    specs = check(target, answer).parsed_specs
+    # The maker's resolution, panel, brightness and gamut; the ad's refresh rate, which they leave out.
+    assert specs.screen == ScreenSpecs(
+        width_px=1920, height_px=1200, panel="IPS", refresh_hz=120, nits=300, gamut_p3_pct=45)
+    assert specs.battery_wh == 56.0

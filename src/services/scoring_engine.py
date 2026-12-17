@@ -77,7 +77,7 @@ from typing import Any, Mapping, Protocol, Sequence
 from pydantic import BaseModel, ConfigDict, Field
 
 from src.config import ExchangeRatesConfig, LocationConfig, ProfileFilters, SearchProfile
-from src.models.domain import Listing
+from src.models.domain import Listing, ParsedSpecs, ScreenSpecs
 from src.services.market_price import MarketPrices, PriceJudgement, Sample
 from src.services.spec_normalizer import ram_generation
 from src.utils.places import Place, find_place, place_distance_km, selection_label
@@ -100,7 +100,12 @@ COMPONENT_WEIGHT_KEYS: tuple[str, ...] = (
     "condition",
     "freshness",
     "distance",
+    "screen",
+    "battery",
 )
+#: Parts most ads say nothing about: an unknown one is left out of the score,
+#: as any missing part is, but costs no confidence.
+EXTRA_COMPONENTS: frozenset[str] = frozenset({"screen", "battery"})
 
 #: Sensible defaults when a profile omits components entirely (task §5).
 DEFAULT_WEIGHTS: dict[str, float] = {
@@ -627,6 +632,95 @@ def _condition_score(condition: str) -> float:
     return _CONDITION_POINTS.get(condition, 50.0)
 
 
+def describe_screen(screen: ScreenSpecs | None) -> str:
+    """"2560 × 1600 IPS, 120 Hz, 400 nits, 100% sRGB"-like, from what is known."""
+    if screen is None:
+        return "unknown"
+    first = " ".join(x for x in (
+        f"{screen.width_px} × {screen.height_px}" if screen.width_px else "", screen.panel or "",
+    ) if x)
+    rest = [
+        f"{screen.refresh_hz} Hz" if screen.refresh_hz else "",
+        f"{screen.nits} nits" if screen.nits else "",
+        f"{screen.gamut_p3_pct}% of DCI-P3" if screen.gamut_p3_pct else "",
+    ]
+    return ", ".join(x for x in (first, *rest) if x)
+
+
+def _between(value: float, low: float, high: float) -> float:
+    """0 at ``low``, 100 at ``high``, in a straight line, and no further."""
+    return min(100.0, max(0.0, (value - low) / (high - low) * 100.0))
+
+
+#: A typical laptop screen (1920 x 1080 IPS, 60 Hz, about 300 nits, 45% NTSC)
+#: scores this; each part moves it up or down.
+_TYPICAL_SCREEN = 50.0
+_FHD_PIXELS = 1920 * 1080
+_PANEL_POINTS = {"OLED": 15.0, "mini-LED": 15.0, "IPS": 0.0, "VA": -10.0, "TN": -20.0}
+
+
+def screen_score(screen: ScreenSpecs | None) -> float | None:
+    """0-100, a typical screen 50. Resolution: 1366 x 768 -25, 1920 x 1200
+    +2, 2560 x 1600 +11, 2880 x 1800 +15, 3840 x 2400 +25 (by pixel count,
+    on a log scale). Panel: OLED and mini-LED +15, IPS 0, VA -10, TN -20.
+    Refresh rate: 120 Hz +7.5, 240 Hz +15. Brightness: 300 nits 0, 600 nits
+    +10, 250 nits -1.7. Gamut: 100% sRGB +5, 100% DCI-P3 +10. A part nothing
+    names counts as typical; None when neither resolution, panel nor refresh
+    rate is known."""
+    if screen is None or not (screen.width_px or screen.panel or screen.refresh_hz):
+        return None
+    points = _TYPICAL_SCREEN
+    if screen.width_px and screen.height_px:
+        steps = math.log2(screen.width_px * screen.height_px / _FHD_PIXELS)
+        points += max(-25.0, steps * 25.5) if steps < 0 else min(25.0, steps * 11.6)
+    if screen.panel:
+        points += _PANEL_POINTS[screen.panel]
+    if screen.refresh_hz:
+        points += min(15.0, max(0.0, math.log2(screen.refresh_hz / 60) * 7.5))
+    if screen.nits:
+        points += min(10.0, max(-5.0, (screen.nits - 300) / 30))
+    if screen.gamut_p3_pct:
+        points += min(10.0, max(0.0, (screen.gamut_p3_pct - 45) / 5.5))
+    return round(min(100.0, max(0.0, points)), 1)
+
+
+#: Hours of light use per watt-hour of battery, by how frugal the laptop is.
+#: Rough figures from reviews: a MacBook Air's 52.6 Wh lasts 15-18 hours, an
+#: ordinary laptop's 50 Wh 7-8, a gaming laptop's 90 Wh 5-6.
+_HOURS_PER_WH_FRUGAL = 0.29  # Apple silicon, Snapdragon X, Intel Core Ultra 2xxV
+_HOURS_PER_WH = 0.15
+_HOURS_PER_WH_H_SERIES = 0.11  # a performance (H, HS, HX) CPU
+_HOURS_PER_WH_DEDICATED = 0.07  # a dedicated GPU
+_BATTERY_HEALTH_WORDS = {"slaba": 0.5, "slabo": 0.5, "loša": 0.5, "loše": 0.5, "losa": 0.5, "lose": 0.5}
+
+
+def battery_hours(specs: ParsedSpecs) -> float | None:
+    """Rough hours of light use: the battery's capacity, times its health when
+    the ad gives it ("85%", "slaba"), times how long the CPU and GPU make each
+    watt-hour last."""
+    if specs.battery_wh is None:
+        return None
+    health = specs.battery_health or ""
+    share = int(health[:-1]) / 100 if health.endswith("%") else _BATTERY_HEALTH_WORDS.get(health, 1.0)
+    cpu, model = specs.cpu.normalized_name or "", (specs.cpu.model or "").upper()
+    if cpu.startswith(("Apple", "Qualcomm")) or (cpu.startswith("Intel Core Ultra") and model.endswith("V")):
+        per_wh = _HOURS_PER_WH_FRUGAL
+    elif specs.gpu.is_dedicated:
+        per_wh = _HOURS_PER_WH_DEDICATED
+    elif model.endswith(("H", "HS", "HX")):
+        per_wh = _HOURS_PER_WH_H_SERIES
+    else:
+        per_wh = _HOURS_PER_WH
+    return round(specs.battery_wh * share * per_wh, 1)
+
+
+def battery_score(specs: ParsedSpecs) -> float | None:
+    """0-100 by hours of light use (:func:`battery_hours`): 0 hours 0, a
+    typical 7.5 hours 50, 15 hours or more 100."""
+    hours = battery_hours(specs)
+    return None if hours is None else round(_between(hours, 0, 15), 1)
+
+
 def _freshness_raw(posted_at: datetime | None, now: datetime) -> float | None:
     """None encodes 'unknown posting date' (scored neutrally, confidence cut)."""
     posted = _aware(posted_at)
@@ -838,6 +932,8 @@ class ScoringEngine:
             "condition": _condition_score(listing.condition),
             # Unknown posting date → neutral 50 (confidence discounted via flag).
             "freshness": 50.0 if fresh_raw is None else fresh_raw,
+            "screen": screen_score(specs.screen),
+            "battery": battery_score(specs),
         }
         flags: dict[str, Any] = {
             "unknown_freshness": fresh_raw is None,
@@ -902,7 +998,7 @@ class ScoringEngine:
         for key in missing:
             if key in ("cpu_score", "gpu_score"):
                 conf -= self.unknown_hw_penalty
-            else:
+            elif key not in EXTRA_COMPONENTS:
                 conf -= self.missing_spec_penalty
         if flags.get("unknown_freshness"):
             conf -= self.missing_spec_penalty
@@ -1031,6 +1127,16 @@ class ScoringEngine:
             why.append("Storage unknown — confidence reduced.")
         elif listing.parsed_specs.storage_type in ("SSD", "hybrid"):
             why.append("SSD storage improves value.")
+
+        screen = comps.get("screen")
+        if screen is not None and "screen" in self.weights:
+            why.append(f"Screen: {describe_screen(specs.screen)} ({screen:.0f}/100).")
+        battery = comps.get("battery")
+        if battery is not None and "battery" in self.weights:
+            why.append(
+                f"Battery: {specs.battery_wh:g} Wh, about {battery_hours(specs):.0f} hours of light use "
+                f"({battery:.0f}/100)."
+            )
 
         if comps.get("freshness") is not None and comps["freshness"] >= 70:
             why.append("Listing is recent.")

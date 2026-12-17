@@ -100,8 +100,8 @@ PRESETS: tuple[Preset, ...] = (
             "exclude_damaged": True, "max_listing_age_hours": 168,
         },
         weights={
-            "price_value": 40.91, "cpu_score": 22.73, "ram": 9.09,
-            "storage": 9.09, "condition": 9.09, "distance": 9.09,
+            "price_value": 35.91, "cpu_score": 22.73, "ram": 9.09,
+            "storage": 9.09, "condition": 9.09, "distance": 9.09, "battery": 5,
         },
     ),
     _preset(
@@ -132,8 +132,8 @@ PRESETS: tuple[Preset, ...] = (
             "exclude_damaged": True, "max_listing_age_hours": 168,
         },
         weights={
-            "price_value": 35, "cpu_score": 25, "condition": 15,
-            "ram": 10, "storage": 10, "distance": 5,
+            "price_value": 30, "cpu_score": 25, "condition": 10,
+            "ram": 10, "storage": 10, "distance": 5, "battery": 5, "screen": 5,
         },
     ),
     _preset(
@@ -195,8 +195,8 @@ PRESETS: tuple[Preset, ...] = (
             "exclude_damaged": True, "max_listing_age_hours": 240,
         },
         weights={
-            "cpu_score": 25, "gpu_score": 20, "ram": 20,
-            "price_value": 20, "storage": 10, "condition": 5,
+            "cpu_score": 25, "gpu_score": 20, "ram": 15,
+            "price_value": 15, "storage": 10, "condition": 5, "screen": 10,
         },
     ),
     _preset(

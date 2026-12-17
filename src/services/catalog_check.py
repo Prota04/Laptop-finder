@@ -20,8 +20,10 @@ storage (size and type) and the screen size. A memory speed is only ever
 completed, as a catalog gives a module's rated speed, not the one it runs
 at. The screen size is not scored, so it has no worse and costs nothing: the
 maker's counts (in a December 2026 sample every ad that disagreed had its
-size misread). What else the specs say (battery, screen, build, weight) is
-kept for people to read.
+size misread). The screen's resolution, panel, refresh rate, brightness and
+gamut, and the battery's capacity, are the maker's where the specs state
+them, and are scored (``screen`` and ``battery`` weights). What the specs
+say of the battery, screen, build and weight is also kept for people to read.
 
 Pure functions, no I/O.
 """
@@ -92,6 +94,7 @@ def check_against_maker(
     update |= _ram(specs, answer, check)
     update |= _storage(specs, answer, check)
     update |= _screen(specs, answer, check)
+    update |= _screen_and_battery(specs, answer)
     if not check.checked and not answer.facts:
         return listing
 
@@ -107,6 +110,19 @@ def check_against_maker(
     cost += sum(missing_costs.get(part, 0.0) * UPGRADE_SHARE for part in check.upgraded)
     confidence = round(max(0.0, min(1.0, listing.confidence + max(gain, 0.0) - cost)), 2)
     return listing.model_copy(update={"parsed_specs": new_specs, "confidence": confidence})
+
+
+def _screen_and_battery(specs: ParsedSpecs, answer: CatalogAnswer) -> dict[str, Any]:
+    """The screen's quality and the battery's capacity: the maker's first,
+    then what the ad says of the parts the maker's specs leave out."""
+    update: dict[str, Any] = {}
+    screen = sn.normalize_screen(answer.facts.get("screen"))
+    if screen is not None:
+        update["screen"] = screen.merged_over(specs.screen)
+    battery = sn.normalize_battery_wh(answer.facts.get("battery"))
+    if battery is not None:
+        update["battery_wh"] = battery
+    return update
 
 
 class _Check:

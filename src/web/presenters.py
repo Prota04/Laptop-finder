@@ -299,6 +299,8 @@ COMPONENT_LABELS = {
     "condition": "Condition",
     "freshness": "Freshness",
     "distance": "Distance",
+    "screen": "Screen",
+    "battery": "Battery",
 }
 
 
