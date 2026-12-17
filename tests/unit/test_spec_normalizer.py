@@ -471,3 +471,59 @@ class TestNewerCpuNames:
 
     def test_a18_pro_brings_its_graphics(self):
         assert sn.integrated_gpu(sn.normalize_cpu("A18 Pro")).canonical == "Apple A18 Pro GPU"
+
+
+class TestShorthandAndNSeries:
+    """Names in December 2026 ads that were read as no CPU, or a family only:
+    Intel's N-series without "Intel", and Core numbers after "IC5", "C5", "i5"
+    or "Intel 7". Each is a chip the benchmark list scores."""
+
+    @pytest.mark.parametrize(
+        ("text", "expected", "model"),
+        [
+            ("HP Laptop 15-fd0519ng N150 4GB 128GBUFS", "Intel N150", "N150"),
+            ("HP Laptop 15.6\" Processor N100 4GB 128GB", "Intel N100", "N100"),
+            ("HP Laptop 17.3\" N4500 8GB 512GB", "Intel Celeron N4500", "N4500"),
+            ("BLACKVIEW AceBook 5 15.6\" N6000 8GB/256GB SSD", "Intel Pentium Silver N6000", "N6000"),
+            ("Acer Swift SF113-31 pentium Quadro N4200/4/180", "Intel Pentium N4200", "N4200"),
+            ("Dell Latitude 3120 Celeron N4020 4GB", "Intel Celeron N4020", "N4020"),
+            ("Model procesora: Intel N355", "Intel Core 3 N355", "N355"),
+            ("Laptop HP 200 G2i 16 Intel Core 3 N355 D89R9ET", "Intel Core 3 N355", "N355"),
+            ("HP 200G2i16 3N355 16 8GB/51216 FHD", "Intel Core 3 N355", "N355"),
+            ("ACER Aspire Lite AL15-36P i3 N350 8GB 512GB SSD", "Intel Core 3 N350", "N350"),
+            ("Acer Extensa EX215-33-30RD 15,6\"/i3-N305/8GB/512SSD", "Intel Core i3-N305", "N305"),
+            ("ASUS Vivobook 15 15 6 FHD 60Hz IC3 100U 6C 8T 8GB DDR5", "Intel Core 3 100U", "100U"),
+            ("ASUS TUF Gaming F16 16 FHD 144Hz IC5 205H 8C 12T 16GB DDR5", "Intel Core 5 205H", "205H"),
+            ("ASUS Vivobook 16 FHD OLED 60Hz IC9 270H 14C 20T 24GB", "Intel Core 9 270H", "270H"),
+            ("Dell Pro 16|C5 120U|16GB", "Intel Core 5 120U", "120U"),
+            ("ASUS TUF Gaming F16 FX607VJR-TU307 Intel 7 230H 16GB", "Intel Core 7 230H", "230H"),
+            ("Laptop DELL Inspiron 14 i5 120U 24GB DDR5 TOUCHSCREEN", "Intel Core 5 120U", "120U"),
+            ("ALIENWARE 16 AURORA GAMING, i7 240H, RTX5060", "Intel Core 7 240H", "240H"),
+            ("Lenovo i7-155H 32GB", "Intel Core Ultra 7 155H", "155H"),
+            ("ASUS ZenBook 14 OLED 3K Intel Ultra 225H 16GB s512GB", "Intel Core Ultra 5 225H", "225H"),
+        ],
+    )
+    def test_names(self, text, expected, model):
+        from src.services.hardware_benchmarks import benchmark_score
+
+        cpu = sn.normalize_cpu(text)
+        assert (cpu.canonical, cpu.model) == (expected, model)
+        match = benchmark_score("cpu", cpu.canonical)
+        assert match is not None and match.tier == "exact", cpu.canonical
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Dell Inspiron N5030 Core 2 Duo",  # Dell's laptop, not the Pentium Silver N5030
+            "Dell Inspiron N4020 4GB 320GB",
+            "Samsung N150 netbook",
+            "Lenovo N22 Chromebook",
+            "Asus N550JV i7",
+            "HP OMEN 16-N0023 AMD Ryzen 7",
+            "Fujitsu Lifebook N532 Core i5 3rd gen",
+            "USB-C3 120Hz",
+            "Laptop i5 8GB 256 SSD",
+        ],
+    )
+    def test_not_these(self, text):
+        assert sn.normalize_cpu(text).model is None
