@@ -138,9 +138,18 @@ class SourceConfig(BaseModel):
     new_ad_page_seconds_per_run: float = Field(default=180.0, ge=5, le=3600)
     request_timeout_seconds: float = Field(default=20.0, gt=0, le=120)
     delay_between_requests_seconds: float = Field(default=5.0, ge=0)
+    #: Seconds between ad page requests, if not ``delay_between_requests_seconds``.
+    ad_page_delay_seconds: float | None = Field(default=None, ge=0)
     respect_rate_limits: bool = True
     user_agent: str = Field(default=DEFAULT_USER_AGENT, min_length=1)
     retry: RetryConfig = Field(default_factory=RetryConfig)
+
+    @property
+    def ad_page_delay(self) -> float:
+        """Seconds between ad page requests."""
+        if self.ad_page_delay_seconds is None:
+            return self.delay_between_requests_seconds
+        return self.ad_page_delay_seconds
 
     @field_validator("name")
     @classmethod

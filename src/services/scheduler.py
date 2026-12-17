@@ -214,8 +214,8 @@ class _PageBudget:
         if self.seconds >= seconds:
             return 0
         left = sc.ad_pages_per_run - self.pages
-        if sc.delay_between_requests_seconds > 0:
-            left = min(left, int((seconds - self.seconds) // sc.delay_between_requests_seconds))
+        if sc.ad_page_delay > 0:
+            left = min(left, int((seconds - self.seconds) // sc.ad_page_delay))
         return max(0, left)
 
 
@@ -385,6 +385,8 @@ class PipelineScheduler:
         #: without it no catalog is asked.
         self.catalog_lookup = catalog_lookup
         self._paused_until: dict[str, datetime] = {}
+        #: Sources whose ad pages OLX blocked at a shorter delay than search pages'.
+        self._slower_ad_pages: set[str] = set()
         self.active_run_id: str | None = None
         #: The task running the check in progress, for :meth:`stop`.
         self._check_task: asyncio.Task[Any] | None = None
@@ -525,19 +527,30 @@ class PipelineScheduler:
 
     def _progress_plan(self) -> dict[str, tuple[float, int]]:
         """The most each paced step can take: (seconds, requests)."""
-        sources = [sc for sc in self.config.sources if sc.enabled]
+        sources = [self._source(sc) for sc in self.config.sources if sc.enabled]
 
-        def paced(per_source: Callable[[SourceConfig], int]) -> tuple[float, int]:
+        def paced(
+            per_source: Callable[[SourceConfig], int], delay: Callable[[SourceConfig], float]
+        ) -> tuple[float, int]:
             return (
-                sum(per_source(sc) * sc.delay_between_requests_seconds for sc in sources),
+                sum(per_source(sc) * delay(sc) for sc in sources),
                 sum(per_source(sc) for sc in sources),
             )
 
+        def ad_pages(new_ads: bool) -> tuple[float, int]:
+            return paced(
+                lambda sc: _PageBudget().pages_left(sc, new_ads=new_ads),
+                lambda sc: sc.ad_page_delay,
+            )
+
         return {
-            "search": paced(lambda sc: sc.max_pages + sc.older_pages_per_run),
-            "ad_pages": paced(lambda sc: _PageBudget().pages_left(sc, new_ads=True)),
+            "search": paced(
+                lambda sc: sc.max_pages + sc.older_pages_per_run,
+                lambda sc: sc.delay_between_requests_seconds,
+            ),
+            "ad_pages": ad_pages(True),
             # Shares the budget: shrinks once new ads' pages are read.
-            "older_ad_pages": paced(lambda sc: _PageBudget().pages_left(sc, new_ads=False)),
+            "older_ad_pages": ad_pages(False),
         }
 
     def _step(self, key: str, total: int | None = None, *, total_is_bound: bool = False) -> None:
@@ -748,8 +761,15 @@ class PipelineScheduler:
         and one pace."""
         adapter = self._adapters.get(sc.name)
         if adapter is None:
-            adapter = self._adapters[sc.name] = self.adapter_factory(sc)
+            adapter = self._adapters[sc.name] = self.adapter_factory(self._source(sc))
         return adapter
+
+    def _source(self, sc: SourceConfig) -> SourceConfig:
+        """``sc`` as this check uses it: ad pages as far apart as search pages
+        once OLX blocked them at a shorter delay (until the app restarts)."""
+        if sc.name in self._slower_ad_pages:
+            return sc.model_copy(update={"ad_page_delay_seconds": None})
+        return sc
 
     async def _close_adapters(self) -> None:
         adapters, self._adapters = list(self._adapters.values()), {}
@@ -903,7 +923,7 @@ class PipelineScheduler:
         position = {_key(l): i for i, l in enumerate(out)}
         read = self._read_ad_pages(r, {sc.name for sc in self.config.sources})
         plans: list[tuple[SourceConfig, Any, list[Listing], int]] = []
-        for sc in self.config.sources:
+        for sc in map(self._source, self.config.sources):
             pages = self._page_budget(sc).pages_left(sc, new_ads=new_ads)
             if not sc.enabled or pages == 0:
                 continue
@@ -991,6 +1011,15 @@ class PipelineScheduler:
             except BlockedError as exc:
                 self._paused_until[sc.name] = self._now_fn() + BLOCK_PAUSE
                 r.warnings.append(f"{sc.name}: blocked while reading ad pages; stopped: {exc}")
+                if sc.ad_page_delay < sc.delay_between_requests_seconds:
+                    self._slower_ad_pages.add(sc.name)
+                    slower = (
+                        f"{sc.name}: blocked with ad pages {sc.ad_page_delay:g} s apart; they are "
+                        f"{sc.delay_between_requests_seconds:g} s apart, as search pages are, "
+                        "until the app restarts"
+                    )
+                    log.warning(slower)
+                    r.warnings.append(slower)
                 break
             except RateLimitExceeded:
                 break

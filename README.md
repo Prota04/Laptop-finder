@@ -121,6 +121,12 @@ Each run then reads:
    it said is kept in the database and added to the ad on every later run.
    `0` turns it off.
 
+   Ad pages are as far apart as search pages unless `ad_page_delay_seconds`
+   says otherwise: at 3 seconds apart, the minute holds 20 pages instead of
+   12. If OLX blocks the app while ad pages are closer together than search
+   pages, they go back to the search pages' delay until the app restarts,
+   and the check's warnings say so.
+
    An ad whose page could not make it a deal is skipped. The ad is scored
    as if the page came out as well as possible: the CPU and GPU at the top
    of the benchmark scale (an integrated GPU at most 50, Apple's uncapped),
