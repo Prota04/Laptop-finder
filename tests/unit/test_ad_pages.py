@@ -23,7 +23,7 @@ from src.sources.nuxt_payload import PayloadError, extract_ad_page
 from src.sources.olx_adapter import OlxAdapter
 from src.storage.database import Storage
 from src.utils.rate_limit import BlockedError
-from tests.fakes.scheduler_fakes import FakeAdapter, make_raw_listing
+from tests.fakes.scheduler_fakes import FakeAdapter, RecordingNotifier, make_raw_listing
 
 NOW = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
 
@@ -383,18 +383,25 @@ class PageAdapter(FakeAdapter):
                          description="Opis oglasa.", fetched_at=NOW)
 
 
-def pipeline(base_config_dict, storage, adapter, *, pages_per_run=30, price_max=2500, seconds_per_run=None):
+def pipeline(
+    base_config_dict, storage, adapter, *, pages_per_run=30, price_max=2500, seconds_per_run=None,
+    new_seconds_per_run=None, notifier=None,
+):
     data = copy.deepcopy(base_config_dict)
     data["sources"][0]["ad_pages_per_run"] = pages_per_run
     if seconds_per_run is not None:
         data["sources"][0]["ad_page_seconds_per_run"] = seconds_per_run
+    if new_seconds_per_run is not None:
+        data["sources"][0]["new_ad_page_seconds_per_run"] = new_seconds_per_run
     data["profiles"] = [{
         "name": "Best Value Laptop", "active": True,
         "filters": {"price_min": 1000, "price_max": price_max},
         "weights": {"price_value": 50, "cpu_score": 50},
     }]
     cfg = AppConfig.model_validate(data)
-    return PipelineScheduler(cfg, storage, adapter_factory=lambda sc: adapter, now_fn=lambda: NOW)
+    return PipelineScheduler(
+        cfg, storage, adapter_factory=lambda sc: adapter, notifier=notifier, now_fn=lambda: NOW
+    )
 
 
 def raw(listing_id: str, title: str, price: float, hours_old: float = 1.0):
@@ -449,6 +456,8 @@ class TestAdPagePhase:
             assert adapter.page_requests == ["A1", "A2", "A3"]
             assert any("3 ad page(s) could not be read" in w for w in result.warnings)
             assert st.ad_details("olx_ba") == {}
+            # A failed page is asked again among older ads'; one never asked stays new.
+            assert st.unalerted_listings() == {("olx_ba", "A4"), ("olx_ba", "A5")}
         finally:
             st.close()
 
@@ -463,6 +472,12 @@ class TestAdPagePhase:
             assert adapter.page_requests == ["A1"]
             assert any("blocked while reading ad pages" in w for w in result.warnings)
             assert sched._paused_until["olx_ba"] > NOW
+            assert st.unalerted_listings() == {("olx_ba", "A2"), ("olx_ba", "A3")}
+
+            # While the source is paused, its new ads keep waiting for their pages.
+            await sched.run_once()
+            assert adapter.page_requests == ["A1"]
+            assert st.unalerted_listings() == {("olx_ba", "A2"), ("olx_ba", "A3")}
         finally:
             st.close()
 
@@ -536,26 +551,76 @@ class TestAdPagePhase:
             st.close()
         assert adapter.page_requests == ["NEW"]
 
-    @pytest.mark.asyncio
-    async def test_reading_stops_when_the_time_is_up(self, base_config_dict, tmp_path):
-        st = Storage(tmp_path / "p.db")
-        clock = [NOW]
-
+    @staticmethod
+    def _slow(clock: list[datetime]) -> type[PageAdapter]:
         class Slow(PageAdapter):
             async def fetch_ad_details(self, listing_id, url):
                 clock[0] += timedelta(seconds=20)  # retries and backoff can make a page slow
                 return await super().fetch_ad_details(listing_id, url)
 
+        return Slow
+
+    @pytest.mark.asyncio
+    async def test_new_ads_pages_stop_when_their_time_is_up(self, base_config_dict, tmp_path):
+        st = Storage(tmp_path / "p.db")
+        clock = [NOW]
         listings = [raw(f"A{i}", f"Laptop Core 5 model {i}", 1500, hours_old=i) for i in range(1, 6)]
-        adapter = Slow(listings=listings, pages={f"A{i}": {} for i in range(1, 6)})
-        sched = pipeline(base_config_dict, st, adapter, seconds_per_run=50)
+        adapter = self._slow(clock)(listings=listings, pages={f"A{i}": {} for i in range(1, 6)})
+        sched = pipeline(base_config_dict, st, adapter, seconds_per_run=30, new_seconds_per_run=50)
         sched._now_fn = lambda: clock[0]
         try:
             result = await sched.run_once()
+            assert adapter.page_requests == ["A1", "A2", "A3"]  # 60 s spent by then
+            assert result.ad_pages_read == 3
+            assert st.unalerted_listings() == {("olx_ba", "A4"), ("olx_ba", "A5")}
         finally:
             st.close()
-        assert adapter.page_requests == ["A1", "A2", "A3"]  # 60 s spent by then
-        assert result.ad_pages_read == 3
+
+    @pytest.mark.asyncio
+    async def test_new_ads_pages_may_take_longer_than_older_ones(self, base_config_dict, tmp_path):
+        st = Storage(tmp_path / "p.db")
+        await self._store_old_ad(base_config_dict, st)
+        clock = [NOW]
+        listings = [raw(f"A{i}", f"Laptop Core 5 model {i}", 1500, hours_old=i) for i in range(1, 6)]
+        old = raw("OLD", "HP 250R G10 Core 7", 1500, hours_old=9)
+        adapter = self._slow(clock)(listings=[*listings, old], pages={l.listing_id: {} for l in [*listings, old]})
+        sched = pipeline(base_config_dict, st, adapter, seconds_per_run=50, new_seconds_per_run=100)
+        sched._now_fn = lambda: clock[0]
+        try:
+            await sched.run_once()
+        finally:
+            st.close()
+        # 100 s: past the 50 s older ads' pages get, within what new ads' may take.
+        assert adapter.page_requests == ["A1", "A2", "A3", "A4", "A5"]
+
+    @pytest.mark.asyncio
+    async def test_a_new_ad_left_without_its_page_is_alerted_once_it_is_read(self, base_config_dict, tmp_path):
+        # Without its page such an ad scores about 66, under the alert score of
+        # 80; the page's CPU takes it to about 92.
+        base_config_dict["notification"]["minimum_score"] = 80
+        fast = {"Model procesora": "Intel Core Ultra 9 285H"}
+        st = Storage(tmp_path / "p.db")
+        notifier = RecordingNotifier()
+        a1 = raw("A1", "Laptop Core 5 model 1", 1200, hours_old=1)
+        a2 = raw("A2", "Laptop Core 5 model 2", 1200, hours_old=2)
+        first = PageAdapter(listings=[a1, a2], pages={"A1": fast, "A2": fast})
+        try:
+            await pipeline(base_config_dict, st, first, pages_per_run=1, notifier=notifier).run_once()
+            assert first.page_requests == ["A1"]
+            assert [c.listing.listing_id for c in notifier.sent] == ["A1"]
+            assert st.unalerted_listings() == {("olx_ba", "A2")}
+
+            # A2 has waited since the last check: its page comes before a newer ad's.
+            a3 = raw("A3", "Laptop Core 5 model 3", 1200, hours_old=0.5)
+            later = PageAdapter(listings=[a3, a1, a2], pages={"A2": fast, "A3": fast})
+            await pipeline(base_config_dict, st, later, pages_per_run=1, notifier=notifier).run_once()
+            assert later.page_requests == ["A2"]
+            alert = notifier.sent[-1]
+            assert alert.listing.listing_id == "A2" and alert.event_type == "new_deal"
+            assert "new listing above score threshold" in alert.reason_summary
+            assert st.unalerted_listings() == {("olx_ba", "A3")}
+        finally:
+            st.close()
 
     @pytest.mark.asyncio
     async def test_zero_turns_it_off(self, base_config_dict, tmp_path):
@@ -564,5 +629,6 @@ class TestAdPagePhase:
         try:
             await pipeline(base_config_dict, st, adapter, pages_per_run=0).run_once()
             assert adapter.page_requests == []
+            assert st.unalerted_listings() == set()  # no page to wait for
         finally:
             st.close()
