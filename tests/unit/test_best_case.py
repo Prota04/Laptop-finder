@@ -173,6 +173,35 @@ class TestAdPageStep:
         assert result.ad_pages_read == 1 and result.ad_pages_ruled_out == 1
 
     @pytest.mark.asyncio
+    async def test_older_ads_that_cannot_be_deals_get_what_is_left(self, base_config_dict, tmp_path):
+        st = Storage(tmp_path / "p.db")
+        base_config_dict["notification"]["minimum_score"] = 90
+        # At 2400 KM the best case is 84, under the alert score; at 1500 KM, 94.
+        listings = [raw("DEAR", "HP 250R Core 7", 2400, hours_old=1), raw("FAIR", "Dell Core 5", 1500, hours_old=5)]
+        try:
+            # A check that reads no pages stores both; to the next they are older ads.
+            await pipeline(base_config_dict, st, PageAdapter(listings=listings), pages_per_run=0).run_once()
+            adapter = PageAdapter(listings=listings, pages={"DEAR": {}, "FAIR": {}})
+            result = await pipeline(base_config_dict, st, adapter).run_once()
+        finally:
+            st.close()
+        assert adapter.page_requests == ["FAIR", "DEAR"]  # the one that could be a deal first, though older
+        assert result.ad_pages_read == 2 and result.ad_pages_ruled_out == 1
+
+    @pytest.mark.asyncio
+    async def test_a_new_ad_that_cannot_be_a_deal_waits_until_it_is_older(self, base_config_dict, tmp_path):
+        st = Storage(tmp_path / "p.db")
+        base_config_dict["notification"]["minimum_score"] = 90
+        adapter = PageAdapter(listings=[raw("DEAR", "HP 250R Core 7", 2400)], pages={"DEAR": {}})
+        try:
+            await pipeline(base_config_dict, st, adapter).run_once()
+            assert adapter.page_requests == []  # its page cannot hold up the alerts
+            await pipeline(base_config_dict, st, adapter).run_once()
+            assert adapter.page_requests == ["DEAR"]  # an older ad now: read with what is left
+        finally:
+            st.close()
+
+    @pytest.mark.asyncio
     async def test_if_it_cannot_be_worked_out_every_page_is_read(self, base_config_dict, tmp_path, monkeypatch):
         def broken(*args, **kwargs):
             raise RuntimeError("scoring broke")

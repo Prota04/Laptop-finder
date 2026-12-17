@@ -242,6 +242,8 @@ class RunResult:
     unchanged_listings: int = 0
     inactive_marked: int = 0
     ad_pages_read: int = 0
+    #: Ads whose page could not make them a deal: not read before the alerts,
+    #: and among older ads' pages only last.
     ad_pages_ruled_out: int = 0
     profiles_executed: list[str] = field(default_factory=list)
     profile_results: list[ProfileScores] = field(default_factory=list)
@@ -912,8 +914,8 @@ class PipelineScheduler:
         check reads new ads' pages (``new_ads``) before its alerts and older
         ads' pages after them, with what is left; the ads in ``first`` before
         the rest, then newest ads first. An ad whose page could not make it a
-        deal for any active profile is left out (see
-        :mod:`src.services.best_case`).
+        deal for any active profile (see :mod:`src.services.best_case`) is
+        left out of new ads' pages and comes last among older ads'.
 
         Returns the listings with what their pages said, and the new ads whose
         page is worth reading but waits for a later check: out of budget, or
@@ -946,6 +948,15 @@ class PipelineScheduler:
             r.ad_pages_ruled_out += len(unclear) - len(worth)
             queue = sorted(worth, key=lambda l: l.posted_at or l.first_seen_at, reverse=True)
             queue.sort(key=lambda l: _key(l) not in first)
+            if not new_ads:
+                # What is left goes to pages that cannot make a deal: they
+                # still name the CPU and GPU the deals page shows.
+                kept = {_key(l) for l in worth}
+                queue += sorted(
+                    (l for l in unclear if _key(l) not in kept),
+                    key=lambda l: l.posted_at or l.first_seen_at,
+                    reverse=True,
+                )
             plans.append((sc, adapter, queue, pages))
         self._step(
             "ad_pages" if new_ads else "older_ad_pages",
@@ -1047,7 +1058,7 @@ class PipelineScheduler:
         if failed:
             r.warnings.append(f"{sc.name}: {failed} ad page(s) could not be read")
         log.info(
-            "%s: read %d ad page(s), %d changed specs; %d ruled out by what the ad already says",
+            "%s: read %d ad page(s), %d changed specs; %d could not make a deal (read last)",
             sc.name, read, len(changed), r.ad_pages_ruled_out,
         )
         return changed, read + failed
