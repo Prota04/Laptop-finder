@@ -85,6 +85,7 @@ Each source is an entry in the `sources` array. Only enabled sources run:
       "older_pages_per_run": 2,
       "ad_pages_per_run": 30,
       "ad_page_seconds_per_run": 60,
+      "new_ad_page_seconds_per_run": 180,
       "delay_between_requests_seconds": 5,
       "retry": { "max_retries": 3, "backoff_seconds": [10, 30, 60] }
     }
@@ -106,9 +107,12 @@ Each run then reads:
 2. **`older_pages_per_run` older pages**, continuing where the last run stopped.
    The scan starts over once it passes the last page, or once it reaches ads
    older than every active profile's `max_listing_age_hours`. `0` turns it off.
-3. **Ad pages**, newest ads first, at most `ad_pages_per_run` (default 30)
-   and at most `ad_page_seconds_per_run` seconds of them (default 60, about
-   12 pages at 5 seconds apart), whichever limit comes first. A
+3. **Ad pages**, at most `ad_pages_per_run` (default 30). New ads' pages
+   come first and may take up to `new_ad_page_seconds_per_run` seconds
+   (default 180): a check usually has only a few, but after the app was off
+   many ads are new, and their alerts wait for their pages. Older ads' pages
+   get what is left of `ad_page_seconds_per_run` seconds (default 60, about
+   12 pages at 5 seconds apart), newest ads first. A
    search result often leaves the processor or graphics out, or names only
    "Core 7". The ad's own page has its characteristics ("Model procesora",
    "Grafička karta") and description, which name them in most ads. A page is
@@ -142,18 +146,21 @@ range or age limit are no longer read again, so they are marked expired a week
 after they were last seen. The scan position is kept in the database, so
 `--run-now` runs continue it too.
 
-A check reads the pages of the ads it sees for the first time before scoring,
-since an ad can only be alerted as new in that check. (An ad stays new until a
-check gets through its alerts: if the app is closed during a check, the next
-one reads the pages of the ads it had saved first and alerts them as new.) It
-sends its alerts, and only then spends what is left of the time on the pages
-of ads stored earlier. Those cannot make an alert in this check, so they no
-longer hold the alerts up. Their specs are saved, and the next check scores
-them. Until every
-in-budget ad stored earlier has been read, a check spends up to a minute on
-ad pages; after that it reads only the pages of new ads. The CPU and GPU are
-taken from the most specific place that names them: the title, then the
-characteristic, then the description.
+A check reads the pages of new ads before scoring, since an ad is alerted as
+new only while it is new. An ad stays new until a check gets through its
+alerts with what its page says. So if the app is closed during a check, or a
+check runs out of time or is blocked before an ad's page, the next check reads
+that ad's page first, before those of the ads it sees for the first time, and
+alerts the ad as new. (An ad whose page was asked for but could not be read is
+no longer new; its page is tried again among the older ads'.) A check sends
+its alerts, and only then spends what is left of the time on the pages of ads
+stored earlier. Those cannot make an alert in this check, so they no longer
+hold the alerts up. Their specs are saved, and the next check scores them.
+Until every in-budget ad stored earlier has been read, a check spends up to a
+minute on ad pages (when many ads are new, up to 30 pages, about two and a
+half minutes); after that it reads only the pages of new ads. The CPU and
+GPU are taken from the most specific place that names them: the title, then
+the characteristic, then the description.
 
 #### Hardware from other ads for the same laptop
 
