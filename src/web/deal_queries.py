@@ -1,7 +1,7 @@
 """Read-only dashboard queries (Module 10A).
 
 These helpers compose *existing* public :class:`Storage` read methods
-(``top_scores``, ``get_listing``, ``recent_runs``, ...) with plain SQL reads
+(``get_listing``, ``recent_runs``, ...) with plain SQL reads
 executed on the already-open connection. They contain all dashboard-specific
 presentation logic (sorting, joining scores to listings, formatting ages) so
 that ``src/storage/database.py`` stays free of any web concerns — no schema or

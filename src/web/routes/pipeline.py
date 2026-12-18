@@ -62,7 +62,6 @@ async def _run_check(scheduler: Any) -> None:
 
 
 @router.post("/pipeline/run")
-@router.post("/run-check")
 async def trigger_pipeline_run(request: Request):
     """Start a check and go straight back: the page shows its progress."""
     scheduler = app_scheduler(request)

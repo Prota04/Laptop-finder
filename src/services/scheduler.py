@@ -59,7 +59,7 @@ try:
 except ImportError:  # shortcut: no lock file on Windows, upgrade with msvcrt.locking if it runs there
     fcntl = None
 
-from ..config import AppConfig, SearchProfile, SourceConfig, load_config
+from ..config import AppConfig, SearchProfile, SourceConfig
 from ..models.domain import AdDetails, Listing, RunLogEntry, ScoreResult
 from ..sources.base import BaseSourceAdapter, FetchPlan, FetchResult
 from ..sources.olx_adapter import OlxAdapter
@@ -113,7 +113,6 @@ __all__ = [
     "ProfileScores",
     "RunResult",
     "make_default_adapter_factory",
-    "run_pipeline_once",
     "start_loop",
 ]
 
@@ -367,8 +366,6 @@ class PipelineScheduler:
         score_provider_factory: Callable[[], Any] | None = None,
         *,
         parser: ListingParser | None = None,
-        profile_modes: Mapping[str, str] | None = None,
-        default_mode: str | None = None,
         now_fn: Callable[[], datetime] | None = None,
         lock_path: Path | None = None,
         catalog_lookup: Callable[..., Any] | None = None,
@@ -379,8 +376,6 @@ class PipelineScheduler:
         self.notifier = notifier
         self.score_provider_factory = score_provider_factory
         self.parser = parser or ListingParser(config)
-        self.profile_modes = dict(profile_modes or {})
-        self.default_mode = default_mode
         self.loop: Any | None = None  # the APScheduler, once start_loop() ran
         self._now_fn = now_fn or _utcnow
         self._run_lock = asyncio.Lock()
@@ -1063,7 +1058,7 @@ class PipelineScheduler:
         bars = [
             ProfileBar(
                 profile=p,
-                mode=self.profile_modes.get(p.name) or self.default_mode or p.mode,
+                mode=p.mode,
                 alert_score=self._notify_threshold(p.name),
             )
             for p in self.config.active_profiles
@@ -1317,7 +1312,7 @@ class PipelineScheduler:
             r.warnings.append(f"scores of inactive profiles not retired: {exc}")
         market = self._market_prices(r, listings, provider) if self.config.active_profiles else None
         for profile in self.config.active_profiles:
-            mode = self.profile_modes.get(profile.name) or self.default_mode or profile.mode
+            mode = profile.mode
             try:
                 sr: ScoringResult = score_listings(
                     list(listings),
@@ -1845,27 +1840,3 @@ def start_loop(  # pragma: no cover - wiring helper
     sched.start()
     scheduler.loop = sched
     return sched
-
-
-async def run_pipeline_once(
-    config: AppConfig | None = None,
-    storage: Any = None,
-    **scheduler_kwargs: Any,
-) -> RunResult:
-    """Manual trigger helper: build defaults, run one cycle, return the result."""
-    cfg = config or load_config()
-    owns_storage = storage is None
-    if owns_storage:
-        from pathlib import Path
-
-        from ..storage.database import Storage
-
-        section = getattr(cfg, "database", None)
-        path = getattr(section, "path", None) if section else None
-        storage = Storage(Path(path or "data/deals.db"))
-    try:
-        scheduler = PipelineScheduler(cfg, storage, **scheduler_kwargs)
-        return await scheduler.run_once()
-    finally:
-        if owns_storage:
-            storage.close()

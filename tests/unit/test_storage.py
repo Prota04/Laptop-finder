@@ -18,6 +18,7 @@ from src.models.domain import (
     ScoreResult,
 )
 from src.storage.database import SCHEMA_VERSION, Storage, StorageError, normalize_fingerprint
+from tests.fakes.score_reads import current_scores
 
 
 def make_listing(
@@ -265,7 +266,7 @@ class TestMigration:
 
         with Storage(path) as store:
             assert store.get_listing("12345", "olx_ba")["title"] == "Old"
-            assert store.top_scores("P")[0]["final_score"] == 80
+            assert current_scores(store, "P")[0]["final_score"] == 80
             assert store.was_notified("12345", source="olx_ba")
             assert store.upsert_listing(make_listing(price=650)) == "updated"
             assert [p.price_bam for p in store.get_price_history("12345")] == [700.0, 650.0]
@@ -303,7 +304,7 @@ class TestV5Migration:
         old.close()
 
         with Storage(path) as store:
-            row = store.top_scores("P")[0]
+            row = current_scores(store, "P")[0]
             assert (row["final_score"], row["cpu_score"], row["gpu_score"]) == (80.0, 55.0, 14.0)
             assert [c["key"] for c in json.loads(row["components_json"])] == ["cpu_score", "ram"]
             conn = store._conn  # noqa: SLF001 - white-box check
@@ -330,19 +331,13 @@ class TestScores:
             scored_at=datetime(2026, 11, 3, 12, 0, tzinfo=timezone.utc),
         )
 
-    def test_save_and_top_scores_latest_wins(self, store) -> None:
+    def test_the_latest_score_wins(self, store) -> None:
         store.upsert_listing(make_listing())
         store.save_score(self._result(score=70))
         store.save_score(self._result(score=85))  # newer run
-        top = store.top_scores("Best Value Laptop")
+        top = current_scores(store, "Best Value Laptop")
         assert len(top) == 1
         assert top[0]["final_score"] == 85
-
-    def test_top_scores_excludes_inactive(self, store) -> None:
-        store.upsert_listing(make_listing())
-        store.save_score(self._result())
-        store.mark_missing_inactive(["other"])
-        assert store.top_scores("Best Value Laptop") == []
 
     def test_unchanged_score_is_not_stored_twice(self, store) -> None:
         store.upsert_listing(make_listing())
@@ -355,15 +350,15 @@ class TestScores:
         store.upsert_listing(make_listing())
         store.save_score(self._result())
         store.retire_scores("Best Value Laptop", [("olx_ba", "12345")])
-        assert store.top_scores("Best Value Laptop") == []
+        assert current_scores(store, "Best Value Laptop") == []
 
     def test_scores_of_inactive_profiles_are_retired(self, store) -> None:
         store.upsert_listing(make_listing())
         store.save_score(self._result())
         store.retire_other_profiles(["Best Value Laptop"])
-        assert len(store.top_scores("Best Value Laptop")) == 1
+        assert len(current_scores(store, "Best Value Laptop")) == 1
         store.retire_other_profiles(["Gaming"])
-        assert store.top_scores("Best Value Laptop") == []
+        assert current_scores(store, "Best Value Laptop") == []
 
     def test_score_fk_requires_listing(self, store) -> None:
         with pytest.raises(StorageError):
@@ -371,14 +366,12 @@ class TestScores:
 
 
 class TestNotificationLog:
-    def test_was_notified_and_last_at(self, store) -> None:
+    def test_was_notified(self, store) -> None:
         assert store.was_notified("12345") is False
         store.log_notification("12345", "P", "console", 80.0, 750.0, reason="new")
         assert store.was_notified("12345") is True
         assert store.was_notified("12345", channel="email") is False
         assert store.was_notified("12345", channel="console") is True
-        assert store.last_notification_at("12345") is not None
-        assert store.last_notification_at("nope") is None
 
 
 class TestHeldAlerts:

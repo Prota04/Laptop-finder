@@ -28,6 +28,7 @@ from src.services.scheduler import (
 from src.storage.database import Storage
 from src.sources.olx_adapter import OlxAdapter
 
+from tests.fakes.score_reads import current_scores
 from tests.fakes.scheduler_fakes import (
     FailingNotifier,
     FakeAdapter,
@@ -718,7 +719,7 @@ async def test_sqlite_integration_scores_history_and_run_log(base_config_dict, t
         # score history saved, with the CPU's score from the benchmark table
         from src.services.hardware_benchmarks import benchmark_score
 
-        hist = db.top_scores("Best Value Laptop", limit=10)
+        hist = current_scores(db, "Best Value Laptop", limit=10)
         l1_hist = [h for h in hist if h["listing_id"] == "L1" and h["source"] == "olx_ba"]
         assert l1_hist, f"L1 score not persisted: {hist}"
         assert l1_hist[0]["cpu_score"] == benchmark_score("cpu", "Intel Core i5-8350U").score
@@ -756,34 +757,6 @@ async def test_structured_logging_emitted(base_config_dict, caplog, db):
     messages = [rec.getMessage() for rec in caplog.records]
     assert any("started" in m for m in messages)
     assert any("finished" in m for m in messages)
-
-
-@pytest.mark.asyncio
-async def test_run_pipeline_once_manual_trigger_with_injected_deps(base_config_dict, db):
-    from src.services.scheduler import run_pipeline_once
-
-    cfg = make_app_cfg(base_config_dict)
-    sched_ref: list[PipelineScheduler] = []
-
-    class Spy(PipelineScheduler):
-        def __init__(self, *a, **k):
-            super().__init__(*a, **k)
-            sched_ref.append(self)
-
-    import src.services.scheduler as sched_mod
-    original = sched_mod.PipelineScheduler
-    sched_mod.PipelineScheduler = Spy  # type: ignore
-    try:
-        result = await run_pipeline_once(
-            cfg, db,
-            adapter_factory=adapter_map_factory({"olx_ba": FakeAdapter(listings=two_raw())}),
-        )
-    finally:
-        sched_mod.PipelineScheduler = original  # type: ignore
-
-    assert isinstance(result, RunResult)
-    assert result.new_listings == 2
-    assert result.finished_at is not None
 
 
 def test_start_loop_requires_apscheduler_or_raises(base_config_dict):
@@ -1254,7 +1227,7 @@ async def test_hardware_scores_and_their_origin_are_saved(base_config_dict, db):
 
     cfg = make_app_cfg(base_config_dict)
     await sqlite_scheduler(cfg, db, [make_raw_listing("L1", "ThinkPad T480", 600)]).run_once()
-    stored = db.top_scores("Best Value Laptop")[0]
+    stored = current_scores(db, "Best Value Laptop")[0]
     match = benchmark_score("cpu", "Intel Core i5-8350U")
     assert stored["cpu_score"] == match.score
     assert stored["hardware_data_source"] == ("offline_table" if match.tier == "exact" else "heuristic")
@@ -1370,12 +1343,12 @@ async def test_scan_position_is_kept_between_runs(base_config_dict, db):
 async def test_earlier_listings_are_scored_again(base_config_dict, db):
     generous = make_app_cfg(base_config_dict, profiles=[profile_dict(filters={"price_max": 900})])
     await sqlite_scheduler(generous, db, two_raw()).run_once()  # 700 and 800 BAM
-    assert len(db.top_scores("Best Value Laptop")) == 2
+    assert len(current_scores(db, "Best Value Laptop")) == 2
 
     tight = make_app_cfg(base_config_dict, profiles=[profile_dict(filters={"price_max": 750})])
     sched = sqlite_scheduler(tight, db, two_raw()[:1], errors=["page 2 lost"])
     await sched.run_once()
-    assert [s["listing_id"] for s in db.top_scores("Best Value Laptop")] == ["L1"]
+    assert [s["listing_id"] for s in current_scores(db, "Best Value Laptop")] == ["L1"]
 
 
 @pytest.mark.asyncio
@@ -1393,7 +1366,7 @@ async def test_stored_weights_are_the_profiles_own(base_config_dict, db):
     await sqlite_scheduler(cfg, db, two_raw()[:1]).run_once()
     import json
 
-    components = json.loads(db.top_scores("Best Value Laptop")[0]["components_json"])
+    components = json.loads(current_scores(db, "Best Value Laptop")[0]["components_json"])
     assert {c["key"]: c["weight_pct"] for c in components} == {"price_value": 75.0, "ram": 25.0}
 
 
@@ -1532,7 +1505,7 @@ async def test_rescore_scores_stored_ads_for_new_settings_without_a_check(base_c
     fetched, sent, runs = adapter.fetch_calls, len(notifier.sent), len(db.recent_runs())
 
     def scored() -> set[str]:
-        return {s["listing_id"] for s in db.top_scores("Best Value Laptop", limit=10)}
+        return {s["listing_id"] for s in current_scores(db, "Best Value Laptop", limit=10)}
 
     assert scored() == {"L1", "L2"}  # both ads are in Sarajevo
     scheduler.update_config(AppConfig.model_validate(
@@ -1591,10 +1564,10 @@ async def test_rescore_scores_hardware_from_the_benchmark_table(base_config_dict
     cfg = make_app_cfg(base_config_dict)
     scheduler = sqlite_scheduler(cfg, db, two_raw())
     await scheduler.run_once()
-    first = {s["listing_id"]: (s["cpu_score"], s["hardware_data_source"]) for s in db.top_scores("Best Value Laptop")}
+    first = {s["listing_id"]: (s["cpu_score"], s["hardware_data_source"]) for s in current_scores(db, "Best Value Laptop")}
     assert len(first) == 2 and all(cpu for cpu, _ in first.values())
     assert (await scheduler.rescore()).status == "success"
-    again = {s["listing_id"]: (s["cpu_score"], s["hardware_data_source"]) for s in db.top_scores("Best Value Laptop")}
+    again = {s["listing_id"]: (s["cpu_score"], s["hardware_data_source"]) for s in current_scores(db, "Best Value Laptop")}
     assert again == first
 
 
@@ -1684,7 +1657,7 @@ async def test_a_check_takes_the_cpu_from_another_ad_for_the_same_laptop(base_co
         return json.loads(db.get_listing("L2", source="olx_ba")["parsed_specs_json"])["cpu"]
 
     def explanation() -> str:
-        scores = db.top_scores("Best Value Laptop", limit=10)
+        scores = current_scores(db, "Best Value Laptop", limit=10)
         return next(s for s in scores if s["listing_id"] == "L2")["explanation"]
 
     taken = "CPU not named in the ad: Intel Core Ultra 5 225U, taken from another ad for the HP B9YX6ET."
