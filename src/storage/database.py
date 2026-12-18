@@ -910,25 +910,6 @@ class Storage:
         except sqlite3.Error as exc:
             raise StorageError(f"retire_other_profiles failed: {exc}") from exc
 
-    def top_scores(self, profile_name: str, limit: int = 10) -> list[dict[str, Any]]:
-        """Best current score per listing (latest run wins), active only."""
-        conn = self._require_conn()
-        with self._lock:
-            rows = conn.execute(
-                """SELECT s.* FROM scores s
-                   JOIN (
-                       SELECT source, listing_id, MAX(id) AS max_id FROM scores
-                       WHERE profile_name = ? AND is_current = 1
-                       GROUP BY source, listing_id
-                   ) latest ON latest.max_id = s.id
-                   JOIN listings l
-                     ON l.source = s.source AND l.listing_id = s.listing_id
-                   WHERE l.is_active = 1
-                   ORDER BY s.final_score DESC LIMIT ?""",
-                (profile_name, max(1, min(limit, 100))),
-            ).fetchall()
-        return [dict(r) for r in rows]
-
     # ------------------------------------------------------------------ #
     # Notification log
     # ------------------------------------------------------------------ #
@@ -968,16 +949,6 @@ class Storage:
                 (listing_id,),
             ).fetchall()
         return [dict(r) for r in rows]
-
-    def last_notification_at(self, listing_id: str) -> datetime | None:
-        conn = self._require_conn()
-        with self._lock:
-            row = conn.execute(
-                "SELECT sent_at FROM notifications WHERE listing_id = ? "
-                "ORDER BY sent_at DESC LIMIT 1",
-                (listing_id,),
-            ).fetchone()
-        return datetime.fromisoformat(row["sent_at"]) if row else None
 
     def log_notification(
         self,
