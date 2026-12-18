@@ -546,7 +546,7 @@ _AD_PAGE_ATTRIBUTES = {
 }
 _CPU_MODEL_KEY, _CPU_BRAND_KEY = "Model procesora", "Procesor"
 _GPU_MODEL_KEY, _GPU_VENDOR_KEY = "Grafička karta", "Proizvođač grafičke"
-_GPU_KIND_KEY, _VRAM_KEY = "Vrsta grafičke", "Memorija grafičke"
+_VRAM_KEY = "Memorija grafičke"
 _SSD_KEY, _HDD_KEY, _DISPLAY_KEY = "SSD kapacitet", "HDD kapacitet", "Display"
 _NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)?")
 
@@ -625,12 +625,13 @@ def _pick_cpu(texts: list[str | None], fallback: str) -> sn.CpuNorm:
     return sn.normalize_cpu(fallback)
 
 
-def _pick_gpu(
-    named_by: list[str | None], description: str | None, fallback: str, integrated_stated: bool
-) -> sn.GpuNorm:
+def _pick_gpu(named_by: list[str | None], description: str | None, fallback: str) -> sn.GpuNorm:
     """A dedicated GPU named by the title or the characteristics, else any GPU
-    they name, else one the description names. A description naming a
-    dedicated GPU is not believed when the characteristics say integrated."""
+    they name, else one the description names.
+
+    A card the description names counts even when the ad ticks only
+    "Integrisana" (integrated): in December 2026, all 5 such ads had the card.
+    """
     found = [sn.normalize_gpu(t) for t in named_by if t]
     named = [g for g in found if g.canonical and g.canonical not in sn.GENERIC_IGPU_NAMES]
     for gpu in named:
@@ -640,9 +641,7 @@ def _pick_gpu(
         return named[0]
     if description:
         gpu = sn.normalize_gpu(description)
-        if gpu.canonical and gpu.canonical not in sn.GENERIC_IGPU_NAMES and not (
-            gpu.is_dedicated and integrated_stated
-        ):
+        if gpu.canonical and gpu.canonical not in sn.GENERIC_IGPU_NAMES:
             return gpu
     return sn.normalize_gpu(fallback)
 
@@ -665,8 +664,6 @@ def parse_specs(title: str, description: str | None, params: dict[str, str]) -> 
         [title, gpu_named],
         description,
         " | ".join(x for x in (title, param_text) if x),
-        # Only a plain "Integrisana": "Integrisana + Zasebna" has a card too.
-        str(params.get(_GPU_KIND_KEY) or "").strip().lower() == "integrisana",
     )
     if gpu.is_dedicated and gpu.vram_gb is None:
         vram = _NUMBER_RE.match(str(params.get(_VRAM_KEY) or ""))

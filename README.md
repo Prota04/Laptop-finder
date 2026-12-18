@@ -170,7 +170,9 @@ Until every in-budget ad stored earlier has been read, a check spends up to a
 minute on ad pages (when many ads are new, up to 30 pages, about two and a
 half minutes); after that it reads only the pages of new ads. The CPU and
 GPU are taken from the most specific place that names them: the title, then
-the characteristic, then the description.
+the characteristic, then the description. A card the description names counts
+even when the ad ticks only "Integrisana" (integrated): in December 2026 every
+such ad had the card.
 
 #### Hardware from other ads for the same laptop
 

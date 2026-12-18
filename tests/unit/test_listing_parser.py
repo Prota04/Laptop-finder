@@ -412,8 +412,8 @@ class TestGraphicsAndMemory:
         assert gpu.normalized_name is None
         assert gpu.is_dedicated is True
 
-    @pytest.mark.parametrize("kind", ["Integrisana + Zasebna", "Zasebna", None])
-    def test_a_card_the_description_names_is_believed_unless_only_integrated_is_ticked(self, kind):
+    @pytest.mark.parametrize("kind", ["Integrisana + Zasebna", "Zasebna", "Integrisana", None])
+    def test_a_card_the_description_names_is_believed_whatever_graphics_type_is_ticked(self, kind):
         # Lenovo Legion 5, olx.ba ad 82096928: both ticked, the card only in the description.
         params = {"Memorija grafičke": "8 GB", "Model procesora": "Intel Core i7-13650HX"}
         if kind:
@@ -426,14 +426,24 @@ class TestGraphicsAndMemory:
         assert specs.gpu.normalized_name == "NVIDIA GeForce RTX 4060 Laptop"
         assert (specs.gpu.gpu_type, specs.gpu.vram_gb) == ("dedicated", 8)
 
-    def test_a_card_the_description_names_is_not_believed_when_only_integrated_is_ticked(self):
+    def test_a_card_the_description_names_beats_a_plain_integrated(self):
+        # Acer Nitro V ANV16-42-R309, olx.ba ad 73723199: only "Integrisana" ticked.
         specs = parse_specs(
-            "Lenovo Legion 5 ZADNJA CIJENA",
-            "Grafička kartica: NVIDIA GeForce RTX 4060 8 GB GDDR6",
-            {"Vrsta grafičke": "Integrisana", "Model procesora": "Intel Core i7-13650HX"},
+            "Gaming laptop ACER Nitro V ANV16-42-R309",
+            "ACER Nitro V Gaming laptop ANV16-42-R309 AMD Ryzen 5 240, 16GB DDR5 RAM, "
+            "512GB SSD, Nvidia GeForce RTX 5050 8GB",
+            {"Vrsta grafičke": "Integrisana"},
         )
-        assert specs.gpu.is_dedicated is not True
-        assert specs.gpu.normalized_name != "NVIDIA GeForce RTX 4060 Laptop"
+        assert (specs.gpu.normalized_name, specs.gpu.gpu_type) == (
+            "NVIDIA GeForce RTX 5050 Laptop", "dedicated",
+        )
+
+    def test_a_plain_integrated_without_a_named_card_stays_integrated(self):
+        specs = parse_specs(
+            "Lenovo IdeaPad Slim 3 16GB", "Odličan laptop za školu.",
+            {"Vrsta grafičke": "Integrisana", "Model procesora": "AMD Ryzen 5 7520U"},
+        )
+        assert (specs.gpu.normalized_name, specs.gpu.gpu_type) == ("AMD Radeon 610M", "integrated")
 
     def test_a_card_the_title_names_beats_the_integrated_characteristic(self):
         # HP EliteBook 850 G5, olx.ba ad 80165541.
