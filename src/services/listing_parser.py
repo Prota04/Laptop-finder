@@ -1,7 +1,7 @@
 """Listing Parser (PRD §21.3, Module 6).
 
 Converts raw records produced by source adapters (:class:`RawListing` from
-``src.sources.base``, or the pydantic domain :class:`RawListing`) into
+``src.sources.base``, or plain dicts) into
 structured domain :class:`Listing` objects ready for storage and scoring.
 
 Responsibilities:
@@ -41,7 +41,6 @@ from src.models.domain import (
     Listing,
     ParsedSpecs,
 )
-from src.models.domain import RawListing as RawListingDomain
 from src.services import spec_normalizer as sn
 from src.sources.base import RawListing as AdapterRawListing
 
@@ -130,12 +129,12 @@ class ParseResult:
 
 
 # --------------------------------------------------------------------------- #
-# Normalized view over the two possible RawListing shapes
+# Normalized view over the raw-listing shapes
 # --------------------------------------------------------------------------- #
 
 
 def _as_dict(raw: Any) -> dict[str, Any]:
-    """Project either raw-listing shape onto one normalized field dict."""
+    """Project an adapter RawListing or a plain dict onto one normalized field dict."""
     if isinstance(raw, AdapterRawListing):
         f = raw.fields or {}
         params = f.get("raw_attributes") or f.get("structured_params") or {}
@@ -165,26 +164,6 @@ def _as_dict(raw: Any) -> dict[str, Any]:
             "fetched_at": raw.fetched_at,
             "fetch_context": f.get("fetch_context") or {},
             "raw_payload": {"fields": dict(f)},
-        }
-    if isinstance(raw, RawListingDomain):
-        return {
-            "listing_id": raw.listing_id,
-            "source": raw.marketplace,
-            "url": raw.url,
-            "title": raw.title,
-            "price_text": raw.price_text,
-            "currency_hint": raw.currency_hint,
-            "location": raw.location,
-            "posted_text": raw.posted_text,
-            "description": raw.description,
-            "structured_params": dict(raw.structured_params),
-            "is_sponsored": raw.is_sponsored,
-            "seller_name": raw.seller_name,
-            "seller_type": raw.seller_type,
-            "images_count": len(raw.images) or None,
-            "fetched_at": raw.fetched_at,
-            "fetch_context": dict(raw.fetch_context),
-            "raw_payload": {"source_kind": raw.source, **dict(raw.fetch_context)},
         }
     if isinstance(raw, dict):  # tolerant path for manual imports / tests
         f = raw.get("fields") or {}
@@ -805,8 +784,7 @@ def parse_raw_listings(
     """Convert adapter raw listings into domain Listings.
 
     ``app_config`` defaults to the repo config.json when omitted. Accepts
-    both :class:`src.sources.base.RawListing` and pydantic domain
-    :class:`src.models.domain.RawListing` records (and plain dicts).
+    :class:`src.sources.base.RawListing` records and plain dicts.
     """
     if app_config is None:
         app_config = load_config(DEFAULT_CONFIG_PATH)

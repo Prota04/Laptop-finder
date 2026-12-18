@@ -15,9 +15,6 @@ from pydantic import BaseModel, ConfigDict, Field
 #: Normalized condition vocabulary (PRD §7 "Condition").
 Condition = Literal["new", "used", "refurbished", "damaged", "unknown"]
 
-#: How a listing was obtained (PRD §6.5 fallback modes).
-SourceKind = Literal["olx_html", "olx_api", "rss", "manual_import"]
-
 #: Listing lifecycle (PRD §8 "status"). ``expired`` covers sold/removed ads
 #: that were not seen in a completed fetch cycle (PRD §13.4).
 ListingStatus = Literal["active", "price_changed", "sold", "expired", "unknown"]
@@ -146,41 +143,6 @@ class ParsedSpecs(BaseModel):
     operating_system: str | None = None
     #: The ad checked against the maker's specs for its laptop, when they are known.
     catalog: CatalogCheck | None = None
-
-
-class RawListing(BaseModel):
-    """Unparsed listing exactly as returned by a marketplace source adapter (PRD §6.1).
-
-    The Adapter fills this; the Parser reads it. Keeping it separate means the
-    raw payload can be persisted for debugging/layout-change detection without
-    polluting the normalized model.
-
-    Multi-source: ``marketplace`` is the configured source id ("olx_ba",
-    "ekupi_ba", "laptopi_ba", "ebay_com") and travels with every raw record so
-    downstream stages stamp :attr:`Listing.source` consistently. ``fetch_context``
-    carries site-specific extras (shipping info, import duties, seller country)
-    that international adapters surface for the Parser.
-    """
-
-    model_config = ConfigDict(frozen=True)
-
-    listing_id: str
-    title: str
-    price_text: str | None = None          # e.g. "900 KM", "Po dogovoru", "$450"
-    currency_hint: str | None = None       # native ISO code if known ("BAM"/"EUR"/"USD")
-    location: str | None = None
-    posted_text: str | None = None       # human text like "Danas u 14:32"
-    url: str | None = None
-    description: str | None = None
-    structured_params: dict[str, str] = Field(default_factory=dict)
-    is_sponsored: bool = False
-    seller_name: str | None = None
-    seller_type: Literal["private", "business", "unknown"] = "unknown"
-    images: list[str] = Field(default_factory=list)
-    fetched_at: datetime
-    source: SourceKind = "olx_html"        # acquisition method (§6.5 fallback modes)
-    marketplace: str = "olx_ba"            # configured source id (multi-source key)
-    fetch_context: dict[str, Any] = Field(default_factory=dict)
 
 
 class Listing(BaseModel):

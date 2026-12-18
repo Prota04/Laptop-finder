@@ -33,7 +33,6 @@ from src.utils.rate_limit import (
     RetryExhaustedError,
     compute_backoff_delays,
     exponential_backoff,
-    rate_limit,
     retry_async,
 )
 
@@ -223,33 +222,6 @@ class TestRateLimiterConstruction:
             RateLimiter(1.0, max_calls=-5)
 
 
-class TestRateLimiterSync:
-    def test_first_call_free_second_paced(self):
-        clock = FakeClock()
-        lim = RateLimiter(3.0, clock=clock)
-        assert lim.acquire_sync() == 0.0
-        clock.advance(1.0)
-        # Immediate second call would violate the interval; use wait_time.
-        assert lim.wait_time() == pytest.approx(2.0)
-
-    def test_enforces_real_wall_clock_delay(self):
-        """Without injected clocks, consecutive acquires really are spaced."""
-        lim = RateLimiter(0.05)
-        t0 = time.monotonic()
-        lim.acquire_sync()
-        lim.acquire_sync()
-        elapsed = time.monotonic() - t0
-        assert elapsed >= 0.05, "sync acquire must block until interval elapses"
-
-    def test_context_manager_blocks_until_slot(self):
-        lim = RateLimiter(0.05)
-        lim.acquire_sync()
-        t0 = time.monotonic()
-        with lim:
-            pass
-        assert time.monotonic() - t0 >= 0.05
-
-
 class TestRateLimiterAsync:
     @pytest.mark.asyncio
     async def test_acquire_awaits_injected_sleeper_for_exact_gap(self):
@@ -310,14 +282,15 @@ class TestRateLimiterAsync:
 
 
 class TestRateLimiterBudget:
-    def test_max_calls_cap_raises_after_budget(self):
+    @pytest.mark.asyncio
+    async def test_max_calls_cap_raises_after_budget(self):
         clock = FakeClock()
         lim = RateLimiter(0.0, max_calls=2, clock=clock)
-        lim.acquire_sync()
-        lim.acquire_sync()
+        await lim.acquire()
+        await lim.acquire()
         assert lim.remaining_calls() == 0
         with pytest.raises(RateLimitExceeded):
-            lim.acquire_sync()
+            await lim.acquire()
 
     @pytest.mark.asyncio
     async def test_reset_refills_budget_and_timing(self):
@@ -533,53 +506,6 @@ class TestRetryAsync:
                           on_retry=lambda attempt, exc, delay: logged.append((attempt, delay)),
                           sleep=_noop_coro)
         assert logged == [(1, 10)]
-
-
-# =========================================================================== #
-# rate_limit decorator
-# =========================================================================== #
-class TestRateLimitDecorator:
-    @pytest.mark.asyncio
-    async def test_paces_calls_via_shared_limiter(self):
-        clock = FakeClock()
-        sleeper = RecordingSleeper(clock)
-        lim = RateLimiter(3.0, clock=clock, sleeper=sleeper)
-
-        @rate_limit(delay=3.0, limiter=lim)
-        async def fetch(n):
-            return n
-
-        await fetch(1)
-        await fetch(2)
-        assert sleeper.calls == [pytest.approx(3.0)]
-        assert lim.min_interval_seconds == 3.0
-
-    @pytest.mark.asyncio
-    async def test_own_limiter_created_when_none_passed(self):
-        @rate_limit(delay=2.5)
-        async def f():
-            return "v"
-
-        assert await f() == "v"
-        assert f.rate_limiter.min_interval_seconds == 2.5  # type: ignore[attr-defined]
-
-    @pytest.mark.asyncio
-    async def test_decorator_with_retries(self):
-        attempts = {"n": 0}
-
-        @rate_limit(delay=0.0, max_retries=2, backoff_schedule=[0, 0])
-        async def unstable():
-            attempts["n"] += 1
-            if attempts["n"] < 2:
-                raise TimeoutError("retry me")
-            return "recovered"
-
-        assert await unstable() == "recovered"
-        assert attempts["n"] == 2
-
-    def test_negative_delay_rejected(self):
-        with pytest.raises(ValueError):
-            rate_limit(delay=-1)
 
 
 # --------------------------------------------------------------------------- #

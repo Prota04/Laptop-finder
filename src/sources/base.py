@@ -5,10 +5,10 @@ Every marketplace (OLX, eKupi, Laptopi, eBay …) implements
 records wrapped in a :class:`FetchResult`. The base class provides the
 politeness machinery shared by all adapters:
 
-* per-target :class:`~src.utils.rate_limit.RateLimiter` pacing (sync + async),
+* per-target :class:`~src.utils.rate_limit.RateLimiter` pacing,
 * :class:`~src.utils.rate_limit.BlockDetector` block/429 tracking — once a
   target blocks us we stop querying it (never bypass protections, PRD §3.1),
-* ``guarded_get`` / ``retry_get`` HTTP helpers that integrate both.
+* ``retry_get``, the HTTP helper that integrates both.
 
 Adapters never talk to storage; they hand raw records to the Parser, which
 stamps ``Listing.source`` from :meth:`get_source_name`.
@@ -16,7 +16,6 @@ stamps ``Listing.source`` from :meth:`get_source_name`.
 
 from __future__ import annotations
 
-import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -34,11 +33,8 @@ from src.utils.rate_limit import (
     RateLimitExceeded,
     RateLimiter,
     RetryExhaustedError,
-    compute_backoff_delays,
     retry_async,
 )
-
-logger = logging.getLogger(__name__)
 
 __all__ = [
     "BaseSourceAdapter",
@@ -79,48 +75,6 @@ class RawListing:
         default_factory=lambda: datetime.now(timezone.utc)
     )
 
-    def to_domain(self) -> "RawListingDomain":  # pragma: no cover - convenience bridge
-        """Convert to the pydantic domain model consumed by the Parser."""
-        return RawListingDomain(
-            listing_id=self.listing_id,
-            title=self.title or "",
-            price_text=self.fields.get("price_text"),
-            currency_hint=self.currency_hint,
-            location=self.fields.get("location"),
-            posted_text=self.fields.get("posted_text"),
-            url=self.url,
-            description=self.fields.get("description"),
-            structured_params={
-                k: str(v) for k, v in self.fields.items()
-                if isinstance(v, (str, int, float))
-            },
-            is_sponsored=bool(self.fields.get("is_sponsored", False)),
-            seller_name=self.fields.get("seller_name"),
-            seller_type=self.fields.get("seller_type", "unknown"),
-            images=list(self.fields.get("images", [])),
-            fetched_at=self.fetched_at,
-            marketplace=self.source,
-        )
-
-
-# Lazy import bridge to the pydantic domain model (avoids a hard cycle with
-# src.models.domain while keeping to_domain() dependency-light for tests).
-def _domain_raw_listing() -> type:
-    from src.models.domain import RawListing as DomainRawListing
-
-    return DomainRawListing
-
-
-RawListingDomain = None  # populated on first use via module __getattr__
-
-
-def __getattr__(name: str) -> Any:  # PEP 562 lazy attribute
-    global RawListingDomain
-    if name == "RawListingDomain":
-        if RawListingDomain is None:
-            RawListingDomain = _domain_raw_listing()
-        return RawListingDomain
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 @dataclass(frozen=True)
@@ -207,7 +161,6 @@ class BaseSourceAdapter(ABC):
         self,
         source_config: SourceConfig | None = None,
         *,
-        client: httpx.Client | None = None,
         async_client: httpx.AsyncClient | None = None,
         headers: Mapping[str, str] | None = None,
         min_interval_seconds: float | None = None,
@@ -217,9 +170,7 @@ class BaseSourceAdapter(ABC):
         clock: Callable[[], float] | None = None,
     ) -> None:
         self.source_config = source_config
-        self._external_client = client
         self._external_async_client = async_client
-        self._owns_client = client is None
         self._headers = {
             "User-Agent": source_config.user_agent if source_config else DEFAULT_USER_AGENT,
             "Accept-Language": "en-US,en;q=0.8,bs;q=0.6",
@@ -262,8 +213,8 @@ class BaseSourceAdapter(ABC):
     async def fetch_raw_listings(self, *, query: str | None = None, **kwargs: Any) -> FetchResult:
         """Scrape one fetch cycle and return standardized raw records.
 
-        Implementations MUST route every HTTP call through :meth:`guarded_get`
-        or :meth:`retry_get` so rate limiting and block detection apply, and
+        Implementations MUST route every HTTP call through :meth:`retry_get`
+        so rate limiting and block detection apply, and
         SHOULD stop politely (set ``blocked=True`` on the result) instead of
         bypassing protections when the detector trips.
         """
@@ -281,18 +232,6 @@ class BaseSourceAdapter(ABC):
     # -- lifecycle ---------------------------------------------------------- #
 
     @property
-    def client(self) -> httpx.Client:
-        if self._external_client is not None:
-            return self._external_client
-        if not hasattr(self, "_own_client") or self._own_client is None:
-            self._own_client = httpx.Client(
-                headers=self._headers,
-                timeout=self._timeout,
-                follow_redirects=True,
-            )
-        return self._own_client
-
-    @property
     def async_client(self) -> httpx.AsyncClient:
         if self._external_async_client is not None:
             return self._external_async_client
@@ -304,55 +243,12 @@ class BaseSourceAdapter(ABC):
             )
         return self._own_async_client
 
-    def close(self) -> None:
-        if self._owns_client and getattr(self, "_own_client", None) is not None:
-            self._own_client.close()
-            self._own_client = None
-
     async def aclose(self) -> None:
         if getattr(self, "_own_async_client", None) is not None:
             await self._own_async_client.aclose()
             self._own_async_client = None
-        self.close()
 
-    def reset_run_state(self) -> None:
-        """Call at the start of each scheduler run: clears block latch + budget."""
-        self.block_detector.reset()
-        self.rate_limiter.reset()
-
-    # -- polite HTTP helpers -------------------------------------------------#
-
-    def guarded_get(
-        self,
-        url: str,
-        *,
-        params: Mapping[str, Any] | None = None,
-        extra_headers: Mapping[str, str] | None = None,
-    ) -> httpx.Response:
-        """Synchronous GET honoring rate limit + block detection.
-
-        Raises:
-            BlockedError: the target is already flagged blocked (callers must
-                stop querying this source for the remainder of the run).
-            RateLimitExceeded: per-run call budget exhausted.
-        """
-        if self.block_detector.blocked:
-            raise BlockedError(
-                f"{self.get_source_name()}: target blocked "
-                f"({self.block_detector.blocked_reason})",
-            )
-        waited = self.rate_limiter.acquire_sync()
-        if waited:
-            logger.debug("%s: paced %.2fs before %s", self.get_source_name(), waited, url)
-        resp = self.client.get(
-            url, params=params, headers=dict(extra_headers or {}) or None
-        )
-        if self.block_detector.check(resp.status_code, dict(resp.headers)):
-            logger.warning(
-                "%s: block signal HTTP %s on %s — stopping this source",
-                self.get_source_name(), resp.status_code, url,
-            )
-        return resp
+    # -- polite HTTP helper -------------------------------------------------- #
 
     async def retry_get(
         self,
