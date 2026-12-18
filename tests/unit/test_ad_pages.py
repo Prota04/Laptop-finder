@@ -287,13 +287,16 @@ class TestSpecPriority:
         specs = parse_specs("Lenovo IdeaPad Slim 3 15ARP10 16GB", "Lenovo IdeaPad AMD Ryzen 7 7735HS/16GB/1TB", {})
         assert specs.cpu.normalized_name == "AMD Ryzen 7 7735HS"
 
-    def test_a_dedicated_gpu_in_the_description_is_not_believed_against_the_characteristics(self):
+    def test_a_dedicated_gpu_in_the_description_beats_an_integrated_characteristic(self):
+        # HP Victus 15-fb2063dx, olx.ba ad 80608085: only "Integrisana" ticked.
         specs = parse_specs(
-            "Dell Pro 14 16GB", "Pogledajte i model s RTX 4060.",
-            {"Vrsta grafičke": "Integrisana", "Model procesora": "Intel Core Ultra 7 265U"},
+            "HP VICTUS 15FB2063DX 9Z7L4UA 512GB",
+            "PROCESOR: AMD Ryzen 5 7535 HS RAM: 16GB DDR5 GRAFICKA KARTICA: AMD Radeon RX 6550M 4GB",
+            {"Vrsta grafičke": "Integrisana"},
         )
-        assert specs.gpu.is_dedicated is not True
-        assert specs.gpu.normalized_name != "NVIDIA GeForce RTX 4060 Laptop"
+        assert (specs.gpu.normalized_name, specs.gpu.gpu_type, specs.gpu.vram_gb) == (
+            "AMD Radeon RX 6550M", "dedicated", 4,
+        )
 
 
 class TestPlaceholders:
