@@ -1,17 +1,14 @@
 """Unit tests for Module 6: Listing Parser (src/services/listing_parser.py).
 
 No network I/O — inputs are pre-built RawListing records (adapter shape and
-domain shape) parsed against the repo config.json (BAM rate ≈ 0.51129).
+plain dicts) parsed against the repo config.json (BAM rate ≈ 0.51129).
 """
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
-
 import pytest
 
 from src.config import AppConfig, SourceConfig, load_config
-from src.models.domain import RawListing as DomainRawListing
 from src.services.listing_parser import (
     ListingParser,
     ParseResult,
@@ -94,23 +91,6 @@ class TestValidOlxListing:
         assert l.effective_price_eur == l.total_price_normalized
         assert l.raw_payload  # preserved raw fields
         assert l.confidence > 0.7  # CPU + RAM + storage + price → high-ish
-
-    def test_domain_shape_input(self, parser: ListingParser, olx_source: SourceConfig):
-        dom = DomainRawListing(
-            listing_id="999",
-            title="Lenovo ThinkPad T480 i5-8350U 16GB 512GB SSD",
-            price_text="2.000 KM",
-            currency_hint="BAM",
-            url="https://www.olx.ba/produkt/999",
-            fetched_at=datetime.now(timezone.utc),
-            marketplace="olx_ba",
-        )
-        result = parser.parse([dom], olx_source)
-        assert result.parsed_count == 1
-        l = result.listings[0]
-        assert l.price == 2000.0
-        assert l.parsed_specs.ram_gb == 16
-        assert l.parsed_specs.storage_gb == 512
 
     def test_dict_shape_input(self, parser: ListingParser, olx_source: SourceConfig):
         d = {

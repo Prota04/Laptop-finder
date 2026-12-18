@@ -9,13 +9,11 @@ PRD basis:
 Public API (what Modules 4-10 should use):
 
   RateLimiter(min_interval_seconds=..., clock=..., sleeper=...)
-      Minimum-interval pacer shared per target site. Both sync and async:
-          with limiter:                      # blocks until slot is free
-              requests.get(...)
+      Minimum-interval pacer shared per target site:
           async with limiter:                # awaits asyncio.sleep
               await client.get(...)
-      Also: ``await limiter.acquire()`` / ``limiter.acquire_sync()``,
-      ``limiter.wait_time()``, ``limiter.reset()``.
+      Also: ``await limiter.acquire()``, ``limiter.wait_time()``,
+      ``limiter.reset()``.
       Optional per-run cap: ``RateLimiter(..., max_calls=N)`` raises
       ``RateLimitExceeded`` after N calls (a per-run request budget).
 
@@ -36,9 +34,6 @@ Public API (what Modules 4-10 should use):
       Runs an async callable with the PRD retry loop; honours block detection
       (stops immediately, raising BlockedError) and logs via callback.
 
-  @rate_limit(delay=3.0, limiter=None, max_retries=3, ...)
-      Decorator combining pacing + retries for async functions.
-
 Design notes:
   * No third-party deps (stdlib only) to keep the MVP lean.
   * Clock/sleeper are injectable so tests run without real waiting.
@@ -49,7 +44,6 @@ Design notes:
 from __future__ import annotations
 
 import asyncio
-import functools
 import random
 import threading
 import time
@@ -66,7 +60,6 @@ __all__ = [
     "exponential_backoff",
     "compute_backoff_delays",
     "retry_async",
-    "rate_limit",
 ]
 
 T = TypeVar("T")
@@ -106,8 +99,8 @@ Sleeper = Callable[[float], Any]  # returns float (sync) or Awaitable (async)
 class RateLimiter:
     """Enforce a minimum interval between outbound requests to one target.
 
-    Thread-safe for synchronous use; coroutine-safe for async use (an
-    ``asyncio.Lock`` guards the async path, a ``threading.Lock`` the sync one).
+    Coroutine-safe: an ``asyncio.Lock`` serialises waiters, and a
+    ``threading.Lock`` guards the timing state.
 
     Args:
         min_interval_seconds: Required gap between consecutive request slots.
@@ -176,17 +169,6 @@ class RateLimiter:
             )
         self._calls_used += 1
 
-    # -- sync path -----------------------------------------------------------
-    def acquire_sync(self) -> float:
-        """Block until a slot is free; returns seconds actually waited."""
-        with self._sync_lock:
-            self._consume_budget_locked()
-            waited = self._wait_time_locked()
-            if waited > 0:
-                time.sleep(waited)
-            self._last_slot = self._clock()
-            return waited
-
     # -- async path ----------------------------------------------------------
     def _get_async_lock(self) -> asyncio.Lock:
         # Lazily bind an asyncio.Lock to the running loop (Python 3.10+ safe).
@@ -219,14 +201,7 @@ class RateLimiter:
         else:
             await asyncio.sleep(seconds)
 
-    # -- context managers ----------------------------------------------------
-    def __enter__(self) -> "RateLimiter":
-        self.acquire_sync()
-        return self
-
-    def __exit__(self, *exc: object) -> None:
-        return None
-
+    # -- context manager -----------------------------------------------------
     async def __aenter__(self) -> "RateLimiter":
         await self.acquire()
         return self
@@ -415,48 +390,3 @@ async def retry_async(
             await _sleep(delay)
             attempt += 1
     raise RetryExhaustedError(attempt + 1, last_exc)
-
-
-# --------------------------------------------------------------------------- #
-# Decorator
-# --------------------------------------------------------------------------- #
-def rate_limit(
-    delay: float = 0.0,
-    *,
-    limiter: RateLimiter | None = None,
-    max_retries: int = 0,
-    retry_on: tuple[type[BaseException], ...] = (Exception,),
-    backoff_schedule: Sequence[float] | None = None,
-) -> Callable[[AsyncFn[T]], AsyncFn[T]]:
-    """Decorator: pace an async function, optionally with PRD retries.
-
-    ``@rate_limit(delay=3)`` creates its own private pacer; pass a shared
-    ``limiter`` when several functions hit the same host (OLX search and ad
-    pages) so they respect one global interval.
-    """
-    if delay < 0:
-        raise ValueError("delay must be >= 0")
-
-    def decorator(fn: AsyncFn[T]) -> AsyncFn[T]:
-        shared = limiter if limiter is not None else RateLimiter(delay)
-
-        @functools.wraps(fn)
-        async def wrapper(*args: Any, **kwargs: Any) -> T:
-            await shared.acquire()
-            if max_retries == 0:
-                return await fn(*args, **kwargs)
-            return await retry_async(
-                fn,
-                *args,
-                max_retries=max_retries,
-                delays=backoff_schedule
-                if backoff_schedule is not None
-                else compute_backoff_delays(max_retries),
-                retry_on=retry_on,
-                **kwargs,
-            )
-
-        wrapper.rate_limiter = shared  # type: ignore[attr-defined]
-        return wrapper
-
-    return decorator
