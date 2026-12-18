@@ -50,7 +50,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterator, Literal, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Iterator, Literal, Mapping, Sequence
 
 import httpx
 
@@ -83,6 +83,9 @@ from .scoring_engine import (
     market_prices,
     score_listings,
 )
+
+if TYPE_CHECKING:
+    from ..storage.database import Storage
 
 log = logging.getLogger(__name__)
 
@@ -358,7 +361,7 @@ class PipelineScheduler:
     def __init__(
         self,
         config: AppConfig,
-        storage: Any,
+        storage: Storage,
         adapter_factory: Callable[[SourceConfig], BaseSourceAdapter] | None = None,
         notifier: Any | None = None,
         score_provider_factory: Callable[[], Any] | None = None,
@@ -720,21 +723,15 @@ class PipelineScheduler:
         )
 
     def _stored_ids(self, source: str) -> set[str]:
-        getter = getattr(self.storage, "listing_ids", None)
-        if not callable(getter):
-            return set()
         try:
-            return {str(i) for i in getter(source)}
+            return {str(i) for i in self.storage.listing_ids(source)}
         except Exception as exc:  # the fetch can do without
             log.warning("stored listing ids for %s unavailable: %s", source, exc)
             return set()
 
     def _scan_position(self, source: str) -> dict[str, Any] | None:
-        getter = getattr(self.storage, "get_meta", None)
-        if not callable(getter):
-            return None
         try:
-            saved = getter(SCAN_POSITION_KEY.format(source=source))
+            saved = self.storage.get_meta(SCAN_POSITION_KEY.format(source=source))
             position = json.loads(saved) if saved else None
         except Exception as exc:  # a lost position only restarts the scan
             log.warning("scan position for %s unreadable: %s", source, exc)
@@ -743,14 +740,11 @@ class PipelineScheduler:
 
     def _save_scan_positions(self, r: RunResult, batches: Mapping[str, _SourceBatch]) -> None:
         """Remember where each source's scan of older pages continues."""
-        setter = getattr(self.storage, "set_meta", None)
-        if not callable(setter):
-            return
         for source_name, batch in batches.items():
             if batch.resume is None:
                 continue
             try:
-                setter(
+                self.storage.set_meta(
                     SCAN_POSITION_KEY.format(source=source_name),
                     json.dumps(batch.resume, sort_keys=True),
                 )
@@ -862,16 +856,15 @@ class PipelineScheduler:
 
     def _sweep_phase(self, r: RunResult, batches: Mapping[str, _SourceBatch]) -> None:
         """Deactivate listings that disappeared (PRD §16)."""
-        sweep = getattr(self.storage, "mark_missing_inactive", None)
-        if not callable(sweep):
-            return
         for source_name, batch in batches.items():
             if not batch.completed:
                 continue  # a missing listing may be on the page that was lost
             seen = {str(getattr(raw, "listing_id", "") or "") for raw in batch.items} - {""}
             cutoff = None if batch.exhausted else self._now_fn() - PRESUMED_GONE_AFTER
             try:
-                r.inactive_marked += int(sweep(seen, source_name, not_seen_since=cutoff) or 0)
+                r.inactive_marked += int(
+                    self.storage.mark_missing_inactive(seen, source_name, not_seen_since=cutoff) or 0
+                )
             except Exception as exc:  # defensive
                 r.warnings.append(f"inactive sweep failed for '{source_name}': {exc}")
 
@@ -887,11 +880,10 @@ class PipelineScheduler:
         return [self.parser.with_details(l, read.get(l.source, {}).get(l.listing_id)) for l in listings]
 
     def _read_ad_pages(self, r: RunResult, sources: set[str]) -> dict[str, dict[str, AdDetails]]:
-        getter = getattr(self.storage, "ad_details", None)
         out: dict[str, dict[str, AdDetails]] = {}
         for source in sources:
             try:
-                out[source] = getter(source) if callable(getter) else {}
+                out[source] = self.storage.ad_details(source)
             except Exception as exc:  # defensive: specs then come from the search result alone
                 r.warnings.append(f"{source}: stored ad pages could not be read: {exc}")
                 out[source] = {}
@@ -1110,13 +1102,12 @@ class PipelineScheduler:
         name their CPU first; the borrow phase compares the ads with the
         answers kept."""
         left = CATALOG_LOOKUPS_PER_RUN - self._catalog_asked
-        getter = getattr(self.storage, "catalog_answers", None)
-        if left <= 0 or self.catalog_lookup is None or not callable(getter):
+        if left <= 0 or self.catalog_lookup is None:
             return
         icecat = self.config.catalog.icecat_username
         now = self._now_fn()
         try:
-            known = getter()
+            known = self.storage.catalog_answers()
         except Exception as exc:  # defensive: the codes are asked another time
             r.warnings.append(f"catalog answers unreadable: {exc}")
             return
@@ -1159,16 +1150,13 @@ class PipelineScheduler:
 
     def _catalog_answers(self) -> dict[str, spec_catalog.CatalogAnswer]:
         """Exact code -> what a catalog said, for the codes a catalog knew."""
-        getter = getattr(self.storage, "catalog_answers", None)
-        if not callable(getter):
-            return {}
         fields = set(spec_catalog.PARTS)
         return {
             code: spec_catalog.CatalogAnswer(
                 a["source"], found=True, cpu=a["cpu"], gpu=a["gpu"], facts=dict(a.get("facts") or {}),
                 **{k: v for k, v in (a.get("parts") or {}).items() if k in fields},
             )
-            for code, a in getter().items() if a["found"]
+            for code, a in self.storage.catalog_answers().items() if a["found"]
         }
 
     def _check_against_makers(
@@ -1211,7 +1199,6 @@ class PipelineScheduler:
             log.exception("model evidence not gathered")
             r.warnings.append(f"hardware not taken from other ads: {exc}")
             return list(listings)
-        save = getattr(self.storage, "update_specs", None)
         out: list[Listing] = []
         failed = 0
         tally: Counter[str] = Counter()
@@ -1223,8 +1210,7 @@ class PipelineScheduler:
                 checked = self._check_against_makers(plain, answers, scores, tally)
                 new = borrow_hardware(checked, evidence)
                 if (new.parsed_specs, new.confidence) != (listing.parsed_specs, listing.confidence):
-                    if callable(save):
-                        save(new)
+                    self.storage.update_specs(new)
             except Exception as exc:  # borrowing must never cost an ad its score
                 failed += 1
                 log.warning("hardware of %s not taken from other ads: %s", listing.listing_id, exc)
@@ -1241,9 +1227,7 @@ class PipelineScheduler:
 
     def _evidence_listings(self, listings: Sequence[Listing]) -> list[Listing]:
         """Every stored ad, expired ones too, as this check has them."""
-        everything = getattr(self.storage, "all_listings", None)
-        stored = everything() if callable(everything) else []
-        by_key = {_key(l): l for l in stored}
+        by_key = {_key(l): l for l in self.storage.all_listings()}
         by_key.update((_key(l), l) for l in listings)
         return list(by_key.values())
 
@@ -1259,31 +1243,25 @@ class PipelineScheduler:
         stored specs are already what reading and borrowing would give, and
         both are skipped.
         """
-        getter = getattr(self.storage, "active_listings", None)
-        if not callable(getter):
-            return []
         try:
-            stored = [l for l in getter() if _key(l) not in fetched_keys]
+            stored = [l for l in self.storage.active_listings() if _key(l) not in fetched_keys]
         except Exception as exc:  # defensive
             r.warnings.append(f"earlier listings could not be re-scored: {exc}")
             return []
-        get_meta = getattr(self.storage, "get_meta", None)
-        set_meta = getattr(self.storage, "set_meta", None)
         version = parser_version()
         try:
-            current = callable(get_meta) and get_meta(PARSER_VERSION_KEY) == version
+            current = self.storage.get_meta(PARSER_VERSION_KEY) == version
         except Exception:  # defensive: then read them again
             current = False
         if current:
             return stored
-        save = getattr(self.storage, "update_specs", None)
         out: list[Listing] = []
         failed = 0
         for listing in stored:
             try:
                 fresh = self.parser.refresh_specs(listing)
-                if fresh is not listing and callable(save):
-                    save(fresh)
+                if fresh is not listing:
+                    self.storage.update_specs(fresh)
                 listing = fresh
             except Exception as exc:  # a re-read must never cost the listing its score
                 failed += 1
@@ -1291,20 +1269,17 @@ class PipelineScheduler:
             out.append(listing)
         if failed:
             r.warnings.append(f"specs of {failed} earlier listing(s) could not be re-read")
-        elif callable(set_meta):
+        else:
             try:
-                set_meta(PARSER_VERSION_KEY, version)
+                self.storage.set_meta(PARSER_VERSION_KEY, version)
             except Exception as exc:  # defensive: they are read again next check
                 r.warnings.append(f"spec reading version not saved: {exc}")
         return self._borrow_phase(r, out) if borrow else out
 
     def _previous_effective_eur(self, listing: Listing) -> float | None:
         """Best comparable EUR price stored from a previous run."""
-        getter = getattr(self.storage, "get_listing", None)
-        if getter is None:
-            return None
         try:
-            row = getter(listing.listing_id, listing.source)
+            row = self.storage.get_listing(listing.listing_id, listing.source)
         except Exception:
             return None
         if not row:
@@ -1336,12 +1311,10 @@ class PipelineScheduler:
         return _HardwareScores()
 
     def _score_phase(self, r: RunResult, listings: Sequence[Listing], provider: Any) -> None:
-        retire = getattr(self.storage, "retire_other_profiles", None)
-        if callable(retire):
-            try:
-                retire([p.name for p in self.config.active_profiles])
-            except Exception as exc:  # defensive
-                r.warnings.append(f"scores of inactive profiles not retired: {exc}")
+        try:
+            self.storage.retire_other_profiles([p.name for p in self.config.active_profiles])
+        except Exception as exc:  # defensive
+            r.warnings.append(f"scores of inactive profiles not retired: {exc}")
         market = self._market_prices(r, listings, provider) if self.config.active_profiles else None
         for profile in self.config.active_profiles:
             mode = self.profile_modes.get(profile.name) or self.default_mode or profile.mode
@@ -1399,24 +1372,16 @@ class PipelineScheduler:
     def _save_score_history(
         self, r: RunResult, sr: ScoringResult, profile: SearchProfile, provider: Any
     ) -> None:
-        retire = getattr(self.storage, "retire_scores", None)
-        if callable(retire):
-            try:
-                retire(profile.name, [_key(x.listing) for x in sr.excluded_listings])
-            except Exception as exc:  # defensive
-                r.warnings.append(f"scores of excluded listings not retired: {exc}")
-        saver = getattr(self.storage, "save_score", None)
-        if saver is None:
-            r.warnings.append(
-                "storage has no score-history support; scores kept in RunResult only"
-            )
-            return
+        try:
+            self.storage.retire_scores(profile.name, [_key(x.listing) for x in sr.excluded_listings])
+        except Exception as exc:  # defensive
+            r.warnings.append(f"scores of excluded listings not retired: {exc}")
         weights = ScoringEngine(profile, app_config=self.config).weights
         provenance = getattr(provider, "provenance", None)
         for sl in sr.scored_listings:
             origin = provenance(sl.listing) if callable(provenance) else None
             try:
-                saver(
+                self.storage.save_score(
                     self._to_domain_score_result(sl, weights, origin), source=sl.listing.source
                 )
             except Exception as exc:
@@ -1619,9 +1584,6 @@ class PipelineScheduler:
 
     def _held_alerts(self, r: RunResult) -> dict[ListingKey, _HeldAlert] | None:
         """Alerts earlier checks owed; ``None`` when they could not be read."""
-        getter = getattr(self.storage, "held_alerts", None)
-        if not callable(getter):
-            return {}
         try:
             return {
                 (row["source"], row["listing_id"]): _HeldAlert(
@@ -1629,7 +1591,7 @@ class PipelineScheduler:
                     old_price_eur=row.get("old_price_eur"),
                     held_since=row["held_since"],
                 )
-                for row in getter()
+                for row in self.storage.held_alerts()
             }
         except Exception as exc:  # defensive: then they stay as they are
             r.warnings.append(f"held alerts could not be read: {exc}")
@@ -1649,9 +1611,6 @@ class PipelineScheduler:
         scored, though, held alerts could not all be judged, and only those
         this check tried to send are replaced.
         """
-        save = getattr(self.storage, "replace_held_alerts", None)
-        if not callable(save):
-            return
         keep: dict[ListingKey, _HeldAlert] = {}
         if set(r.profiles_executed) != {p.name for p in self.config.active_profiles}:
             tried = {_key(c.listing) for c in attempted}
@@ -1668,7 +1627,7 @@ class PipelineScheduler:
         if keep == dict(held):
             return
         try:
-            save(
+            self.storage.replace_held_alerts(
                 {
                     "source": source,
                     "listing_id": listing_id,
@@ -1685,13 +1644,12 @@ class PipelineScheduler:
 
     def _digest_phase(self, r: RunResult) -> None:
         """Send the daily or weekly digest when its time has passed (``digest``)."""
-        get_meta = getattr(self.storage, "get_meta", None)
-        if r.dry_run or not callable(get_meta):
+        if r.dry_run:
             return
         cfg = self.config.notification
         now = self._now_fn()
         try:
-            raw = get_meta(digest.DUE_AFTER_KEY)
+            raw = self.storage.get_meta(digest.DUE_AFTER_KEY)
             due_after = datetime.fromisoformat(raw) if raw else None
         except Exception as exc:  # defensive: the next check tries again
             r.warnings.append(f"digest state could not be read: {exc}")
@@ -1741,11 +1699,8 @@ class PipelineScheduler:
         self._save_digest_time(r, digest.SENT_AT_KEY, now)
 
     def _save_digest_time(self, r: RunResult, key: str, when: datetime) -> None:
-        save = getattr(self.storage, "set_meta", None)
-        if not callable(save):
-            return
         try:
-            save(key, when.isoformat())
+            self.storage.set_meta(key, when.isoformat())
         except Exception as exc:  # defensive: at worst a digest is sent twice
             r.warnings.append(f"digest state not saved: {exc}")
 
@@ -1769,14 +1724,11 @@ class PipelineScheduler:
 
     def _already_notified(self, listing: Listing) -> bool:
         """Whether this ad, or an identical earlier one, was announced."""
-        check = getattr(self.storage, "was_notified", None)
-        if not callable(check):
-            return False
-        duplicates = getattr(self.storage, "find_duplicates", None)
+        check = self.storage.was_notified
         try:
             return check(listing.listing_id, source=listing.source) or any(
                 check(dup["listing_id"], source=dup["source"])
-                for dup in (duplicates(listing) if callable(duplicates) else [])
+                for dup in self.storage.find_duplicates(listing)
             )
         except Exception as exc:  # defensive
             log.warning("notification history check failed: %s", exc)
@@ -1784,27 +1736,21 @@ class PipelineScheduler:
 
     def _drop_alert_is_recent(self, listing: Listing) -> bool:
         """Whether a price drop of this listing was announced within the cooldown."""
-        history = getattr(self.storage, "notification_history", None)
-        if not callable(history):
-            return False
         since = self._now_fn() - timedelta(hours=self.config.notification.cooldown_hours)
         try:
             return any(
                 row["reason"] == "price_drop"
                 and row["source"] == listing.source
                 and datetime.fromisoformat(row["sent_at"]) > since
-                for row in history(listing.listing_id)
+                for row in self.storage.notification_history(listing.listing_id)
             )
         except Exception as exc:  # defensive
             log.warning("notification history check failed: %s", exc)
             return False
 
     def _log_notification(self, cand: NotificationCandidate) -> None:
-        writer = getattr(self.storage, "log_notification", None)
-        if not callable(writer):
-            return
         try:
-            writer(
+            self.storage.log_notification(
                 cand.listing.listing_id,
                 cand.profile_name,
                 "scheduler",
@@ -1826,24 +1772,22 @@ class PipelineScheduler:
             r.new_listings, r.price_drops, r.scored_count, r.excluded_count,
             len(r.notification_candidates), r.notifications_sent, len(r.errors),
         )
-        writer = getattr(self.storage, "log_run", None)
-        if callable(writer):
-            try:
-                writer(
-                    RunLogEntry(
-                        started_at=r.started_at,
-                        finished_at=r.finished_at,
-                        status=r.status,
-                        listings_fetched=r.raw_listings_fetched,
-                        listings_new=r.new_listings,
-                        price_changes=r.updated_listings,
-                        deals_above_threshold=r.deals_above_threshold,
-                        notifications_sent=r.notifications_sent,
-                        errors=r.errors + [f"warning: {w}" for w in r.warnings] + _parse_problems(r),
-                    )
+        try:
+            self.storage.log_run(
+                RunLogEntry(
+                    started_at=r.started_at,
+                    finished_at=r.finished_at,
+                    status=r.status,
+                    listings_fetched=r.raw_listings_fetched,
+                    listings_new=r.new_listings,
+                    price_changes=r.updated_listings,
+                    deals_above_threshold=r.deals_above_threshold,
+                    notifications_sent=r.notifications_sent,
+                    errors=r.errors + [f"warning: {w}" for w in r.warnings] + _parse_problems(r),
                 )
-            except Exception as exc:
-                r.warnings.append(f"run-log persistence failed: {exc}")
+            )
+        except Exception as exc:
+            r.warnings.append(f"run-log persistence failed: {exc}")
 
     @staticmethod
     def _new_run_id() -> str:
@@ -1923,5 +1867,5 @@ async def run_pipeline_once(
         scheduler = PipelineScheduler(cfg, storage, **scheduler_kwargs)
         return await scheduler.run_once()
     finally:
-        if owns_storage and hasattr(storage, "close"):
+        if owns_storage:
             storage.close()

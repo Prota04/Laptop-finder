@@ -1,7 +1,7 @@
 """Shared test doubles for Module 8 (Scheduler / Pipeline Orchestrator).
 
-No network, no real OLX, no disk DB unless a test opts
-into temporary SQLite via :class:`src.storage.database.Storage`.
+No network and no real OLX. Storage is the real
+:class:`src.storage.database.Storage` on a temporary database.
 """
 
 from __future__ import annotations
@@ -150,81 +150,6 @@ class RaisingScoreProviderFactory:
 
     def __call__(self) -> Any:
         raise ConnectionError("provider factory exploded")
-
-
-class DictStorage:
-    """In-memory storage fake covering the full scheduler-facing API."""
-
-    def __init__(self) -> None:
-        self.listings: dict[tuple[str, str], dict[str, Any]] = {}
-        self.scores: list[Any] = []
-        self.run_logs: list[Any] = []
-        self.notified: set[str] = set()
-        self.unalerted: set[tuple[str, str]] = set()
-        self.upsert_calls = 0
-
-    def upsert_listing(self, listing: Listing) -> str:
-        self.upsert_calls += 1
-        key = (listing.source, listing.listing_id)
-        row = {
-            "listing_id": listing.listing_id,
-            "source": listing.source,
-            "title": listing.title,
-            "price_bam": listing.price,
-            "currency": listing.currency,
-            "price_normalized": listing.price_normalized,
-            "total_price_normalized": listing.total_price_normalized,
-            "status": listing.status,
-            # full domain object so tests can inspect parser output end-to-end
-            "listing": listing,
-        }
-        outcome = "new" if key not in self.listings else "updated"
-        if outcome == "new":
-            self.unalerted.add(key)
-        self.listings[key] = row
-        return outcome
-
-    def unalerted_listings(self) -> set[tuple[str, str]]:
-        return set(self.unalerted)
-
-    def clear_unalerted(self, keys: Any) -> None:
-        self.unalerted -= set(keys)
-
-    def get_listing(self, listing_id: str, source: str | None = None) -> dict | None:
-        if source is not None:
-            return self.listings.get((source, listing_id))
-        for (s, lid), row in self.listings.items():
-            if lid == listing_id:
-                return row
-        return None
-
-    def mark_missing_inactive(
-        self, seen_ids: Any, source: str | None = None, *, not_seen_since: Any = None
-    ) -> int:
-        assert not_seen_since is None, "the fake keeps no timestamps"
-        seen = {(source, i) for i in seen_ids}
-        stale = [k for k in self.listings if k[0] == source and k not in seen]
-        for k in stale:
-            self.listings[k]["status"] = "inactive"
-        return len(stale)
-
-
-    def save_score(self, result: Any, source: str = "olx_ba") -> None:
-        self.scores.append(result)
-
-    def log_run(self, entry: Any) -> None:
-        self.run_logs.append(entry)
-
-    def was_notified(
-        self, listing_id: str, channel: str | None = None, source: str | None = None
-    ) -> bool:
-        return listing_id in self.notified
-
-    def log_notification(
-        self, listing_id: str, profile_name: str, channel: str,
-        score: float, price: float | None, reason: str = "new", source: str | None = None,
-    ) -> None:
-        self.notified.add(listing_id)
 
 
 class RecordingNotifier:
