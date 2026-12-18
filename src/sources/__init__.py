@@ -1,8 +1,7 @@
 """Source adapters package (multi-source refactor).
 
 Concrete marketplace adapters live here and subclass
-:class:`src.sources.base.BaseSourceAdapter`. The legacy single-marketplace
-scaffold remains at ``src/adapters/olx_adapter.py`` until it is migrated.
+:class:`src.sources.base.BaseSourceAdapter`.
 """
 
 from src.sources.base import (

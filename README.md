@@ -786,7 +786,7 @@ storage uses `tmp_path` SQLite databases, and schedulers use fake clocks.
 │   └── update_benchmarks.py    # Rebuild data/benchmarks.json from PassMark's lists
 ├── src/
 │   ├── config.py               # Pydantic config loading/validation
-│   ├── models/                 # Domain models (listing, profile, score)
+│   ├── models/domain.py        # Pydantic domain models (listing, specs, scores, run log)
 │   ├── sources/                # BaseSourceAdapter ABC, OLX adapter + page decoder, makers' spec catalogs
 │   ├── services/
 │   │   ├── scheduler.py        # PipelineScheduler, ADAPTER_REGISTRY, APScheduler loop
@@ -803,11 +803,9 @@ storage uses `tmp_path` SQLite databases, and schedulers use fake clocks.
 │   │   ├── market_price.py     # What ads with the same hardware ask (the price score's market side)
 │   │   ├── profile_presets.py  # Premade profiles + the "help me choose" survey
 │   │   ├── notification_service.py        # Console alerts + dedupe
-│   │   ├── digest.py           # When the daily/weekly deal digest is due, and its deals
-│   │   └── notifier.py
+│   │   └── digest.py           # When the daily/weekly deal digest is due, and its deals
 │   ├── storage/database.py     # Storage facade, schema v6 + migrations
 │   ├── utils/                  # formatters, logger, rate_limit, places (BiH cities)
-│   ├── api/                    # JSON API scaffolding
 │   └── web/                    # FastAPI dashboard (Module 10)
 │       ├── app.py              # create_app(storage, config) factory
 │       ├── deal_queries.py     # Dashboard SQL
