@@ -1,7 +1,7 @@
 """Unit tests for Module 8: Scheduler / Pipeline Orchestrator (PRD §21.7).
 
-Fully offline: fake adapters, in-memory DictStorage or temporary SQLite,
-and fake notifiers. No network, no real OLX, no persistent DB.
+Fully offline: fake adapters, a temporary SQLite database and fake
+notifiers. No network, no real OLX, no persistent DB.
 """
 
 from __future__ import annotations
@@ -29,7 +29,6 @@ from src.storage.database import Storage
 from src.sources.olx_adapter import OlxAdapter
 
 from tests.fakes.scheduler_fakes import (
-    DictStorage,
     FailingNotifier,
     FakeAdapter,
     RaisingScoreProviderFactory,
@@ -119,6 +118,12 @@ def scheduler_for(cfg: AppConfig, storage, *, adapters=None, notifier=None,
     )
 
 
+@pytest.fixture()
+def db(tmp_path):
+    with Storage(tmp_path / "deals.db") as storage:
+        yield storage
+
+
 def provider_map(cpus: dict[str, float | None], gpus: dict[str, float | None] | None = None):
     class _P:
         def get_cpu_score(self, name: str):
@@ -134,11 +139,10 @@ def provider_map(cpus: dict[str, float | None], gpus: dict[str, float | None] | 
 
 
 @pytest.mark.asyncio
-async def test_successful_run_counts(base_config_dict):
+async def test_successful_run_counts(base_config_dict, db):
     cfg = make_app_cfg(base_config_dict)
-    storage = DictStorage()
     adapters = {"olx_ba": FakeAdapter(listings=two_raw())}
-    sched = scheduler_for(cfg, storage, adapters=adapters,
+    sched = scheduler_for(cfg, db, adapters=adapters,
                           score_provider_factory=provider_map({"intel core i5-8350u": 65.0}))
 
     result = await sched.run_once()
@@ -159,19 +163,18 @@ async def test_successful_run_counts(base_config_dict):
     assert result.profile_results[0].mode == "best_value"
     assert result.started_at <= result.finished_at
     assert result.duration_seconds is not None and result.duration_seconds >= 0
-    # storage saw both saves + a persisted run log
-    assert storage.upsert_calls == 2
-    assert len(storage.run_logs) == 1
+    # both ads saved, and the run logged
+    assert db.count_active_listings() == 2
+    assert len(db.recent_runs()) == 1
 
 
 @pytest.mark.asyncio
-async def test_unknown_source_output_key_is_kept(base_config_dict):
+async def test_unknown_source_output_key_is_kept(base_config_dict, db):
     """Adapter reporting an unknown source name still parses via its config."""
     cfg = make_app_cfg(base_config_dict)
-    storage = DictStorage()
     ad = FakeAdapter(listings=[make_raw_listing("L9", "HP EliteBook", 600)])
     ad.get_source_name = lambda: "mystery_site"  # type: ignore[method-assign]
-    sched = scheduler_for(cfg, storage, adapters={"olx_ba": ad})
+    sched = scheduler_for(cfg, db, adapters={"olx_ba": ad})
     result = await sched.run_once()
     assert result.parsed_listings == 1  # fell back to parser defaults, no crash
 
@@ -182,11 +185,10 @@ async def test_unknown_source_output_key_is_kept(base_config_dict):
 
 
 @pytest.mark.asyncio
-async def test_disabled_source_is_skipped_not_fetched(base_config_dict):
+async def test_disabled_source_is_skipped_not_fetched(base_config_dict, db):
     cfg = make_app_cfg(base_config_dict, sources=[sc("olx_ba"), sc("ekupi_ba", adapter_type="ekupi", enabled=False)])
-    storage = DictStorage()
     ekupi = FakeAdapter(listings=[make_raw_listing("E1", "Ekupi Laptop", 500)])
-    sched = scheduler_for(cfg, storage, adapters={"olx_ba": FakeAdapter(listings=two_raw()), "ekupi_ba": ekupi})
+    sched = scheduler_for(cfg, db, adapters={"olx_ba": FakeAdapter(listings=two_raw()), "ekupi_ba": ekupi})
 
     result = await sched.run_once()
 
@@ -202,17 +204,16 @@ async def test_disabled_source_is_skipped_not_fetched(base_config_dict):
 
 
 @pytest.mark.asyncio
-async def test_unknown_adapter_type_records_error_and_continues(base_config_dict):
+async def test_unknown_adapter_type_records_error_and_continues(base_config_dict, db):
     """SourceConfig.adapter_type is a Literal whitelist, so an unknown *string*
     like "zipray" cannot even be constructed. The realistic runtime failure is
     a whitelisted type whose class is missing from the registry (e.g. "ekupi"
     before Module 12 ships it): the default factory raises LookupError, the
     scheduler records the error, isolates the source and finishes the run."""
     cfg = make_app_cfg(base_config_dict, sources=[sc("weird_site", adapter_type="ekupi")])
-    storage = DictStorage()
     sched = PipelineScheduler(
         cfg,
-        storage,
+        db,
         adapter_factory=make_default_adapter_factory(),  # registry knows only "olx"
         now_fn=lambda: NOW,
     )
@@ -252,15 +253,14 @@ def _mk_sc(adapter_type: str) -> SourceConfig:
 
 
 @pytest.mark.asyncio
-async def test_one_source_failure_does_not_block_another(base_config_dict):
+async def test_one_source_failure_does_not_block_another(base_config_dict, db):
     cfg = make_app_cfg(
         base_config_dict,
         sources=[sc("olx_ba"), sc("laptopi_ba", adapter_type="laptopi")],
     )
-    storage = DictStorage()
     boom = FakeAdapter(raise_on_fetch=ConnectionError("connection reset"))
     sched = scheduler_for(
-        cfg, storage,
+        cfg, db,
         adapters={"olx_ba": FakeAdapter(listings=two_raw()), "laptopi_ba": boom},
         score_provider_factory=provider_map({"intel core i5-8350u": 65.0}),
     )
@@ -276,12 +276,11 @@ async def test_one_source_failure_does_not_block_another(base_config_dict):
 
 
 @pytest.mark.asyncio
-async def test_blocked_partial_result_surfaces_warning(base_config_dict):
+async def test_blocked_partial_result_surfaces_warning(base_config_dict, db):
     cfg = make_app_cfg(base_config_dict)
-    storage = DictStorage()
     ad = FakeAdapter(listings=[make_raw_listing("L1", "Aspire 5", 650)],
                      blocked=True, errors=["rate limit hit on page 2"])
-    sched = scheduler_for(cfg, storage, adapters={"olx_ba": ad})
+    sched = scheduler_for(cfg, db, adapters={"olx_ba": ad})
     result = await sched.run_once()
     assert any("rate limit hit on page 2" in w for w in result.warnings)
     assert any("blocked" in w for w in result.warnings)
@@ -294,13 +293,12 @@ async def test_blocked_partial_result_surfaces_warning(base_config_dict):
 
 
 @pytest.mark.asyncio
-async def test_invalid_raw_listing_recorded_not_fatal(base_config_dict):
+async def test_invalid_raw_listing_recorded_not_fatal(base_config_dict, db):
     cfg = make_app_cfg(base_config_dict)
-    storage = DictStorage()
     bad = make_raw_listing("", "Office chair ergonomic", 50, cpu="", ram_gb=0,
                            storage_gb=0, storage_type=None)  # missing listing_id
     good = make_raw_listing("L2", "ThinkPad T480", 700)
-    sched = scheduler_for(cfg, storage, adapters={"olx_ba": FakeAdapter(listings=[bad, good])})
+    sched = scheduler_for(cfg, db, adapters={"olx_ba": FakeAdapter(listings=[bad, good])})
 
     result = await sched.run_once()
 
@@ -313,19 +311,18 @@ async def test_invalid_raw_listing_recorded_not_fatal(base_config_dict):
 
 
 @pytest.mark.asyncio
-async def test_accessory_title_is_parsed_but_flagged_and_never_notified(base_config_dict):
+async def test_accessory_title_is_parsed_but_flagged_and_never_notified(base_config_dict, db):
     """The parser keeps accessory ads (warning + is_accessory flag) rather than
     dropping them; the scheduler must at least never treat one as a deal."""
     cfg = make_app_cfg(base_config_dict, notification={"minimum_score": 0.0})
-    storage = DictStorage()
     acc = make_raw_listing("A1", "Laptop baterij nova", 50, cpu="", ram_gb=0, storage_gb=0)
-    sched = scheduler_for(cfg, storage, adapters={"olx_ba": FakeAdapter(listings=[acc])},
+    sched = scheduler_for(cfg, db, adapters={"olx_ba": FakeAdapter(listings=[acc])},
                           notifier=RecordingNotifier())
 
     result = await sched.run_once()
 
     assert result.parsed_listings == 1
-    stored = storage.listings[("olx_ba", "A1")]["listing"]
+    (stored,) = db.all_listings()
     assert stored.is_accessory_or_parts is True
     assert any("accessory" in w for w in stored.parse_warnings)
     assert result.notification_candidates == []  # low-value junk never alerts
@@ -337,35 +334,35 @@ async def test_accessory_title_is_parsed_but_flagged_and_never_notified(base_con
 
 
 @pytest.mark.asyncio
-async def test_second_run_creates_no_duplicates(base_config_dict):
+async def test_second_run_creates_no_duplicates(base_config_dict, db):
     cfg = make_app_cfg(base_config_dict)
-    storage = DictStorage()
     listings = two_raw()
-    sched = scheduler_for(cfg, storage, adapters={"olx_ba": FakeAdapter(listings=listings)})
+    sched = scheduler_for(cfg, db, adapters={"olx_ba": FakeAdapter(listings=listings)})
 
     r1 = await sched.run_once()
     r2 = await sched.run_once()
 
     assert r1.new_listings == 2
     assert r2.new_listings == 0
-    assert r2.updated_listings == 2
+    assert r2.updated_listings == 0  # the same prices: nothing changed
     assert r2.price_drops == 0
-    assert len(storage.listings) == 2  # composite (source, id) — no dupes
+    assert len(db.all_listings()) == 2  # composite (source, id) — no dupes
 
 
 @pytest.mark.asyncio
-async def test_same_id_different_source_is_not_a_duplicate(base_config_dict):
+async def test_same_id_different_source_is_not_a_duplicate(base_config_dict, db):
     cfg = make_app_cfg(base_config_dict,
                        sources=[sc("olx_ba"), sc("laptopi_ba", adapter_type="laptopi")])
-    storage = DictStorage()
     a = FakeAdapter(listings=[make_raw_listing("SHARED", "ThinkPad", 700, source="olx_ba")])
     b = FakeAdapter(listings=[make_raw_listing("SHARED", "ThinkPad", 700, source="laptopi_ba")])
-    sched = scheduler_for(cfg, storage, adapters={"olx_ba": a, "laptopi_ba": b})
+    sched = scheduler_for(cfg, db, adapters={"olx_ba": a, "laptopi_ba": b})
 
     result = await sched.run_once()
 
     assert result.new_listings == 2
-    assert set(storage.listings.keys()) == {("olx_ba", "SHARED"), ("laptopi_ba", "SHARED")}
+    assert {(l.source, l.listing_id) for l in db.all_listings()} == {
+        ("olx_ba", "SHARED"), ("laptopi_ba", "SHARED"),
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -374,17 +371,16 @@ async def test_same_id_different_source_is_not_a_duplicate(base_config_dict):
 
 
 @pytest.mark.asyncio
-async def test_price_drop_detected_across_runs(base_config_dict):
+async def test_price_drop_detected_across_runs(base_config_dict, db):
     cfg = make_app_cfg(base_config_dict)
-    storage = DictStorage()
     expensive = [make_raw_listing("L1", "ThinkPad T480", 1000)]
-    sched = scheduler_for(cfg, storage, adapters={"olx_ba": FakeAdapter(listings=expensive)})
+    sched = scheduler_for(cfg, db, adapters={"olx_ba": FakeAdapter(listings=expensive)})
 
     r1 = await sched.run_once()
     assert r1.new_listings == 1
 
     cheaper = [make_raw_listing("L1", "ThinkPad T480", 800)]
-    sched2 = scheduler_for(cfg, storage, adapters={"olx_ba": FakeAdapter(listings=cheaper)})
+    sched2 = scheduler_for(cfg, db, adapters={"olx_ba": FakeAdapter(listings=cheaper)})
     r2 = await sched2.run_once()
 
     assert r2.new_listings == 0
@@ -396,28 +392,26 @@ async def test_price_drop_detected_across_runs(base_config_dict):
 
 
 @pytest.mark.asyncio
-async def test_small_bump_is_not_a_drop(base_config_dict):
+async def test_small_bump_is_not_a_drop(base_config_dict, db):
     cfg = make_app_cfg(base_config_dict)
-    storage = DictStorage()
-    s1 = scheduler_for(cfg, storage, adapters={"olx_ba": FakeAdapter(listings=[make_raw_listing("L1", "T480", 1000)])})
+    s1 = scheduler_for(cfg, db, adapters={"olx_ba": FakeAdapter(listings=[make_raw_listing("L1", "T480", 1000)])})
     await s1.run_once()
-    s2 = scheduler_for(cfg, storage, adapters={"olx_ba": FakeAdapter(listings=[make_raw_listing("L1", "T480", 1050)])})
+    s2 = scheduler_for(cfg, db, adapters={"olx_ba": FakeAdapter(listings=[make_raw_listing("L1", "T480", 1050)])})
     r2 = await s2.run_once()
     assert r2.price_drops == 0
     assert r2.updated_listings == 1
 
 
 @pytest.mark.asyncio
-async def test_cross_currency_raw_fallback_is_unsafe_and_skipped(base_config_dict):
+async def test_cross_currency_raw_fallback_is_unsafe_and_skipped(base_config_dict, db):
     """Stored EUR price vs new BAM raw price without normalization => no drop."""
     cfg = make_app_cfg(base_config_dict)
-    storage = DictStorage()
-    # seed storage directly: EUR listing, normalized unavailable afterwards
+    # seed the database directly: EUR listing, normalized unavailable afterwards
     eur = make_listing("CX1", price=1000.0, currency="EUR", price_normalized=1000.0)
-    storage.upsert_listing(eur)
+    db.upsert_listing(eur)
     # second observation: same id but currency changed and NO normalized price
     bam = make_listing("CX1", price=1900.0, currency="BAM", price_normalized=None)
-    sched = scheduler_for(cfg, storage)
+    sched = scheduler_for(cfg, db)
     r = await sched._run_guarded(dry_run=True, run_id="t")  # noqa: F841 (see below)
     # direct unit-level check of the comparison policy instead of full pipeline:
     old = sched._previous_effective_eur(bam)
@@ -433,14 +427,13 @@ async def test_cross_currency_raw_fallback_is_unsafe_and_skipped(base_config_dic
 
 
 @pytest.mark.asyncio
-async def test_missing_listings_marked_inactive(base_config_dict):
+async def test_missing_listings_marked_inactive(base_config_dict, db):
     cfg = make_app_cfg(base_config_dict)
-    storage = DictStorage()
-    storage.upsert_listing(make_listing("GONE", title="Sold laptop"))
-    sched = scheduler_for(cfg, storage, adapters={"olx_ba": FakeAdapter(listings=two_raw())})
+    db.upsert_listing(make_listing("GONE", title="Sold laptop"))
+    sched = scheduler_for(cfg, db, adapters={"olx_ba": FakeAdapter(listings=two_raw())})
     result = await sched.run_once()
     assert result.inactive_marked == 1
-    assert storage.listings[("olx_ba", "GONE")]["status"] == "inactive"
+    assert db.get_listing("GONE", "olx_ba")["status"] == "expired"
 
 
 # --------------------------------------------------------------------------- #
@@ -449,10 +442,10 @@ async def test_missing_listings_marked_inactive(base_config_dict):
 
 
 @pytest.mark.asyncio
-async def test_a_check_scores_hardware_from_the_benchmark_table(base_config_dict):
+async def test_a_check_scores_hardware_from_the_benchmark_table(base_config_dict, db):
     from src.services.hardware_benchmarks import benchmark_score
 
-    sched = scheduler_for(make_app_cfg(base_config_dict), DictStorage(),
+    sched = scheduler_for(make_app_cfg(base_config_dict), db,
                           adapters={"olx_ba": FakeAdapter(listings=two_raw())})
     result = await sched.run_once()
     scored = {sl.listing.listing_id: sl for pr in result.profile_results for sl in pr.scored}
@@ -478,10 +471,9 @@ def test_the_table_provider_says_where_scores_come_from():
 
 
 @pytest.mark.asyncio
-async def test_score_provider_factory_failure_degrades_to_none(base_config_dict):
+async def test_score_provider_factory_failure_degrades_to_none(base_config_dict, db):
     cfg = make_app_cfg(base_config_dict)
-    storage = DictStorage()
-    sched = scheduler_for(cfg, storage,
+    sched = scheduler_for(cfg, db,
                           adapters={"olx_ba": FakeAdapter(listings=two_raw())},
                           score_provider_factory=RaisingScoreProviderFactory())
     result = await sched.run_once()
@@ -500,7 +492,7 @@ def _price_reasons(result) -> dict[str, str]:
 
 
 @pytest.mark.asyncio
-async def test_a_check_judges_prices_against_its_own_ads(base_config_dict, monkeypatch):
+async def test_a_check_judges_prices_against_its_own_ads(base_config_dict, monkeypatch, db):
     from tests.unit.test_market_price import FixedMarket
 
     learnt_from: list[list[str]] = []
@@ -510,7 +502,7 @@ async def test_a_check_judges_prices_against_its_own_ads(base_config_dict, monke
         return FixedMarket(ratio=0.5)
 
     monkeypatch.setattr("src.services.scheduler.market_prices", fake_fit)
-    sched = scheduler_for(make_app_cfg(base_config_dict), DictStorage(),
+    sched = scheduler_for(make_app_cfg(base_config_dict), db,
                           adapters={"olx_ba": FakeAdapter(listings=two_raw())})
     result = await sched.run_once()
     assert learnt_from == [["L1", "L2"]]  # once per check, from every ad, for all profiles
@@ -519,12 +511,12 @@ async def test_a_check_judges_prices_against_its_own_ads(base_config_dict, monke
 
 
 @pytest.mark.asyncio
-async def test_when_the_market_cannot_be_worked_out_the_budget_judges(base_config_dict, monkeypatch):
+async def test_when_the_market_cannot_be_worked_out_the_budget_judges(base_config_dict, monkeypatch, db):
     def broken(listings, provider):
         raise RuntimeError("fit broke")
 
     monkeypatch.setattr("src.services.scheduler.market_prices", broken)
-    sched = scheduler_for(make_app_cfg(base_config_dict), DictStorage(),
+    sched = scheduler_for(make_app_cfg(base_config_dict), db,
                           adapters={"olx_ba": FakeAdapter(listings=two_raw())})
     result = await sched.run_once()
     assert result.scored_count == 2
@@ -533,8 +525,8 @@ async def test_when_the_market_cannot_be_worked_out_the_budget_judges(base_confi
 
 
 @pytest.mark.asyncio
-async def test_with_too_few_ads_the_budget_judges(base_config_dict):
-    sched = scheduler_for(make_app_cfg(base_config_dict), DictStorage(),
+async def test_with_too_few_ads_the_budget_judges(base_config_dict, db):
+    sched = scheduler_for(make_app_cfg(base_config_dict), db,
                           adapters={"olx_ba": FakeAdapter(listings=two_raw())})
     result = await sched.run_once()
     assert result.scored_count == 2
@@ -548,13 +540,12 @@ async def test_with_too_few_ads_the_budget_judges(base_config_dict):
 
 
 @pytest.mark.asyncio
-async def test_new_high_score_produces_candidate_low_score_does_not(base_config_dict):
+async def test_new_high_score_produces_candidate_low_score_does_not(base_config_dict, db):
     cfg = make_app_cfg(base_config_dict)
-    storage = DictStorage()
     hot = make_raw_listing("HOT", "ThinkPad T480", 600)          # cheap -> high score
     cold = make_raw_listing("COLD", "ThinkPad T480", 890)         # near cap -> lower score
     notifier = RecordingNotifier()
-    sched = scheduler_for(cfg, storage,
+    sched = scheduler_for(cfg, db,
                           adapters={"olx_ba": FakeAdapter(listings=[hot, cold])},
                           notifier=notifier,
                           score_provider_factory=provider_map({"intel core i5-8350u": 65.0}))
@@ -575,14 +566,13 @@ async def test_new_high_score_produces_candidate_low_score_does_not(base_config_
     # sent because notifier provided and not dry-run
     assert result.notifications_sent == len(result.notification_candidates)
     assert notifier.calls == result.notifications_sent
-    assert "HOT" in storage.notified  # history logged
+    assert db.was_notified("HOT")  # history logged
 
 
 @pytest.mark.asyncio
-async def test_threshold_from_notification_config_is_used(base_config_dict):
+async def test_threshold_from_notification_config_is_used(base_config_dict, db):
     cfg = make_app_cfg(base_config_dict, notification={"minimum_score": 99.0})
-    storage = DictStorage()
-    sched = scheduler_for(cfg, storage,
+    sched = scheduler_for(cfg, db,
                           adapters={"olx_ba": FakeAdapter(listings=[make_raw_listing("L1", "T480", 600)])},
                           score_provider_factory=provider_map({"intel core i5-8350u": 65.0}))
     result = await sched.run_once()
@@ -590,11 +580,10 @@ async def test_threshold_from_notification_config_is_used(base_config_dict):
 
 
 @pytest.mark.asyncio
-async def test_per_profile_threshold_when_present(base_config_dict):
+async def test_per_profile_threshold_when_present(base_config_dict, db):
     prof = profile_dict(notify_min_score=90.0)
     cfg = make_app_cfg(base_config_dict, profiles=[prof])
-    storage = DictStorage()
-    sched = scheduler_for(cfg, storage,
+    sched = scheduler_for(cfg, db,
                           adapters={"olx_ba": FakeAdapter(listings=[make_raw_listing("L1", "T480", 600)])},
                           score_provider_factory=provider_map({"intel core i5-8350u": 65.0}))
     result = await sched.run_once()
@@ -608,11 +597,10 @@ async def test_per_profile_threshold_when_present(base_config_dict):
 
 
 @pytest.mark.asyncio
-async def test_dry_run_builds_candidates_but_sends_nothing(base_config_dict):
+async def test_dry_run_builds_candidates_but_sends_nothing(base_config_dict, db):
     cfg = make_app_cfg(base_config_dict)
-    storage = DictStorage()
     notifier = RecordingNotifier()
-    sched = scheduler_for(cfg, storage,
+    sched = scheduler_for(cfg, db,
                           adapters={"olx_ba": FakeAdapter(listings=[make_raw_listing("L1", "T480", 600)])},
                           notifier=notifier,
                           score_provider_factory=provider_map({"intel core i5-8350u": 65.0}))
@@ -623,7 +611,7 @@ async def test_dry_run_builds_candidates_but_sends_nothing(base_config_dict):
     assert len(result.notification_candidates) >= 1
     assert notifier.calls == 0
     assert result.notifications_sent == 0
-    assert storage.notified == set()
+    assert not db.was_notified("L1")
     # everything else still happened
     assert result.new_listings == 1
     assert result.scored_count == 1
@@ -635,10 +623,9 @@ async def test_dry_run_builds_candidates_but_sends_nothing(base_config_dict):
 
 
 @pytest.mark.asyncio
-async def test_notifier_failure_recorded_run_completes(base_config_dict):
+async def test_notifier_failure_recorded_run_completes(base_config_dict, db):
     cfg = make_app_cfg(base_config_dict)
-    storage = DictStorage()
-    sched = scheduler_for(cfg, storage,
+    sched = scheduler_for(cfg, db,
                           adapters={"olx_ba": FakeAdapter(listings=[make_raw_listing("L1", "T480", 600)])},
                           notifier=FailingNotifier(),
                           score_provider_factory=provider_map({"intel core i5-8350u": 65.0}))
@@ -653,10 +640,9 @@ async def test_notifier_failure_recorded_run_completes(base_config_dict):
 
 
 @pytest.mark.asyncio
-async def test_no_notifier_yields_warning(base_config_dict):
+async def test_no_notifier_yields_warning(base_config_dict, db):
     cfg = make_app_cfg(base_config_dict)
-    storage = DictStorage()
-    sched = scheduler_for(cfg, storage,
+    sched = scheduler_for(cfg, db,
                           adapters={"olx_ba": FakeAdapter(listings=[make_raw_listing("L1", "T480", 600)])},
                           score_provider_factory=provider_map({"intel core i5-8350u": 65.0}))
     result = await sched.run_once()
@@ -670,10 +656,9 @@ async def test_no_notifier_yields_warning(base_config_dict):
 
 
 @pytest.mark.asyncio
-async def test_overlapping_run_is_skipped(base_config_dict):
+async def test_overlapping_run_is_skipped(base_config_dict, db):
     cfg = make_app_cfg(base_config_dict)
-    storage = DictStorage()
-    sched = scheduler_for(cfg, storage, adapters={"olx_ba": FakeAdapter(listings=two_raw())})
+    sched = scheduler_for(cfg, db, adapters={"olx_ba": FakeAdapter(listings=two_raw())})
 
     started = asyncio.Event()
     release = asyncio.Event()
@@ -700,10 +685,9 @@ async def test_overlapping_run_is_skipped(base_config_dict):
 
 
 @pytest.mark.asyncio
-async def test_sequential_runs_after_completion_are_allowed(base_config_dict):
+async def test_sequential_runs_after_completion_are_allowed(base_config_dict, db):
     cfg = make_app_cfg(base_config_dict)
-    storage = DictStorage()
-    sched = scheduler_for(cfg, storage, adapters={"olx_ba": FakeAdapter(listings=two_raw())})
+    sched = scheduler_for(cfg, db, adapters={"olx_ba": FakeAdapter(listings=two_raw())})
     r1 = await sched.run_once()
     r2 = await sched.run_once()
     assert r1.status != "skipped"
@@ -745,21 +729,17 @@ async def test_sqlite_integration_scores_history_and_run_log(base_config_dict, t
 
 
 @pytest.mark.asyncio
-async def test_storage_without_score_history_reports_gap(base_config_dict):
-    cfg = make_app_cfg(base_config_dict)
+async def test_a_storage_failure_is_reported_not_skipped(base_config_dict, db, monkeypatch):
+    def broken(*a, **k):
+        raise AttributeError("'Storage' object has no attribute 'save_score'")
 
-    class NoHistory(DictStorage):
-        """Storage variant that does not implement score history at all."""
-
-        save_score = None  # getattr() -> None -> scheduler must report the gap
-
-    storage2 = NoHistory()
-    sched = scheduler_for(cfg, storage2,
+    monkeypatch.setattr(db, "save_score", broken)
+    sched = scheduler_for(make_app_cfg(base_config_dict), db,
                           adapters={"olx_ba": FakeAdapter(listings=[make_raw_listing("L1", "T480", 600)])},
                           score_provider_factory=provider_map({"intel core i5-8350u": 65.0}))
     result = await sched.run_once()
-    assert any("score-history" in w for w in result.warnings)
-    assert result.scored_count == 1  # results kept in RunResult despite gap
+    assert any("score history save failed for olx_ba:L1" in w for w in result.warnings)
+    assert result.scored_count == 1  # results kept in RunResult all the same
 
 
 # --------------------------------------------------------------------------- #
@@ -768,10 +748,9 @@ async def test_storage_without_score_history_reports_gap(base_config_dict):
 
 
 @pytest.mark.asyncio
-async def test_structured_logging_emitted(base_config_dict, caplog):
+async def test_structured_logging_emitted(base_config_dict, caplog, db):
     cfg = make_app_cfg(base_config_dict)
-    storage = DictStorage()
-    sched = scheduler_for(cfg, storage, adapters={"olx_ba": FakeAdapter(listings=two_raw())})
+    sched = scheduler_for(cfg, db, adapters={"olx_ba": FakeAdapter(listings=two_raw())})
     with caplog.at_level(logging.INFO, logger="src.services.scheduler"):
         await sched.run_once()
     messages = [rec.getMessage() for rec in caplog.records]
@@ -780,11 +759,10 @@ async def test_structured_logging_emitted(base_config_dict, caplog):
 
 
 @pytest.mark.asyncio
-async def test_run_pipeline_once_manual_trigger_with_injected_deps(base_config_dict):
+async def test_run_pipeline_once_manual_trigger_with_injected_deps(base_config_dict, db):
     from src.services.scheduler import run_pipeline_once
 
     cfg = make_app_cfg(base_config_dict)
-    storage = DictStorage()
     sched_ref: list[PipelineScheduler] = []
 
     class Spy(PipelineScheduler):
@@ -797,7 +775,7 @@ async def test_run_pipeline_once_manual_trigger_with_injected_deps(base_config_d
     sched_mod.PipelineScheduler = Spy  # type: ignore
     try:
         result = await run_pipeline_once(
-            cfg, storage,
+            cfg, db,
             adapter_factory=adapter_map_factory({"olx_ba": FakeAdapter(listings=two_raw())}),
         )
     finally:
@@ -835,12 +813,6 @@ def sqlite_scheduler(cfg, db, listings, *, notifier=None, now=NOW, **fake) -> Pi
         notifier=notifier,
         now_fn=lambda: now,
     )
-
-
-@pytest.fixture()
-def db(tmp_path):
-    with Storage(tmp_path / "deals.db") as storage:
-        yield storage
 
 
 @pytest.mark.asyncio
@@ -1217,18 +1189,19 @@ async def test_listing_below_one_profiles_threshold_can_pass_anothers(base_confi
 
 
 @pytest.mark.asyncio
-async def test_minimum_hardware_score_is_respected(base_config_dict):
+async def test_minimum_hardware_score_is_respected(base_config_dict, tmp_path):
     for minimum, expected in ((60.0, 1), (70.0, 0)):
         cfg = make_app_cfg(
             base_config_dict,
             notification={"minimum_score": 0.0, "minimum_cpu_score": minimum},
         )
-        result = await scheduler_for(
-            cfg, DictStorage(),
-            adapters={"olx_ba": FakeAdapter(listings=[make_raw_listing("L1", "T480", 600)])},
-            notifier=RecordingNotifier(),
-            score_provider_factory=provider_map({"intel core i5-8350u": 65.0}),
-        ).run_once()
+        with Storage(tmp_path / f"deals-{minimum:.0f}.db") as db:
+            result = await scheduler_for(
+                cfg, db,
+                adapters={"olx_ba": FakeAdapter(listings=[make_raw_listing("L1", "T480", 600)])},
+                notifier=RecordingNotifier(),
+                score_provider_factory=provider_map({"intel core i5-8350u": 65.0}),
+            ).run_once()
         assert len(result.notification_candidates) == expected
 
 
@@ -1406,10 +1379,10 @@ async def test_earlier_listings_are_scored_again(base_config_dict, db):
 
 
 @pytest.mark.asyncio
-async def test_profile_mode_is_used(base_config_dict):
+async def test_profile_mode_is_used(base_config_dict, db):
     cfg = make_app_cfg(base_config_dict, profiles=[profile_dict(mode="cheapest_acceptable")])
     result = await scheduler_for(
-        cfg, DictStorage(), adapters={"olx_ba": FakeAdapter(listings=two_raw())}
+        cfg, db, adapters={"olx_ba": FakeAdapter(listings=two_raw())}
     ).run_once()
     assert result.profile_results[0].mode == "cheapest_acceptable"
 
@@ -1425,7 +1398,7 @@ async def test_stored_weights_are_the_profiles_own(base_config_dict, db):
 
 
 @pytest.mark.asyncio
-async def test_adapters_are_closed(base_config_dict):
+async def test_adapters_are_closed(base_config_dict, db):
     closed = []
 
     class Closing(FakeAdapter):
@@ -1434,27 +1407,26 @@ async def test_adapters_are_closed(base_config_dict):
 
     for adapter in (Closing(listings=two_raw()), Closing(raise_on_fetch=RuntimeError("x"))):
         await scheduler_for(
-            make_app_cfg(base_config_dict), DictStorage(), adapters={"olx_ba": adapter}
+            make_app_cfg(base_config_dict), db, adapters={"olx_ba": adapter}
         ).run_once()
     assert closed == [True, True]
 
 
 @pytest.mark.asyncio
-async def test_loop_starts_at_once_and_follows_the_interval(base_config_dict):
+async def test_loop_starts_at_once_and_follows_the_interval(base_config_dict, db):
     from src.services.scheduler import LOOP_JOB_ID, start_loop
 
-    storage = DictStorage()
     sched = scheduler_for(
-        make_app_cfg(base_config_dict), storage,
+        make_app_cfg(base_config_dict), db,
         adapters={"olx_ba": FakeAdapter(listings=two_raw())},
     )
     loop = start_loop(sched)
     try:
         for _ in range(100):
-            if storage.run_logs:
+            if db.recent_runs():
                 break
             await asyncio.sleep(0.02)
-        assert len(storage.run_logs) == 1
+        assert len(db.recent_runs()) == 1
 
         sched.update_config(make_app_cfg({**base_config_dict, "check_interval_minutes": 45}))
         assert loop.get_job(LOOP_JOB_ID).trigger.interval == timedelta(minutes=45)
