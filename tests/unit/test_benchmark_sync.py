@@ -11,6 +11,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+import httpx
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -164,16 +165,27 @@ class TestWriting:
 
 
 class TestFetching:
-    class Session:
-        def __init__(self, status):
-            self.status = status
-
-        def get(self, url, timeout):
-            return type("Response", (), {"status_code": self.status, "text": "<html></html>"})()
+    @staticmethod
+    def client(answer):
+        return httpx.Client(transport=httpx.MockTransport(answer))
 
     def test_an_error_status_is_not_retried(self):
+        asked = []
+
+        def forbidden(request):
+            asked.append(request.url)
+            return httpx.Response(403)
+
         with pytest.raises(sync.SyncError, match="HTTP 403"):
-            sync.fetch("https://example.invalid/cpu-list/all", self.Session(403))
+            sync.fetch("https://example.invalid/cpu-list/all", self.client(forbidden))
+        assert len(asked) == 1
+
+    def test_an_unreachable_site_is_a_sync_error(self):
+        def down(request):
+            raise httpx.ConnectError("connection refused", request=request)
+
+        with pytest.raises(sync.SyncError, match="could not reach"):
+            sync.fetch("https://example.invalid/cpu-list/all", self.client(down))
 
     def test_the_user_agent_names_the_app(self):
         assert sync.USER_AGENT.startswith("OLX-Laptop-Deal-Tracker/")

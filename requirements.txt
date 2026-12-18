@@ -8,13 +8,11 @@ uvicorn[standard]==0.54.0
 # --- Scheduling (APScheduler for scheduling) ---
 APScheduler==3.11.3
 
-# --- HTTP fetching (Requests or HTTPX for fetching) ---
-requests==2.34.2
+# --- HTTP fetching ---
 httpx==0.28.1
 
-# --- HTML parsing (BeautifulSoup if necessary; lxml parser backend) ---
+# --- HTML parsing (BeautifulSoup with Python's built-in html.parser) ---
 beautifulsoup4==4.15.0
-lxml==6.1.3
 
 # --- Templating (Jinja templates for simple dashboard) ---
 Jinja2==3.1.6

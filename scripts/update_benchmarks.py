@@ -45,6 +45,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+import httpx  # noqa: E402
 from bs4 import BeautifulSoup  # noqa: E402
 
 from src.config import DEFAULT_USER_AGENT  # noqa: E402
@@ -101,7 +102,7 @@ class Entry:
 def parse_list(html: str, kind: HardwareKind) -> list[Entry]:
     """The (name, raw score) rows of a PassMark list page. Rows are
     ``<tr id="cpu123">`` / ``<tr id="gpu123">``: the name, then the score."""
-    soup = BeautifulSoup(html, "lxml")
+    soup = BeautifulSoup(html, "html.parser")
     entries: list[Entry] = []
     for row in soup.find_all("tr", id=re.compile(rf"^{kind}\d+$")):
         cells = row.find_all("td")
@@ -195,11 +196,11 @@ def build_dataset(
 # --------------------------------------------------------------------------- #
 
 
-def fetch(url: str, session: Any) -> str:
+def fetch(url: str, client: httpx.Client) -> str:
     """The page at ``url``; :class:`SyncError` for anything but a 200."""
     try:
-        response = session.get(url, timeout=REQUEST_TIMEOUT_SECONDS)
-    except Exception as exc:  # requests raises many kinds
+        response = client.get(url)
+    except httpx.HTTPError as exc:
         raise SyncError(f"could not reach {url}: {exc}") from exc
     if response.status_code != 200:
         raise SyncError(f"{url} answered HTTP {response.status_code}; not retrying")
@@ -207,13 +208,14 @@ def fetch(url: str, session: Any) -> str:
 
 
 def fetch_lists() -> tuple[str, str]:
-    import requests
-
-    with requests.Session() as session:
-        session.headers.update({"User-Agent": USER_AGENT, "Accept": "text/html"})
-        cpu_html = fetch(CPU_LIST_URL, session)
+    with httpx.Client(
+        headers={"User-Agent": USER_AGENT, "Accept": "text/html"},
+        timeout=REQUEST_TIMEOUT_SECONDS,
+        follow_redirects=True,
+    ) as client:
+        cpu_html = fetch(CPU_LIST_URL, client)
         time.sleep(PAUSE_BETWEEN_REQUESTS_SECONDS)
-        gpu_html = fetch(GPU_LIST_URL, session)
+        gpu_html = fetch(GPU_LIST_URL, client)
     return cpu_html, gpu_html
 
 
