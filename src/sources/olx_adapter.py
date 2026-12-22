@@ -218,8 +218,8 @@ class OlxAdapter(BaseSourceAdapter):
 
         1. **Newest pages**, up to ``max_pages`` (default: the source's
            ``max_pages``). With a plan this stops early at the first page whose
-           oldest ad was already stored (``plan.known_ids``) or was posted
-           before ``plan.posted_after``: every later page holds older ads.
+           oldest ad is stored with the same date (``plan.known_ads``) or was
+           posted before ``plan.posted_after``: every later page holds older ads.
         2. **Older pages**, only with a plan: ``older_pages_per_run`` pages,
            continuing where the previous run stopped (``plan.resume``). The
            scan starts over at page 2 after the last page OLX serves (it
@@ -575,14 +575,20 @@ def _reached_older_ads(page: list[RawListing], plan: FetchPlan) -> str | None:
     """Why the pages after this one hold nothing new, if they don't.
 
     ``"old"``: its oldest ad is older than every profile accepts.
-    ``"known"``: its oldest ad is already stored, so earlier runs read the
-    ads after it, and the scan of older pages comes round to them anyway.
+    ``"known"``: its oldest ad is already stored with this same date, so
+    earlier runs read the ads after it, and the scan of older pages comes
+    round to them anyway. A stored ad with another date proves nothing: its
+    seller renewed it, which moves it back up among ads not read yet.
     """
     if not page:
         return None
     if plan.posted_after is not None and _oldest_before(page, plan.posted_after):
         return "old"
-    if page[-1].listing_id in plan.known_ids:
+    oldest = page[-1]
+    if (
+        oldest.listing_id in plan.known_ads
+        and plan.known_ads[oldest.listing_id] == _posted_at(oldest)
+    ):
         return "known"
     return None
 

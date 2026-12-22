@@ -1308,8 +1308,24 @@ async def test_fetch_plan_spans_the_active_profiles(base_config_dict, db):
     first, second = adapter.plans
     assert (first.price_min_bam, first.price_max_bam) == (400, 2500)
     assert first.posted_after == NOW - timedelta(hours=240)
-    assert first.known_ids == frozenset()
-    assert second.known_ids == {"L1", "L2"}
+    assert first.known_ads == {}
+    assert set(second.known_ads) == {"L1", "L2"}
+
+
+@pytest.mark.asyncio
+async def test_fetch_plan_has_the_dates_the_last_run_read(base_config_dict, db):
+    posted, renewed = NOW - timedelta(days=5), NOW - timedelta(hours=1)
+    ads = two_raw()  # L2 has no date
+    ads[0].fields["posted_text"] = posted.isoformat()
+    adapter = PlanRecorder(listings=ads)
+    sched = scheduler_for(make_app_cfg(base_config_dict), db, adapters={"olx_ba": adapter})
+    await sched.run_once()
+    ads[0].fields["posted_text"] = renewed.isoformat()
+    await sched.run_once()
+    await sched.run_once()
+    assert [p.known_ads for p in adapter.plans] == [
+        {}, {"L1": posted, "L2": None}, {"L1": renewed, "L2": None},
+    ]
 
 
 @pytest.mark.asyncio

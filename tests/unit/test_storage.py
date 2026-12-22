@@ -197,13 +197,21 @@ class TestActiveFlagManagement:
 
 
 class TestFetchState:
-    def test_listing_ids_cover_inactive_ads_of_one_source(self, store) -> None:
-        store.upsert_listing(make_listing(listing_id="A"))
+    def test_listing_dates_cover_inactive_ads_of_one_source(self, store) -> None:
+        posted = datetime(2026, 12, 15, 19, 19, tzinfo=timezone.utc)
+        store.upsert_listing(make_listing(listing_id="A", posted_at=posted))
         store.upsert_listing(make_listing(listing_id="B"))
         store.upsert_listing(make_listing(listing_id="E", source="ekupi_ba"))
         store.mark_missing_inactive(["A"])
-        assert store.listing_ids("olx_ba") == {"A", "B"}
-        assert store.listing_ids("ebay") == set()
+        assert store.listing_dates("olx_ba") == {"A": posted, "B": None}
+        assert store.listing_dates("ebay") == {}
+
+    def test_a_renewed_ad_gets_its_new_date(self, store) -> None:
+        posted = datetime(2026, 12, 15, 19, 19, tzinfo=timezone.utc)
+        renewed = datetime(2026, 12, 22, 11, 19, tzinfo=timezone.utc)
+        for date in (posted, renewed):
+            store.upsert_listing(make_listing(posted_at=date))
+        assert store.listing_dates("olx_ba") == {"12345": renewed}
 
     def test_meta_values_round_trip_and_survive_reopening(self, tmp_path) -> None:
         with Storage(tmp_path / "meta.db") as first:

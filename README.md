@@ -102,8 +102,10 @@ none). OLX's default order is not used, because it puts every promoted ad first.
 
 Each run then reads:
 
-1. **The newest pages** until it reaches an ad it already has, at most
-   `max_pages`. Every 10 minutes that is nearly always one page.
+1. **The newest pages** until one ends with an ad it already has, at most
+   `max_pages`. Every 10 minutes that is nearly always one page. An ad whose
+   OLX date changed since it was stored does not count: its seller renewed it,
+   which moves it back to the top, so the ads after it may still be unread.
 2. **`older_pages_per_run` older pages**, continuing where the last run stopped.
    The scan starts over once it passes the last page, or once it reaches ads
    older than every active profile's `max_listing_age_hours`. `0` turns it off.
