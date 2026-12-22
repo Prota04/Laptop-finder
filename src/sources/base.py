@@ -85,6 +85,7 @@ class FetchPlan:
 
     * ``price_min_bam`` / ``price_max_bam`` — the active profiles' combined
       budget in KM; a search can leave out ads outside it.
+    * ``city_ids`` — OLX's ids of the only cities ads may be from; empty: any.
     * ``posted_after`` — ads posted earlier fit no active profile's age limit.
     * ``known_ads`` — the ads stored before this run: listing id → the date the
       source gave the ad when it was last read (None if it gave none).
@@ -96,6 +97,7 @@ class FetchPlan:
 
     price_min_bam: float | None = None
     price_max_bam: float | None = None
+    city_ids: frozenset[int] = frozenset()
     posted_after: datetime | None = None
     known_ads: Mapping[str, datetime | None] = field(default_factory=dict)
     resume: Mapping[str, Any] | None = None

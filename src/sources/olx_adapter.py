@@ -21,7 +21,8 @@ What a run reads (see :meth:`OlxAdapter.fetch_raw_listings`): the search is
 sorted newest first and, given a :class:`~src.sources.base.FetchPlan`, limited
 to the active profiles' budget. The run reads the newest pages until it meets
 ads it already knows, then continues a scan through the older pages where the
-previous run left off, a few pages at a time. OLX's default order
+previous run left off, a few pages at a time. When ads may only be from certain
+cities, that scan searches those cities alone. OLX's default order
 ("Preporučeno") lists every promoted ad before any ordinary one, so it is
 never used: its first pages hold promoted ads only.
 
@@ -76,6 +77,9 @@ SORT_NEWEST_FIRST = (("sort_by", "date"), ("sort_order", "desc"))
 #: Price range filters, in KM, as the site's own "Cijena" filter sends them.
 PRICE_FROM_PARAM = "price_from"
 PRICE_TO_PARAM = "price_to"
+
+#: City filter: OLX's city ids, separated by commas.
+CITIES_PARAM = "cities"
 
 #: Where a scan of the older pages starts over (page 1 is read every run).
 FIRST_OLDER_PAGE = 2
@@ -174,11 +178,14 @@ class OlxAdapter(BaseSourceAdapter):
         key = _slugify(value)
         return CATEGORY_ID_ALIASES.get(key, CATEGORY_ID_ALIASES.get(value, LAPTOPI_CATEGORY_ID))
 
-    def _search_params(self, plan: FetchPlan | None = None) -> list[tuple[str, str]]:
+    def _search_params(
+        self, plan: FetchPlan | None = None, *, in_places: bool = False
+    ) -> list[tuple[str, str]]:
         """Query parameters of the search, apart from the page number.
 
         The laptop category, the plan's budget in whole KM (widened outwards,
-        so no ad on the edge is lost) and newest-first order.
+        so no ad on the edge is lost), with ``in_places`` the plan's cities,
+        and newest-first order.
         """
         params = [(CATEGORY_ID_PARAM, self._category_id)]
         currency = self.source_config.currency if self.source_config else "BAM"
@@ -187,6 +194,8 @@ class OlxAdapter(BaseSourceAdapter):
                 params.append((PRICE_FROM_PARAM, str(math.floor(plan.price_min_bam))))
             if plan.price_max_bam is not None:
                 params.append((PRICE_TO_PARAM, str(math.ceil(plan.price_max_bam))))
+        if plan is not None and in_places and plan.city_ids:
+            params.append((CITIES_PARAM, ",".join(map(str, sorted(plan.city_ids)))))
         params.extend(SORT_NEWEST_FIRST)
         return params
 
@@ -225,7 +234,9 @@ class OlxAdapter(BaseSourceAdapter):
            scan starts over at page 2 after the last page OLX serves (it
            serves only the first 50), or once pages only hold ads older than
            ``plan.posted_after``. The position comes back in
-           :attr:`FetchResult.resume`.
+           :attr:`FetchResult.resume`. With ``plan.city_ids`` the scan
+           searches those cities only, from page 1. The newest pages stay
+           country-wide: ads from elsewhere teach the market prices too.
 
         Everything stops at a block signal (403/429/challenge page, sets
         ``blocked``), when the rate-limit budget is spent, or at a page that
@@ -251,13 +262,17 @@ class OlxAdapter(BaseSourceAdapter):
                     break
 
         if plan is not None and status != "stop":
+            scan, after = walk, page
+            if plan.city_ids:
+                scan = _Walk(self._search_params(plan, in_places=True), walk.result, scan_from=1)
+                after = 0
             if status == "end" or walk.at_last_page(page) or reached == "old":
                 # The newest pages held everything a profile can use.
-                walk.result.resume = walk.position(FIRST_OLDER_PAGE)
+                walk.result.resume = scan.position(scan.scan_from)
             else:
                 # Not reaching stored ads means the unread ones continue right here.
                 await self._read_older_pages(
-                    walk, plan, after=page, continue_scan=reached == "known"
+                    scan, plan, after=after, continue_scan=reached == "known"
                 )
 
         result = walk.result
@@ -289,14 +304,14 @@ class OlxAdapter(BaseSourceAdapter):
 
         for _ in range(older):
             if walk.last_page is not None and page > walk.last_page:
-                page = FIRST_OLDER_PAGE
+                page = walk.scan_from
                 break
             status, fresh = await self._read_page(walk, page)
             plan.page_read()
             if status == "stop":
                 break  # this page is tried again next run
             if status == "end":
-                page = FIRST_OLDER_PAGE
+                page = walk.scan_from
                 break
             page += 1
             if (
@@ -304,10 +319,10 @@ class OlxAdapter(BaseSourceAdapter):
                 and plan.posted_after is not None
                 and _oldest_before(fresh, plan.posted_after)
             ):
-                page = FIRST_OLDER_PAGE  # later pages only hold ads too old for every profile
+                page = walk.scan_from  # later pages only hold ads too old for every profile
                 break
         if walk.last_page is not None and page > walk.last_page:
-            page = FIRST_OLDER_PAGE
+            page = walk.scan_from
         walk.result.resume = walk.position(page)
 
     async def _read_page(self, walk: "_Walk", page: int) -> tuple[str, list[RawListing]]:
@@ -383,7 +398,8 @@ class OlxAdapter(BaseSourceAdapter):
             return "stop", []
         walk.seen.update(raw.listing_id for raw in fresh)
         walk.read.add(page)
-        result.listings.extend(fresh)
+        taken = {raw.listing_id for raw in result.listings}  # by the run's other search
+        result.listings.extend(raw for raw in fresh if raw.listing_id not in taken)
         return "ok", fresh
 
     reads_ad_pages = True
@@ -533,7 +549,8 @@ class _Walk:
     """One run's progress through the result pages of a search."""
 
     params: list[tuple[str, str]]
-    result: FetchResult
+    result: FetchResult  # shared by a run's searches
+    scan_from: int = FIRST_OLDER_PAGE  # where a scan of its older pages starts over
     seen: set[str] = field(default_factory=set)
     read: set[int] = field(default_factory=set)
     last_page: int | None = None

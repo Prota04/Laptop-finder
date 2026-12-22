@@ -492,6 +492,14 @@ class LocationConfig(BaseModel):
     def enabled(self) -> bool:
         return bool(self.places)
 
+    @property
+    def only_city_ids(self) -> frozenset[int]:
+        """OLX's ids of the only cities ads may be from (``strict`` mode);
+        empty when ads from elsewhere count too."""
+        if self.mode != "strict":
+            return frozenset()
+        return frozenset().union(*(find_place(name).city_ids for name in self.places))
+
 
 # --------------------------------------------------------------------------- #
 # Root config
