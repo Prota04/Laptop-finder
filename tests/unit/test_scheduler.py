@@ -1327,6 +1327,21 @@ async def test_a_profile_without_a_limit_lifts_it(base_config_dict, db):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("location, city_ids", [
+    ({"places": ["Tuzla", "Brčko"], "mode": "strict"}, {37, 75}),
+    ({"places": ["Tuzla"], "mode": "area"}, set()),  # ads near Tuzla count too
+    ({"places": [], "mode": "strict"}, set()),
+])
+async def test_fetch_plan_names_the_only_places_ads_may_be_from(
+    base_config_dict, db, location, city_ids
+):
+    cfg = make_app_cfg({**base_config_dict, "location": location})
+    adapter = PlanRecorder(listings=two_raw())
+    await scheduler_for(cfg, db, adapters={"olx_ba": adapter}).run_once()
+    assert adapter.plans[0].city_ids == city_ids
+
+
+@pytest.mark.asyncio
 async def test_scan_position_is_kept_between_runs(base_config_dict, db):
     cfg = make_app_cfg(base_config_dict)
     position = {"search": "category_id=39", "next_page": 7}

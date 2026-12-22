@@ -85,6 +85,7 @@ class FetchPlan:
 
     * ``price_min_bam`` / ``price_max_bam`` — the active profiles' combined
       budget in KM; a search can leave out ads outside it.
+    * ``city_ids`` — OLX's ids of the only cities ads may be from; empty: any.
     * ``posted_after`` — ads posted earlier fit no active profile's age limit.
     * ``known_ids`` — listing ids stored before this run.
     * ``resume`` — what the adapter returned as :attr:`FetchResult.resume` on
@@ -95,6 +96,7 @@ class FetchPlan:
 
     price_min_bam: float | None = None
     price_max_bam: float | None = None
+    city_ids: frozenset[int] = frozenset()
     posted_after: datetime | None = None
     known_ids: frozenset[str] = frozenset()
     resume: Mapping[str, Any] | None = None
