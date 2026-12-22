@@ -495,7 +495,7 @@ def _submitted(html: str) -> dict:
     """What a browser would send back when the form is saved unchanged."""
     from bs4 import BeautifulSoup
 
-    form = BeautifulSoup(html, "lxml").select_one("form.config-form")
+    form = BeautifulSoup(html, "html.parser").select_one("form.config-form")
     data: dict = {}
     for field in form.select("input[name], select[name]"):
         if field.name == "select":
@@ -582,7 +582,7 @@ def _badge_form(html: str, profile: str):
     from bs4 import BeautifulSoup
     from urllib.parse import unquote
 
-    for form in BeautifulSoup(html, "lxml").select("form[action$='/active']"):
+    for form in BeautifulSoup(html, "html.parser").select("form[action$='/active']"):
         if unquote(form["action"]) == f"/profiles/{profile}/active":
             fields = {i["name"]: i["value"] for i in form.select("input[name]")}
             return form["action"], fields, form.select_one("button")
@@ -910,7 +910,7 @@ async def test_facet_counts_ignore_their_own_choice(client, storage):
 
     _second_deal(storage)
     r = await client.get("/deals", params={"graphics": "dedicated", "condition": "used"})
-    page = BeautifulSoup(r.text, "lxml")
+    page = BeautifulSoup(r.text, "html.parser")
 
     def count(name, value):
         box = page.select_one(f'input[name="{name}"][value="{value}"]')
@@ -927,7 +927,7 @@ async def test_sort_headers_toggle_and_keep_the_filters(client):
     from bs4 import BeautifulSoup
 
     r = await client.get("/deals", params={"q": "thinkpad", "sort_by": "price", "order": "asc"})
-    links = {a.text.strip("▲▼↕ \n"): a["href"] for a in BeautifulSoup(r.text, "lxml").select("a.sort-link")}
+    links = {a.text.strip("▲▼↕ \n"): a["href"] for a in BeautifulSoup(r.text, "html.parser").select("a.sort-link")}
     assert "sort_by=price" in links["Price"] and "order=desc" in links["Price"]  # flips the active column
     assert "order=desc" in links["Score"]  # a new column starts high to low
     assert "order=asc" in links["Age"]     # ...except age and price, newest/cheapest first
@@ -943,7 +943,7 @@ async def test_active_filters_show_as_removable_chips(client):
         ("confident", "1"),
     ])
     chips = {a.text.replace("×", "").replace("remove", "").strip(): a["href"]
-             for a in BeautifulSoup(r.text, "lxml").select("a.chip")}
+             for a in BeautifulSoup(r.text, "html.parser").select("a.chip")}
     assert set(chips) == {"Confident only", "Integrated", "12–16 GB", "Storage 512 GB–1 TB"}
     assert "graphics=" not in chips["Integrated"] and "ram=12-16" in chips["Integrated"]
     assert "storage_m" not in chips["Storage 512 GB–1 TB"] and "storage_min=512" in chips["Integrated"]
@@ -982,7 +982,7 @@ async def test_compare_puts_listings_side_by_side(client, storage):
     _second_deal(storage)
     r = await client.get("/deals/compare", params=[("id", "olx_ba/L1"), ("id", "olx_ba/L3"), ("id", "olx_ba/nope")])
     assert r.status_code == 200
-    page = BeautifulSoup(r.text, "lxml")
+    page = BeautifulSoup(r.text, "html.parser")
     assert [th.text.strip() for th in page.select("thead th")[1:]] == [TITLE, "ASUS TUF Gaming RTX 3050 16GB 1TB"]
     rows = {tr.th.text.strip(): tr for tr in page.select("tbody tr")}
     best = lambda label: [i for i, td in enumerate(rows[label].select("td")) if "best" in td.get("class", [])]
@@ -1266,7 +1266,7 @@ def _listed(storage: Storage) -> set[str]:
 def _soup(html: str):
     from bs4 import BeautifulSoup
 
-    return BeautifulSoup(html, "lxml")
+    return BeautifulSoup(html, "html.parser")
 
 
 @pytest.mark.asyncio
