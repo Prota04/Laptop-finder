@@ -734,6 +734,28 @@ def test_deals_are_sorted_by_real_age_and_price(storage):
     assert order(sort_by="score") == ["mid", "new", "old"]
 
 
+def test_a_profiles_deals_are_found_by_ad_not_by_score_history(storage):
+    """Through the (profile, score) index each ad walks every score the profile
+    ever saved, which took over a minute on a real database."""
+    from src.web.deal_queries import fetch_deals
+
+    _scored(storage, "ad", price=300, age_hours=1, profiles={"A": 90, "B": 50})
+    _scored(storage, "ad", price=300, age_hours=1, profiles={"A": 40})  # replaces the 90
+
+    queries: list[str] = []
+    storage._conn.set_trace_callback(queries.append)
+    deals = fetch_deals(storage, profile_name="A")
+    storage._conn.set_trace_callback(None)
+
+    assert [(d["profile_name"], d["final_score"]) for d in deals] == [("A", 40)]
+    (query,) = queries
+    plan = [row["detail"] for row in storage._conn.execute(f"EXPLAIN QUERY PLAN {query}")]
+    assert [step for step in plan if "s2" in step] == [
+        "SEARCH s2 USING INDEX idx_scores_current "
+        "(source=? AND listing_id=? AND profile_name=? AND is_current=?)"
+    ]
+
+
 @pytest.mark.asyncio
 async def test_copies_of_one_ad_are_one_row(storage, config):
     from src.web.deal_queries import fetch_deals

@@ -29,6 +29,8 @@ __all__ = [
 ]
 
 #: Columns exposed by every deal row (PRD §14 dashboard table + detail page).
+#: The ``+`` keeps SQLite off ``idx_scores_profile_score``: it would pick that
+#: index to save a sort, then walk the profile's whole score history per listing.
 _DEAL_SELECT = """
 SELECT
     l.listing_id,
@@ -67,7 +69,7 @@ JOIN scores s ON s.id = (
       AND s2.listing_id = l.listing_id
       AND s2.is_current = 1
       {profile_filter}
-    ORDER BY s2.final_score DESC, s2.id DESC
+    ORDER BY +s2.final_score DESC, s2.id DESC
     LIMIT 1
 )
 {where}
