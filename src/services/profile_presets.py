@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Any, Literal, Mapping
 
 from src.config import SearchProfile
+from src.utils.i18n import _
 
 Use = Literal["everyday", "office", "programming", "gaming", "creative", "mac", "any"]
 Priority = Literal["balanced", "cheap", "power"]
@@ -252,14 +253,20 @@ def tailored(
     but never above half the budget, so a smaller budget still finds
     laptops. A priority other than "balanced" sets what "best deal" means.
     A tailored profile's default name says its budget, so it can sit next
-    to the preset it came from.
+    to the preset it came from. Its name and description are in the chosen
+    language, and stay as they are when the language is changed later.
     """
-    data: dict[str, Any] = {**preset.profile, "active": active}
+    data: dict[str, Any] = {
+        **preset.profile,
+        "name": _(preset.name),
+        "description": _(preset.summary),
+        "active": active,
+    }
     filters = dict(preset.profile["filters"])
     if budget is not None and budget != preset.price_max:
         filters["price_max"] = float(budget)
         filters["price_min"] = float(min(preset.price_min, round(budget * 0.5, -1)))
-        data["name"] = f"{preset.name} (up to {budget:.0f} BAM)"
+        data["name"] = _("{name} (up to {budget} BAM)", name=data["name"], budget=f"{budget:.0f}")
     data["filters"] = filters
     if priority in _PRIORITY_MODE:
         data["mode"] = _PRIORITY_MODE[priority]
@@ -313,17 +320,18 @@ def recommend(use: str, budget: float, priority: str = "balanced", *, limit: int
 
 
 def _why(preset: Preset, use: str, budget: float, priority: str) -> str:
-    labels = {key: label.lower() for key, label, _ in USES}
+    labels = {key: label.lower() for key, label, _hint in USES} | {"mac": "MacBook buyers"}
     if use in preset.uses and use != "any":
-        part = f"Made for {labels[use]}"
+        fits = _("Made for {use}", use=labels[use])
     else:
-        part = "A general profile"
+        fits = _("A general profile")
     lo, hi = preset.price_min, preset.price_max
     if lo <= budget <= hi:
-        part += f"; {budget:.0f} BAM is in its usual range ({lo:.0f}–{hi:.0f} BAM)"
+        price = "{budget} BAM is in its usual range ({low}–{high} BAM)"
     else:
-        part += f"; its usual range is {lo:.0f}–{hi:.0f} BAM, so it is fitted to {budget:.0f} BAM"
-    return part + "."
+        price = "its usual range is {low}–{high} BAM, so it is fitted to {budget} BAM"
+    price = _(price, budget=f"{budget:.0f}", low=f"{lo:.0f}", high=f"{hi:.0f}")
+    return f"{fits}; {price}."
 
 
 def unique_name(name: str, taken: set[str]) -> str:

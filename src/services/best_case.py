@@ -5,33 +5,33 @@ ad. It is worth it only when what the page could add might change the
 outcome. So each ad is scored as if everything its title and search result
 leave open came out as well as possible:
 
-* the CPU at the top of the benchmark scale, and the GPU too, except that a
-  GPU the ad calls integrated scores at most :data:`INTEGRATED_GPU_CEILING`
-  (Apple's are left uncapped);
+* the CPU and the GPU at the top of the benchmark scale, except that a CPU the
+  ad names in part ("i5", "Ryzen 7", "i7 11th gen") is at most the best laptop
+  CPU of that name, and a GPU the ad calls integrated scores at most
+  :data:`INTEGRATED_GPU_CEILING` (Apple's are left uncapped);
 * unknown RAM and storage large, of the fastest type and solid-state;
 * the screen's unknown parts at their best (a 3840 x 2400 OLED, 240 Hz,
   600 nits, all of DCI-P3), and a 100 Wh battery when its capacity is unknown;
 * full confidence, as if the page named every part;
-* the price as low as can be for what the page may reveal: the market side
-  of the price score (what ads with the same hardware ask) at its best.
+* the price compared with what ads with that best hardware ask.
 
-What the ad does state stays as it is: the price, the RAM and storage it
-names, the condition, the age, the seller. So the budget side of the price
-score stays as it is too. If even this best case is
-excluded by every active profile, or stays under each profile's alert
+What the ad does state stays as it is: the price, the CPU, graphics card, RAM
+and storage it names, the condition, the age, the seller. If even this best
+case is excluded by every active profile, or stays under each profile's alert
 score, the page cannot make the ad a deal and is not read.
 """
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Sequence
+from types import MappingProxyType
+from typing import Any, Mapping, Sequence
 
 from src.config import SearchProfile
 from src.models.domain import CpuSpecs, GpuSpecs, Listing, ScreenSpecs
-from src.services.market_price import PriceJudgement
+from src.services.hardware_benchmarks import HardwareKind, benchmark_score, laptop_cpu_ceilings
+from src.services.market_price import MarketPrices
 from src.services.scoring_engine import ScoringEngine
 
 __all__ = ["INTEGRATED_GPU_CEILING", "ProfileBar", "best_case", "could_be_a_deal"]
@@ -42,10 +42,9 @@ __all__ = ["INTEGRATED_GPU_CEILING", "ProfileBar", "best_case", "could_be_a_deal
 INTEGRATED_GPU_CEILING = 50.0
 TOP_SCORE = 100.0
 
-_BEST_CPU = "best possible CPU"
-_BEST_GPU = "best possible GPU"
-_BEST_INTEGRATED_GPU = "best possible integrated GPU"
-_CEILINGS = {_BEST_CPU: TOP_SCORE, _BEST_GPU: TOP_SCORE, _BEST_INTEGRATED_GPU: INTEGRATED_GPU_CEILING}
+#: Stands in for a profile's missing price ceiling: next to it every ad is cheap,
+#: as next to the dearest ad on offer, which the ads looked at here may leave out.
+_NO_PRICE_CEILING_BAM = 1_000_000.0
 
 #: Unknown memory and storage, at their best.
 _BEST_RAM_GB, _BEST_RAM_TYPE, _BEST_RAM_SPEED = 64, "LPDDR5X", 8533
@@ -65,46 +64,75 @@ class ProfileBar:
     alert_score: float
 
 
+def _at_most(score: float) -> str:
+    """The name of a stand-in part, which :class:`_Ceilings` scores ``score``."""
+    return f"at most {score}"
+
+
 class _Ceilings:
     """Hardware scores for the stand-in parts :func:`best_case` puts in: plain
     numbers, which count as measured (no estimate penalty)."""
 
     def get_cpu_score(self, name: str) -> float:
-        return _CEILINGS.get(name, TOP_SCORE)
+        return float(name.rsplit(" ", 1)[1])
 
-    def get_gpu_score(self, name: str) -> float:
-        return _CEILINGS.get(name, TOP_SCORE)
-
-
-class _AnyPriceABargain:
-    """The market side of the price score at its best: until the page names
-    the hardware, the price may turn out low for what the ad has. (The best
-    case's top CPU would make any real fit say so anyway.)"""
-
-    def judge(self, listing: Listing, price_eur: float | None, cpu: Any, gpu: Any) -> PriceJudgement:
-        return PriceJudgement(100.0, math.inf)
+    get_gpu_score = get_cpu_score
 
 
-def _says_integrated(listing: Listing) -> bool:
-    gpu = listing.parsed_specs.gpu
-    if gpu.is_dedicated is not False and gpu.gpu_type != "integrated":
-        return False
+def _is_apple(listing: Listing) -> bool:
     title = listing.title.lower()
-    return "apple" not in title and "macbook" not in title  # Apple's GPUs score far higher
+    return "apple" in title or "macbook" in title
 
 
-def best_case(listing: Listing, profile: SearchProfile | None = None) -> Listing:
-    """``listing`` with every part its ad leaves open at its best."""
+def _named(kind: HardwareKind, name: str | None) -> float:
+    match = benchmark_score(kind, name)
+    return match.score if match is not None else TOP_SCORE
+
+
+def _cpu_ceiling(listing: Listing, partly_named: Mapping[str, float]) -> float:
+    """The most the ad's CPU can turn out to score."""
+    cpu = listing.parsed_specs.cpu
+    # One taken from other ads may be wrong; an Apple M3 may be an M3 Max.
+    if not cpu.normalized_name or cpu.inferred_from or cpu.brand == "Apple":
+        return TOP_SCORE
+    if cpu.model:
+        return _named("cpu", cpu.normalized_name)
+    return partly_named.get(cpu.normalized_name.lower(), TOP_SCORE)
+
+
+def _gpu_ceiling(listing: Listing) -> float:
+    """The most the ad's GPU can turn out to score."""
+    gpu = listing.parsed_specs.gpu
+    if _is_apple(listing):
+        return TOP_SCORE  # Apple's integrated GPUs score far higher than others
+    if gpu.is_dedicated is False or gpu.gpu_type == "integrated":
+        return INTEGRATED_GPU_CEILING
+    if gpu.normalized_name and gpu.is_dedicated and not gpu.inferred_from:
+        return _named("gpu", gpu.normalized_name)
+    return TOP_SCORE
+
+
+def best_case(
+    listing: Listing,
+    profile: SearchProfile | None = None,
+    partly_named: Mapping[str, float] = MappingProxyType({}),
+) -> Listing:
+    """``listing`` with every part its ad leaves open at its best.
+
+    ``partly_named``: the most a CPU without a model number can score, by
+    name (:func:`~src.services.hardware_benchmarks.laptop_cpu_ceilings`).
+    """
     specs = listing.parsed_specs
-    integrated = _says_integrated(listing)
+    gpu_ceiling = _gpu_ceiling(listing)
+    integrated = gpu_ceiling == INTEGRATED_GPU_CEILING
     os_name = specs.operating_system
     required = profile.filters.required_os if profile is not None else None
     if not os_name and required:
         os_name = required[0]
     best = specs.model_copy(update={
-        "cpu": CpuSpecs(normalized_name=_BEST_CPU, raw=_BEST_CPU),
+        "cpu": CpuSpecs(normalized_name=_at_most(_cpu_ceiling(listing, partly_named))),
         "gpu": GpuSpecs(
-            normalized_name=_BEST_INTEGRATED_GPU if integrated else _BEST_GPU,
+            normalized_name=_at_most(gpu_ceiling),
             gpu_type="integrated" if integrated else "dedicated",
             is_dedicated=not integrated,
         ),
@@ -125,21 +153,25 @@ def could_be_a_deal(
     bars: Sequence[ProfileBar],
     app_config: Any,
     *,
+    market: MarketPrices | None,
     now: datetime,
 ) -> set[tuple[str, str]]:
     """The (source, listing id) of each listing that could reach some
-    profile's alert score once its page is read."""
+    profile's alert score once its page is read. ``market`` judges prices as
+    it will when the ads are scored."""
     keep: set[tuple[str, str]] = set()
+    partly_named = laptop_cpu_ceilings()
     for bar in bars:
-        optimistic = [best_case(l, bar.profile) for l in listings]
-        result = ScoringEngine(
-            bar.profile, _Ceilings(), app_config, market=_AnyPriceABargain()
-        ).score(optimistic, mode=bar.mode, now=now)
-        # Without a price ceiling, prices are ranked against the dearest ad in
-        # the batch, which a batch of these ads alone cannot stand for: only
-        # the filters can rule an ad out then.
-        ranked_by_batch = bar.profile.filters.price_max is None
-        for sl in result.scored_listings:
-            if ranked_by_batch or sl.final_score >= bar.alert_score:
-                keep.add((sl.listing.source, sl.listing.listing_id))
+        profile = bar.profile
+        if profile.filters.price_max is None:
+            filters = profile.filters.model_copy(update={"price_max": _NO_PRICE_CEILING_BAM})
+            profile = profile.model_copy(update={"filters": filters})
+        result = ScoringEngine(profile, _Ceilings(), app_config, market=market).score(
+            [best_case(l, profile, partly_named) for l in listings], mode=bar.mode, now=now
+        )
+        keep.update(
+            (sl.listing.source, sl.listing.listing_id)
+            for sl in result.scored_listings
+            if sl.final_score >= bar.alert_score
+        )
     return keep

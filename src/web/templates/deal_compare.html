@@ -1,28 +1,28 @@
 {% extends "base.html" %}
 {% set active = 'deals' %}
-{% block title %}Compare — Laptop Deal Tracker{% endblock %}
+{% block title %}{{ _("Compare — Laptop Deal Tracker") }}{% endblock %}
 
 {% block content %}
 <div class="page-head">
   <div>
-    <h1>Compare listings</h1>
-    <p class="meta sub">Best value in each row in green; rows where all are the same are greyed.</p>
+    <h1>{{ _("Compare listings") }}</h1>
+    <p class="meta sub">{{ _("Best value in each row in green; rows where all are the same are greyed.") }}</p>
   </div>
-  <div class="head-actions"><a href="/deals" class="btn btn-secondary">← Back to deals</a></div>
+  <div class="head-actions"><a href="/deals" class="btn btn-secondary">{{ _("← Back to deals") }}</a></div>
 </div>
 
 {% if asked > max_compare %}
-<div class="banner banner-note"><span class="icon" aria-hidden="true">i</span><div>Only the first {{ max_compare }} listings are compared.</div></div>
+<div class="banner banner-note"><span class="icon" aria-hidden="true">i</span><div>{{ _("Only the first {n} listings are compared.", n=max_compare) }}</div></div>
 {% endif %}
 
 {% if items|length < 2 %}
-<div class="empty">Tick two to four listings on the <a href="/deals">deals page</a> and press Compare.</div>
+<div class="empty">{{ _("Tick two to four listings on the") }} <a href="/deals">{{ _("deals page") }}</a> {{ _("and press Compare.") }}</div>
 {% else %}
 <div class="table-wrap">
   <table class="data-table compare-table">
     <thead>
       <tr>
-        <th class="rowhead"><span class="sr-only">Spec</span></th>
+        <th class="rowhead"><span class="sr-only">{{ _("Spec") }}</span></th>
         {% for it in items %}
         <th scope="col"><a href="/deals/{{ it.ref }}" class="clamp-2" style="color:var(--text)">{{ it.listing.title }}</a></th>
         {% endfor %}
@@ -33,14 +33,14 @@
       <tr class="{{ 'same' if r.same else '' }}">
         <th class="rowhead micro" scope="row">{{ r.label }}</th>
         {% for c in r.cells %}
-        <td class="{{ 'best' if loop.index0 in r.best else '' }}">{{ c }}{% if loop.index0 in r.best %} <span class="sr-only">(best)</span>{% endif %}</td>
+        <td class="{{ 'best' if loop.index0 in r.best else '' }}">{{ c }}{% if loop.index0 in r.best %} <span class="sr-only">{{ _("(best)") }}</span>{% endif %}</td>
         {% endfor %}
       </tr>
       {% endfor %}
       <tr>
-        <th class="rowhead micro" scope="row">Ad</th>
+        <th class="rowhead micro" scope="row">{{ _("Ad") }}</th>
         {% for it in items %}
-        <td>{% if it.listing.url %}<a href="{{ it.listing.url }}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">Open ↗</a>{% endif %}</td>
+        <td>{% if it.listing.url %}<a href="{{ it.listing.url }}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">{{ _("Open ↗") }}</a>{% endif %}</td>
         {% endfor %}
       </tr>
     </tbody>

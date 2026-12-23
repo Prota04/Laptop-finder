@@ -4,6 +4,7 @@ once its page fills in what the ad leaves open. Fully offline."""
 from __future__ import annotations
 
 import copy
+import math
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -11,7 +12,9 @@ import pytest
 from src.config import AppConfig
 from src.services import best_case as bc
 from src.services.best_case import INTEGRATED_GPU_CEILING, ProfileBar, best_case, could_be_a_deal
+from src.services.hardware_benchmarks import benchmark_score
 from src.services.listing_parser import ListingParser
+from src.services.market_price import MarketPrices, PriceJudgement
 from src.storage.database import Storage
 from tests.fakes.scheduler_fakes import make_raw_listing
 from tests.unit.test_ad_pages import PageAdapter, pipeline, raw
@@ -23,9 +26,9 @@ def config(base_config_dict, *profiles) -> AppConfig:
     """Profiles priced 1000–2000 KM, scored half on price, half on the GPU.
 
     The price score's budget side falls from 100 at 1000 KM to 0 at 2000 KM;
-    its market side, two thirds of it, is at its best (100) until the page
-    names the hardware. So an ad's best case is
-    ``(200 + budget points) / 6 + GPU ceiling / 2``; alerts start at 75.
+    its market side, two thirds of it, is 100 against :class:`Bargain`. So an
+    ad's best case is ``(200 + budget points) / 6 + GPU ceiling / 2``; alerts
+    start at 75.
     """
     data = copy.deepcopy(base_config_dict)
     base = {
@@ -57,8 +60,23 @@ def bars(cfg: AppConfig) -> list[ProfileBar]:
     ]
 
 
-def worth(cfg, listing) -> bool:
-    return (listing.source, listing.listing_id) in could_be_a_deal([listing], bars(cfg), cfg, now=NOW)
+class Bargain:
+    """A market where every price is far below what similar ads ask."""
+
+    def judge(self, listing, price_eur, cpu, gpu):
+        return PriceJudgement(100.0, math.inf)
+
+
+def worth(cfg, listing, market=Bargain()) -> bool:
+    keep = could_be_a_deal([listing], bars(cfg), cfg, market=market, now=NOW)
+    return (listing.source, listing.listing_id) in keep
+
+
+def ceilings(listing, partly_named=None) -> tuple[float, float]:
+    """(CPU, GPU) scores of the ad's best case."""
+    specs = best_case(listing, None, partly_named or {}).parsed_specs
+    return (bc._Ceilings().get_cpu_score(specs.cpu.normalized_name),
+            bc._Ceilings().get_gpu_score(specs.gpu.normalized_name))
 
 
 # --------------------------------------------------------------------------- #
@@ -84,14 +102,37 @@ class TestBestCase:
 
     def test_an_integrated_gpu_stays_integrated_and_capped(self, base_config_dict):
         cfg = config(base_config_dict)
-        best = best_case(ad(cfg, "Lenovo IdeaPad 16GB 512GB", 1500, integrated=True))
-        assert best.parsed_specs.gpu.is_dedicated is False
-        assert bc._Ceilings().get_gpu_score(best.parsed_specs.gpu.normalized_name) == INTEGRATED_GPU_CEILING
+        listing = ad(cfg, "Lenovo IdeaPad 16GB 512GB", 1500, integrated=True)
+        assert best_case(listing).parsed_specs.gpu.is_dedicated is False
+        assert ceilings(listing) == (100.0, INTEGRATED_GPU_CEILING)
 
     def test_apple_gpus_are_not_capped(self, base_config_dict):
         cfg = config(base_config_dict)
-        best = best_case(ad(cfg, "Apple MacBook Air 16GB 512GB", 1500, integrated=True))
-        assert bc._Ceilings().get_gpu_score(best.parsed_specs.gpu.normalized_name) == 100.0
+        assert ceilings(ad(cfg, "Apple MacBook Air 16GB 512GB", 1500, integrated=True)) == (100.0, 100.0)
+
+    @pytest.mark.parametrize("title, expected", [
+        ("HP ProBook i5 16GB", 84.0),
+        ("HP ProBook i5 11th gen 16GB", 49.0),
+        ("HP ProBook i9 16GB", 100.0),  # not listed: could be anything
+        ("HP ProBook 16GB", 100.0),
+    ])
+    def test_a_partly_named_cpu_is_at_most_the_best_of_its_name(self, base_config_dict, title, expected):
+        listing = ad(config(base_config_dict), title, 1500)
+        assert ceilings(listing, {"intel core i5": 84.0, "intel core i5 11th gen": 49.0})[0] == expected
+
+    def test_hardware_the_ad_names_keeps_its_own_score(self, base_config_dict):
+        listing = ad(config(base_config_dict), "Gaming laptop i5-10300H GTX 1650 16GB", 1500)
+        specs = listing.parsed_specs
+        assert ceilings(listing) == (
+            benchmark_score("cpu", specs.cpu.normalized_name).score,
+            benchmark_score("gpu", specs.gpu.normalized_name).score,
+        )
+
+    def test_a_cpu_taken_from_other_ads_may_be_wrong(self, base_config_dict):
+        listing = ad(config(base_config_dict), "HP ProBook i5 16GB", 1500)
+        cpu = listing.parsed_specs.cpu.model_copy(update={"inferred_from": "2 other ads for the HP ProBook"})
+        specs = listing.parsed_specs.model_copy(update={"cpu": cpu})
+        assert ceilings(listing.model_copy(update={"parsed_specs": specs}), {"intel core i5": 84.0})[0] == 100.0
 
     def test_unknown_os_counts_as_the_one_required(self, base_config_dict):
         cfg = config(base_config_dict, {"name": "Win", "filters": {"required_os": ["Windows"]}})
@@ -138,15 +179,30 @@ class TestCouldBeADeal:
         cfg = config(base_config_dict, {"name": "Lenient", "notify_min_score": 55})
         assert worth(cfg, ad(cfg, "Lenovo IdeaPad 16GB 512GB", 1500, integrated=True))  # 67: < 75, >= 55
 
-    def test_a_profile_without_a_price_ceiling_rules_out_by_filters_only(self, base_config_dict):
+    def test_the_price_is_judged_against_the_best_the_hardware_can_be(self, base_config_dict):
+        # Ads ask 100 EUR x e^(CPU / 40): 1218 EUR for a CPU scoring 100, 340 EUR
+        # for the best 11th-gen i5 (49.2). 600 EUR is cheap for one, dear for the other.
+        market = MarketPrices(
+            coefficients=(math.log(100), 1 / 40, *[0.0] * 12), typical_miss=0.2, ads=500,
+            gpu_default=20.0, ram_default_gb=16.0, storage_default_gb=512.0,
+        )
+        cfg = config(base_config_dict)
+        price = 600 * 1.95583
+        assert worth(cfg, ad(cfg, "HP ProBook 16GB 512GB", price), market)
+        assert not worth(cfg, ad(cfg, "HP ProBook i5 11th gen 16GB 512GB", price), market)
+
+    def test_a_profile_without_a_price_ceiling(self, base_config_dict):
         data = copy.deepcopy(base_config_dict)
         data["profiles"] = [{
             "name": "Best Value Laptop", "active": True, "filters": {"ram_min_gb": 16},
             "weights": {"price_value": 50, "gpu_score": 50},
         }]
         cfg = AppConfig.model_validate(data)
+        # The dearest ad on offer may be dearer still, so any price counts as low ...
         assert worth(cfg, ad(cfg, "Lenovo IdeaPad 16GB 512GB", 9000))
+        # ... but the filters and the hardware the ad names still decide.
         assert not worth(cfg, ad(cfg, "Lenovo IdeaPad 8GB RAM", 9000))
+        assert not worth(cfg, ad(cfg, "Lenovo IdeaPad 16GB GTX 1650", 9000), market=None)
 
 
 def test_the_screen_and_battery_the_ad_leaves_open_are_at_their_best(base_config_dict):
@@ -167,9 +223,10 @@ class TestAdPageStep:
     @pytest.mark.asyncio
     async def test_ads_that_cannot_be_deals_give_their_place_to_ones_that_can(self, base_config_dict, tmp_path):
         st = Storage(tmp_path / "p.db")
-        base_config_dict["notification"]["minimum_score"] = 90
-        # Budget 1000–2500 KM, half price, half CPU, alerts from 90:
-        # at 2400 KM the best case is 84, at 1500 KM it is 94.
+        base_config_dict["notification"]["minimum_score"] = 70
+        # Budget 1000–2500 KM, half price, half CPU, alerts from 70 (two ads make no
+        # market): the best case is 53 for a Core 7 (at most 100) at 2400 KM, and
+        # 75 for a Core 5 (at most 84) at 1500 KM.
         adapter = PageAdapter(
             listings=[raw("NEW", "HP 250R Core 7", 2400, hours_old=1), raw("OLD", "Dell Core 5", 1500, hours_old=5)],
             pages={"NEW": {}, "OLD": {}},
@@ -184,8 +241,8 @@ class TestAdPageStep:
     @pytest.mark.asyncio
     async def test_older_ads_that_cannot_be_deals_get_what_is_left(self, base_config_dict, tmp_path):
         st = Storage(tmp_path / "p.db")
-        base_config_dict["notification"]["minimum_score"] = 90
-        # At 2400 KM the best case is 84, under the alert score; at 1500 KM, 94.
+        base_config_dict["notification"]["minimum_score"] = 70
+        # Best cases as above: 53 at 2400 KM, under the alert score; 75 at 1500 KM.
         listings = [raw("DEAR", "HP 250R Core 7", 2400, hours_old=1), raw("FAIR", "Dell Core 5", 1500, hours_old=5)]
         try:
             # A check that reads no pages stores both; to the next they are older ads.

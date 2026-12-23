@@ -7,18 +7,22 @@ pages to read. All offline: pages are built here, HTTP goes to a MockTransport.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
+import pytest_asyncio
 
 from src.config import AppConfig, SourceConfig
 from src.models.domain import AdDetails
 from src.services.listing_parser import ListingParser, ad_page_attributes, parse_specs
-from src.services.scheduler import PipelineScheduler
+from src.services.run_progress import RunProgress
+from src.services.scheduler import PipelineScheduler, _process_lock
 from src.sources.nuxt_payload import PayloadError, extract_ad_page
 from src.sources.olx_adapter import OlxAdapter
 from src.storage.database import Storage
@@ -691,3 +695,162 @@ class TestAdPagePhase:
             assert st.unalerted_listings() == set()  # no page to wait for
         finally:
             st.close()
+
+
+class Loop:
+    """Stands in for the APScheduler: the next check is due in ``minutes``."""
+
+    def __init__(self, minutes: float):
+        self.minutes = minutes
+
+    def get_job(self, job_id):
+        return SimpleNamespace(next_run_time=NOW + timedelta(minutes=self.minutes))
+
+
+class TestPagesBetweenChecks:
+    """While checks run on their own, older ads' pages are read between them."""
+
+    @pytest_asyncio.fixture()
+    async def waiting(self, base_config_dict, tmp_path):
+        """(scheduler, adapter, storage) after a check that left six older ads' pages."""
+        st = Storage(tmp_path / "p.db")
+        listings = [raw(f"A{i}", f"Laptop Core 5 model {i}", 1500, hours_old=i) for i in range(1, 7)]
+        await pipeline(base_config_dict, st, PageAdapter(listings=listings), pages_per_run=0).run_once()
+        adapter = PageAdapter(
+            listings=listings, pages={f"A{i}": {"Model procesora": "Intel Core 5 120U"} for i in range(1, 7)}
+        )
+        sched = pipeline(base_config_dict, st, adapter)
+        sched.loop = Loop(minutes=3.5)
+        await sched.run_once()
+        yield sched, adapter, st
+        st.close()
+
+    @pytest.mark.asyncio
+    async def test_a_few_at_a_time_until_the_next_check(self, waiting):
+        sched, adapter, st = waiting
+        assert adapter.page_requests == []  # the check itself read none
+        assert await sched.read_waiting_pages() == 2  # six in three whole minutes
+        assert adapter.page_requests == ["A1", "A2"]
+        cpu = json.loads(st.get_listing("A1", source="olx_ba")["parsed_specs_json"])["cpu"]
+        assert cpu["normalized_name"] == "Intel Core 5 120U"
+
+        sched.loop.minutes = 1.2
+        assert await sched.read_waiting_pages() == 4
+        assert await sched.read_waiting_pages() == 0
+        assert adapter.page_requests == [f"A{i}" for i in range(1, 7)]
+
+        result = await sched.run_once()  # which scores what the pages said
+        assert {
+            sl.listing.parsed_specs.cpu.normalized_name for sl in result.profile_results[0].scored
+        } == {"Intel Core 5 120U"}
+        assert await sched.read_waiting_pages() == 0
+
+    @pytest.mark.asyncio
+    async def test_a_check_waits_for_the_page_being_read_only(self, waiting):
+        sched, adapter, _ = waiting
+        order = []
+        fetch_page, search = adapter.fetch_ad_details, adapter.fetch_raw_listings
+
+        async def slow_page(listing_id, url):
+            order.append("page")
+            await asyncio.sleep(0.01)
+            order.append("page read")
+            return await fetch_page(listing_id, url)
+
+        async def noted_search(**kwargs):
+            order.append("search")
+            return await search(**kwargs)
+
+        adapter.fetch_ad_details, adapter.fetch_raw_listings = slow_page, noted_search
+        sched.loop.minutes = 1
+        reading = asyncio.create_task(sched.read_waiting_pages())
+        await asyncio.sleep(0)
+        assert not sched.is_running  # reading a page is no check: "Run Check" stays usable
+        result = await sched.run_once()
+        assert await reading == 1
+        assert result.status == "success"
+        assert order == ["page", "page read", "search"]
+
+    @pytest.mark.asyncio
+    async def test_not_while_a_check_runs_here_or_in_another_process(self, waiting, tmp_path):
+        sched, adapter, _ = waiting
+        async with sched._run_lock:
+            assert await sched.read_waiting_pages() == 0
+        sched._lock_path = tmp_path / "check.lock"
+        with _process_lock(sched._lock_path):
+            assert await sched.read_waiting_pages() == 0
+        assert adapter.page_requests == []
+        assert await sched.read_waiting_pages() == 2  # they still wait
+
+    @pytest.mark.asyncio
+    async def test_a_block_ends_the_reading_and_is_in_the_next_checks_log(self, waiting):
+        sched, adapter, _ = waiting
+        adapter.block_after = 1
+        assert await sched.read_waiting_pages() == 1
+        assert await sched.read_waiting_pages() == 0
+        assert adapter.page_requests == ["A1"]
+        result = await sched.run_once()
+        assert any("between checks: olx_ba: blocked while reading ad pages" in w for w in result.warnings)
+
+    @pytest.mark.asyncio
+    async def test_unreadable_pages_are_not_asked_for_one_after_another(self, waiting):
+        sched, adapter, _ = waiting
+        adapter.pages = {}
+        assert await sched.read_waiting_pages() == 2
+        assert await sched.read_waiting_pages() == 0
+        result = await sched.run_once()
+        assert any("2 ad page(s) could not be read" in w for w in result.warnings)
+
+    @pytest.mark.asyncio
+    async def test_within_the_checks_page_budget(self, waiting):
+        sched, adapter, _ = waiting
+        budget = sched._page_budget(sched.config.sources[0])
+        budget.pages = sched.config.sources[0].ad_pages_per_run - 1
+        sched.loop.minutes = 1
+        assert await sched.read_waiting_pages() == 1
+
+    @pytest.mark.asyncio
+    async def test_stop_ends_the_reading(self, waiting):
+        sched, adapter, _ = waiting
+        started = asyncio.Event()
+
+        async def hanging(listing_id, url):
+            started.set()
+            await asyncio.Event().wait()
+
+        adapter.fetch_ad_details = hanging
+        reading = asyncio.create_task(sched.read_waiting_pages())
+        await started.wait()
+        await sched.stop()
+        assert reading.cancelled()
+
+    @pytest.mark.asyncio
+    async def test_the_progress_bar_leaves_the_step_out(self, waiting):
+        sched, _, _ = waiting
+        assert RunProgress("r", NOW, sched._progress_plan()).snapshot(NOW)["steps"] == 5
+        sched.loop = None
+        assert RunProgress("r", NOW, sched._progress_plan()).snapshot(NOW)["steps"] == 6
+
+
+@pytest.mark.asyncio
+async def test_the_next_adapter_keeps_the_pace_of_the_last(base_config_dict, tmp_path):
+    slept: list[float] = []
+    time = SimpleNamespace(now=100.0)
+
+    def factory(sc):
+        transport = httpx.MockTransport(lambda request: httpx.Response(200, text=ad_page_html({"RAM": "8"})))
+        return OlxAdapter(sc, async_client=httpx.AsyncClient(transport=transport), clock=lambda: time.now,
+                          sleeper=lambda seconds: slept.append(seconds))
+
+    st = Storage(tmp_path / "p.db")
+    sched = pipeline(base_config_dict, st, None)
+    sched.adapter_factory = factory
+    source = sched.config.sources[0]
+    try:
+        await sched._adapter(source).fetch_ad_details("1", "https://olx.test/1")
+        await sched._close_adapters()
+        time.now += 2
+        await sched._adapter(source).fetch_ad_details("2", "https://olx.test/2")
+    finally:
+        st.close()
+    assert slept == [source.ad_page_delay - 2]

@@ -1,35 +1,35 @@
 {% extends "base.html" %}
 {% from "macros.html" import promoted_badge %}
 {% set active = 'deals' %}
-{% block title %}{{ listing.title }} — Deal detail{% endblock %}
+{% block title %}{{ _('{title} — Deal detail', title=listing.title) }}{% endblock %}
 
 {% set note_labels = {'ok': ('Good', '✓'), 'note': ('Note', 'i'), 'warn': ('Warning', '!'), 'err': ('Error', '×')} %}
 
 {% macro bench(value, source) -%}
   {%- if value is not none -%}
-  <div class="bar" title="{{ hardware_score(value, source) }} of 100"><span style="width: {{ [value, 100]|min }}%"></span></div>
+  <div class="bar" title="{{ _('{score} of 100', score=hardware_score(value, source)) }}"><span style="width: {{ [value, 100]|min }}%"></span></div>
   <div class="meta num">{{ hardware_score(value, source) }} / 100</div>
-  {%- else -%}<span class="meta">No benchmark</span>{%- endif -%}
+  {%- else -%}<span class="meta">{{ _("No benchmark") }}</span>{%- endif -%}
 {%- endmacro %}
 
 {% block content %}
 {% set best = scores[0] if scores else none %}
-<nav class="crumbs" aria-label="Breadcrumb"><a href="/deals">Deals</a> / {{ listing.source }} / {{ listing.listing_id }}</nav>
+<nav class="crumbs" aria-label="{{ _('Breadcrumb') }}"><a href="/deals">{{ _("Deals") }}</a> / {{ listing.source }} / {{ listing.listing_id }}</nav>
 
 <div class="detail-title">
   <h1 class="clamp-2">{{ listing.title }}</h1>
   <p class="meta" style="margin-top:6px">
-    {% if listing.status != 'active' %}<span class="badge badge-err">{{ listing.status|capitalize }}</span>{% endif %}
-    <span class="badge">{{ (listing.condition or 'unknown')|capitalize }}</span>
+    {% if listing.status != 'active' %}<span class="badge badge-err">{{ _(listing.status|capitalize) }}</span>{% endif %}
+    <span class="badge">{{ _((listing.condition or 'unknown')|capitalize) }}</span>
     {{ promoted_badge(promoted) }}
     {% if listing.location %} {{ listing.location }} ·{% endif %}
-    listed {{ age_display or '—' }} ago · last seen {{ listing.last_seen_at|local_time }}
+    {{ _('listed {age} ago · last seen {time}', age=age_display or '—', time=listing.last_seen_at|local_time) }}
   </p>
 </div>
 
 {% if listing.status != 'active' %}
 <div class="banner banner-err" role="note"><span class="icon" aria-hidden="true">×</span>
-  <div><strong>This ad is no longer listed.</strong> It was last seen {{ listing.last_seen_at|local_time }}; the details below are from then.</div></div>
+  <div><strong>{{ _("This ad is no longer listed.") }}</strong> {{ _('It was last seen {time}; the details below are from then.', time=listing.last_seen_at|local_time) }}</div></div>
 {% endif %}
 
 <div class="detail-grid">
@@ -40,17 +40,17 @@
     {% macro maker_note(part, taken=true) -%}
       {%- if part in (maker.disagreed or {}) -%}
         {%- set said = maker.disagreed[part] -%}
-        <div class="meta">The ad says {{ said[0] or 'otherwise' }}; {{ maker.source }} says {{ said[1] }}. {{ "The maker's counts." if part == 'screen' else 'The worse counts.' }}</div>
+        <div class="meta">{{ _("The ad says {said}; {source} says {theirs}.", said=stored_text(said[0] or 'otherwise'), source=stored_text(maker.source), theirs=stored_text(said[1])) }} {{ _("The maker's counts.") if part == 'screen' else _("The worse counts.") }}</div>
       {%- elif part in (maker.upgraded or {}) -%}
         {%- set said = maker.upgraded[part] -%}
-        <div class="meta">The ad says {{ said[0] }}; {{ maker.source }} says {{ said[1] }}. An upgrade: the ad's counts, at a little confidence.</div>
+        <div class="meta">{{ _("The ad says {said}; {source} says {theirs}.", said=stored_text(said[0]), source=stored_text(maker.source), theirs=stored_text(said[1])) }} {{ _("An upgrade: the ad's counts, at a little confidence.") }}</div>
       {%- elif taken and part in (maker.taken or []) -%}
-        <div class="meta">Completed from {{ maker.source }}</div>
+        <div class="meta">{{ _('Completed from {source}', source=stored_text(maker.source)) }}</div>
       {%- endif -%}
     {%- endmacro %}
     <section class="panel" aria-labelledby="specs-h">
-      <div class="panel-head"><h2 id="specs-h">Specifications</h2>
-        <span class="meta">Read from the ad{% if maker.source %}, checked against {{ maker.source }}{% endif %} · confidence
+      <div class="panel-head"><h2 id="specs-h">{{ _("Specifications") }}</h2>
+        <span class="meta">{{ _("Read from the ad") }}{% if maker.source %}{{ _(', checked against {source}', source=stored_text(maker.source)) }}{% endif %} · {{ _("confidence") }}
           <span class="conf conf-{{ confidence_level(listing.confidence, full_trust) }}">{{ '%.0f'|format((listing.confidence or 0) * 100) }}%</span></span>
       </div>
       <table class="slots">
@@ -59,65 +59,65 @@
             <td class="slot-name micro">CPU</td>
             <td>{% if cpu.normalized_name or cpu.raw %}<span class="part">{{ cpu.normalized_name or cpu.raw }}</span>
                 {% if 'cpu' in (maker.disagreed or {}) %}{{ maker_note('cpu') }}
-                {% elif cpu.inferred_from %}<div class="meta">Not named in the ad: {{ 'taken from' if cpu.inferred_exact else 'assumed from' }} {{ cpu.inferred_from }}{% if cpu.raw %}; the ad says “{{ cpu.raw }}”{% endif %}</div>
-                {% elif cpu.raw and cpu.normalized_name and cpu.raw != cpu.normalized_name %}<div class="meta">Ad says “{{ cpu.raw }}”</div>{% endif %}
-                {% else %}<span class="missing">Not stated in the ad</span>{% endif %}</td>
+                {% elif cpu.inferred_from %}<div class="meta">{{ _("Not named in the ad: taken from {origin}", origin=stored_text(cpu.inferred_from)) if cpu.inferred_exact else _("Not named in the ad: assumed from {origin}", origin=stored_text(cpu.inferred_from)) }}{% if cpu.raw %}{{ _("; the ad says “{said}”", said=cpu.raw) }}{% endif %}</div>
+                {% elif cpu.raw and cpu.normalized_name and cpu.raw != cpu.normalized_name %}<div class="meta">{{ _('Ad says “{said}”', said=cpu.raw) }}</div>{% endif %}
+                {% else %}<span class="missing">{{ _("Not stated in the ad") }}</span>{% endif %}</td>
             <td class="slot-score">{{ bench(best.cpu_score if best else none, best.hardware_data_source if best else none) }}</td>
           </tr>
           <tr>
-            <td class="slot-name micro">Graphics</td>
+            <td class="slot-name micro">{{ _("Graphics") }}</td>
             <td>{% if gpu.normalized_name or gpu.raw %}<span class="part">{{ gpu.normalized_name or gpu.raw }}</span>
                 <div class="meta">
-                  {%- if gpu.gpu_type in ('dedicated', 'integrated') %}{{ gpu.gpu_type|capitalize }}{% endif %}
+                  {%- if gpu.gpu_type in ('dedicated', 'integrated') %}{{ _(gpu.gpu_type|capitalize) }}{% endif %}
                   {%- if gpu.vram_gb %} · {{ gpu.vram_gb }} GB VRAM{% endif %}
-                  {%- if gpu.inferred_from %} · not named in the ad: taken from {{ gpu.inferred_from }}
-                  {%- elif gpu.from_cpu %} · built into the CPU; the ad does not name it{% endif %}</div>
+                  {%- if gpu.inferred_from %} · {{ _('not named in the ad: taken from {origin}', origin=stored_text(gpu.inferred_from)) }}
+                  {%- elif gpu.from_cpu %} · {{ _("built into the CPU; the ad does not name it") }}{% endif %}</div>
                 {{ maker_note('gpu', taken=false) }}
-                {% elif gpu.gpu_type in ('dedicated', 'integrated') %}<span class="part">{{ gpu.gpu_type|capitalize }}
-                  {%- if gpu.vram_gb %} · {{ gpu.vram_gb }} GB VRAM{% endif %}</span><span class="missing">, model not stated</span>
+                {% elif gpu.gpu_type in ('dedicated', 'integrated') %}<span class="part">{{ _(gpu.gpu_type|capitalize) }}
+                  {%- if gpu.vram_gb %} · {{ gpu.vram_gb }} GB VRAM{% endif %}</span><span class="missing">, {{ _("model not stated") }}</span>
                 {{ maker_note('gpu', taken=false) }}
-                {% else %}<span class="missing">Not stated in the ad</span>{% endif %}</td>
+                {% else %}<span class="missing">{{ _("Not stated in the ad") }}</span>{% endif %}</td>
             <td class="slot-score">{{ bench(best.gpu_score if best else none, best.hardware_data_source if best else none) }}</td>
           </tr>
           <tr>
-            <td class="slot-name micro">Memory</td>
+            <td class="slot-name micro">{{ _("Memory") }}</td>
             <td>{% if specs.ram_gb %}<span class="part">{{ specs.ram_gb }} GB{% if specs.ram_type %} {{ specs.ram_type }}{% endif %}</span>
                 {% if specs.ram_speed_mts %}<div class="meta">{{ specs.ram_speed_mts }} MT/s</div>{% endif %}
                 {{ maker_note('ram') }}
-                {% else %}<span class="missing">Not stated in the ad</span>{% endif %}</td>
+                {% else %}<span class="missing">{{ _("Not stated in the ad") }}</span>{% endif %}</td>
             <td class="slot-score"></td>
           </tr>
           <tr>
-            <td class="slot-name micro">Storage</td>
+            <td class="slot-name micro">{{ _("Storage") }}</td>
             <td>{% if specs.storage_gb %}<span class="part">{{ storage_size(specs.storage_gb) }}{% if specs.storage_type and specs.storage_type != 'unknown' %} {{ specs.storage_type }}{% endif %}</span>
                 {{ maker_note('storage') }}
-                {% else %}<span class="missing">Not stated in the ad</span>{% endif %}</td>
+                {% else %}<span class="missing">{{ _("Not stated in the ad") }}</span>{% endif %}</td>
             <td class="slot-score"></td>
           </tr>
           <tr>
-            <td class="slot-name micro">Screen</td>
-            <td>{% if specs.screen_size_inches %}<span class="part">{{ specs.screen_size_inches }}″</span>{% else %}<span class="missing">Not stated</span>{% endif %}
-                {% if facts.screen %}<div class="meta">{{ facts.screen }} ({{ maker.source }})</div>{% endif %}
+            <td class="slot-name micro">{{ _("Screen") }}</td>
+            <td>{% if specs.screen_size_inches %}<span class="part">{{ specs.screen_size_inches }}″</span>{% else %}<span class="missing">{{ _("Not stated") }}</span>{% endif %}
+                {% if facts.screen %}<div class="meta">{{ facts.screen }} ({{ stored_text(maker.source) }})</div>{% endif %}
                 {{ maker_note('screen') }}</td>
             <td class="slot-score"></td>
           </tr>
           <tr>
-            <td class="slot-name micro">Battery</td>
-            <td>{% if specs.battery_health %}<span class="part">{{ specs.battery_health }}</span>{% else %}<span class="missing">Condition not stated</span>{% endif %}
-                {% if facts.battery %}<div class="meta">{{ facts.battery }} when new ({{ maker.source }})</div>{% endif %}</td>
+            <td class="slot-name micro">{{ _("Battery") }}</td>
+            <td>{% if specs.battery_health %}<span class="part">{{ specs.battery_health }}</span>{% else %}<span class="missing">{{ _("Condition not stated") }}</span>{% endif %}
+                {% if facts.battery %}<div class="meta">{{ _('{battery} when new ({source})', battery=facts.battery, source=stored_text(maker.source)) }}</div>{% endif %}</td>
             <td class="slot-score"></td>
           </tr>
           {% if facts.build or facts.weight %}
           <tr>
-            <td class="slot-name micro">Build</td>
+            <td class="slot-name micro">{{ _("Build") }}</td>
             <td><span class="part">{{ facts.build or facts.weight }}</span>
-                <div class="meta">{% if facts.build and facts.weight %}{{ facts.weight }} · {% endif %}{{ maker.source }}</div></td>
+                <div class="meta">{% if facts.build and facts.weight %}{{ facts.weight }} · {% endif %}{{ stored_text(maker.source) }}</div></td>
             <td class="slot-score"></td>
           </tr>
           {% endif %}
           <tr>
             <td class="slot-name micro">OS</td>
-            <td>{% if specs.operating_system %}<span class="part">{{ specs.operating_system }}</span>{% else %}<span class="missing">Not stated</span>{% endif %}</td>
+            <td>{% if specs.operating_system %}<span class="part">{{ specs.operating_system }}</span>{% else %}<span class="missing">{{ _("Not stated") }}</span>{% endif %}</td>
             <td class="slot-score"></td>
           </tr>
         </tbody>
@@ -128,15 +128,15 @@
     {% for s in scores %}
     <section class="panel" aria-labelledby="score-h-{{ loop.index }}">
       <div class="panel-head">
-        <h2 id="score-h-{{ loop.index }}">Score for {{ s.profile_name }}</h2>
+        <h2 id="score-h-{{ loop.index }}">{{ _('Score for {profile}', profile=s.profile_name) }}</h2>
         <span><span class="score{{ ' score-deal' if s.final_score >= alert_score else '' }}">{{ '%.1f'|format(s.final_score) }}</span>
           <span class="meta">/ 100</span></span>
       </div>
       {% if s.notes %}
-      <ul class="notes" aria-label="Why this score">
+      <ul class="notes" aria-label="{{ _('Why this score') }}">
         {% for level, text in s.notes %}
         {% set lab = note_labels[level] %}
-        <li><span class="badge badge-{{ level }}"><span aria-hidden="true">{{ lab[1] }}&nbsp;</span>{{ lab[0] }}</span><span>{{ text }}</span></li>
+        <li><span class="badge badge-{{ level }}"><span aria-hidden="true">{{ lab[1] }}&nbsp;</span>{{ _(lab[0]) }}</span><span>{{ text }}</span></li>
         {% endfor %}
       </ul>
       {% endif %}
@@ -144,7 +144,7 @@
       {% set ns = namespace(total=0, wsum=0) %}
       {% for c in s.components %}{% set ns.wsum = ns.wsum + c.weight_pct %}{% endfor %}
       <table class="data-table breakdown" style="border-top:1px solid var(--border)">
-        <thead><tr><th>Component</th><th style="width:35%"><span class="sr-only">Bar</span></th><th class="num">Score</th><th class="num">Weight</th><th class="num">Points</th></tr></thead>
+        <thead><tr><th>{{ _("Component") }}</th><th style="width:35%"><span class="sr-only">{{ _("Bar") }}</span></th><th class="num">{{ _("Score") }}</th><th class="num">{{ _("Weight") }}</th><th class="num">{{ _("Points") }}</th></tr></thead>
         <tbody>
           {% for c in s.components %}
           {% set share = c.weight_pct * 100 / ns.wsum if ns.wsum else 0 %}
@@ -160,50 +160,50 @@
           {% endfor %}
         </tbody>
         <tfoot>
-          <tr><td colspan="4"><strong>Weighted total</strong>
-            {% if (ns.total - s.final_score)|abs >= 0.15 %}<span class="meta"> · {{ '%.1f'|format(s.final_score) }} after the confidence adjustment</span>{% endif %}
-            {% if ns.wsum < 99.5 %}<div class="meta">Parts with no data ({{ '%.0f'|format(100 - ns.wsum) }}% of the profile's weight) are left out; the rest share their weight.</div>{% endif %}</td>
+          <tr><td colspan="4"><strong>{{ _("Weighted total") }}</strong>
+            {% if (ns.total - s.final_score)|abs >= 0.15 %}<span class="meta"> · {{ _('{score} after the confidence adjustment', score='%.1f'|format(s.final_score)) }}</span>{% endif %}
+            {% if ns.wsum < 99.5 %}<div class="meta">{{ _("Parts with no data ({share}% of the profile's weight) are left out; the rest share their weight.", share='%.0f'|format(100 - ns.wsum)) }}</div>{% endif %}</td>
             <td class="num"><strong>{{ '%.1f'|format(ns.total) }}</strong></td></tr>
         </tfoot>
       </table>
       {% endif %}
       <div class="panel-body meta" style="border-top:1px solid var(--border)">
-        Performance {{ hardware_score(s.performance_score, s.hardware_data_source) }}
-        · hardware data: {{ {'offline_table': 'benchmark table (~ marks an estimate)', 'heuristic': 'estimated from a similar model (~)', 'none': 'none found'}.get(s.hardware_data_source, s.hardware_data_source or 'none found') }}
-        · scored {{ s.scored_at|local_time }}
+        {{ _('Performance') }} {{ hardware_score(s.performance_score, s.hardware_data_source) }}
+        · {{ _('hardware data:') }} {{ {'offline_table': _('benchmark table (~ marks an estimate)'), 'heuristic': _('estimated from a similar model (~)'), 'none': _('none found')}.get(s.hardware_data_source, s.hardware_data_source or _('none found')) }}
+        · {{ _('scored {time}', time=s.scored_at|local_time) }}
       </div>
     </section>
     {% else %}
-    <div class="empty">No scores recorded for this listing yet.</div>
+    <div class="empty">{{ _("No scores recorded for this listing yet.") }}</div>
     {% endfor %}
 
     {# ---------------- Price history ---------------- #}
     <section class="panel" aria-labelledby="price-h">
-      <div class="panel-head"><h2 id="price-h">Price history</h2>
-        {% if chart and chart.changes %}<span class="meta">{{ chart.changes }} change{{ '' if chart.changes == 1 else 's' }} since {{ chart.start|local_time }}</span>{% endif %}
+      <div class="panel-head"><h2 id="price-h">{{ _("Price history") }}</h2>
+        {% if chart and chart.changes %}<span class="meta">{{ plural(chart.changes, '{n} change since {time}', '{n} changes since {time}', time=chart.start|local_time) }}</span>{% endif %}
       </div>
       {% if not price_history %}
-      <div class="panel-body"><p class="muted">No price history available.</p></div>
+      <div class="panel-body"><p class="muted">{{ _("No price history available.") }}</p></div>
       {% elif chart.changes == 0 %}
-      <div class="panel-body"><p>Unchanged at <strong class="num">{{ format_price(price_history[-1].price_bam, 'BAM') }}</strong> since {{ chart.start|local_time }}.</p></div>
+      <div class="panel-body"><p>{{ _("Unchanged at") }} <strong class="num">{{ format_price(price_history[-1].price_bam, 'BAM') }}</strong> {{ _('since {time}.', time=chart.start|local_time) }}</p></div>
       {% else %}
       <div class="panel-body chart-wrap" style="position:relative">
         {% set pts = [] %}
-        {% for m in chart.marks %}{% set _ = pts.append({'x': m.x, 'y': m.y, 'price': format_price(m.price, 'BAM'), 'at': m.at|local_time}) %}{% endfor %}
+        {% for m in chart.marks %}{% set added = pts.append({'x': m.x, 'y': m.y, 'price': format_price(m.price, 'BAM'), 'at': m.at|local_time}) %}{% endfor %}
         <svg class="chart" id="price-chart" viewBox="0 0 {{ chart.width }} {{ chart.height }}" role="img" tabindex="0"
-             aria-label="Price over time: from {{ format_price(chart.marks[0].price, 'BAM') }} to {{ format_price(chart.current.price, 'BAM') }}, {{ chart.changes }} changes. Use arrow keys to step through them.">
+             aria-label="{{ _('Price over time: from {first} to {last}. Use arrow keys to step through the changes.', first=format_price(chart.marks[0].price, 'BAM'), last=format_price(chart.current.price, 'BAM')) }}">
           {% for t in chart.ticks %}
           <line class="grid" x1="{{ chart.left }}" x2="{{ chart.end_x }}" y1="{{ t.y }}" y2="{{ t.y }}"></line>
-          <text class="axis-label" x="{{ chart.left - 8 }}" y="{{ t.y + 4 }}" text-anchor="end">{{ '{:,.0f}'.format(t.price) }}</text>
+          <text class="axis-label" x="{{ chart.left - 8 }}" y="{{ t.y + 4 }}" text-anchor="end">{{ number(t.price) }}</text>
           {% endfor %}
           <text class="axis-label" x="{{ chart.left }}" y="{{ chart.height - 6 }}">{{ chart.start|local_time }}</text>
-          <text class="axis-label" x="{{ chart.end_x }}" y="{{ chart.height - 6 }}" text-anchor="end">now</text>
+          <text class="axis-label" x="{{ chart.end_x }}" y="{{ chart.height - 6 }}" text-anchor="end">{{ _("now") }}</text>
           <path class="area" d="{{ chart.area }}"></path>
           <path class="line" d="{{ chart.line }}" stroke-linejoin="round" stroke-linecap="round"></path>
           {% for m in chart.marks %}<circle class="point" cx="{{ m.x }}" cy="{{ m.y }}" r="4"></circle>{% endfor %}
-          <text class="axis-label end-label" x="{{ chart.end_x + 8 }}" y="{{ chart.current.y + 4 }}"><tspan font-weight="700">{{ format_price(chart.current.price, 'BAM') }}</tspan> now</text>
+          <text class="axis-label end-label" x="{{ chart.end_x + 8 }}" y="{{ chart.current.y + 4 }}"><tspan font-weight="700">{{ format_price(chart.current.price, 'BAM') }}</tspan> {{ _("now") }}</text>
           {% if chart.low %}
-          <text class="axis-label" x="{{ chart.low.x + 6 }}" y="{{ chart.low.y + 16 }}">low {{ '{:,.0f}'.format(chart.low.price) }}</text>
+          <text class="axis-label" x="{{ chart.low.x + 6 }}" y="{{ chart.low.y + 16 }}">{{ _('low {price}', price=number(chart.low.price)) }}</text>
           {% endif %}
           <line id="crosshair" class="grid" x1="0" x2="0" y1="{{ chart.top }}" y2="{{ chart.base }}" style="stroke: var(--text-muted)" visibility="hidden"></line>
         </svg>
@@ -213,7 +213,7 @@
       {% endif %}
       {% if price_history %}
       <details class="panel-body" style="border-top:1px solid var(--border)">
-        <summary class="meta" style="cursor:pointer">Show as table ({{ price_history|length }} observation{{ '' if price_history|length == 1 else 's' }})</summary>
+        <summary class="meta" style="cursor:pointer">{{ plural(price_history|length, 'Show as table ({n} observation)', 'Show as table ({n} observations)') }}</summary>
         <table class="kv" style="margin-top:8px">
           <tbody>{% for p in price_history|reverse %}
           <tr><th>{{ p.observed_at|local_time }}</th><td class="num" style="text-align:left">{{ format_price(p.price_bam, 'BAM') }}</td></tr>
@@ -225,9 +225,9 @@
 
     {# ---------------- Description ---------------- #}
     <section class="panel" aria-labelledby="desc-h">
-      <div class="panel-head"><h2 id="desc-h">Description from the ad</h2></div>
+      <div class="panel-head"><h2 id="desc-h">{{ _("Description from the ad") }}</h2></div>
       <div class="panel-body">
-        {% if listing.description %}<p class="description">{{ listing.description }}</p>{% else %}<p class="muted">No description stored.</p>{% endif %}
+        {% if listing.description %}<p class="description">{{ listing.description }}</p>{% else %}<p class="muted">{{ _("No description stored.") }}</p>{% endif %}
       </div>
     </section>
   </div>
@@ -235,49 +235,49 @@
   {# ---------------- Side: listing facts ---------------- #}
   <aside class="detail-side">
     <div class="price-box">
-      <div class="micro">Price</div>
+      <div class="micro">{{ _("Price") }}</div>
       <div class="big">{{ format_price(listing.price_bam, listing.currency or 'BAM') }}</div>
       {% if price_drop %}
-      <div class="drop">↓ {{ format_price(price_drop, 'BAM') }} from {{ format_price(highest_price, 'BAM') }}</div>
+      <div class="drop">↓ {{ _('{drop} from {price}', drop=format_price(price_drop, 'BAM'), price=format_price(highest_price, 'BAM')) }}</div>
       {% endif %}
       {% if best %}
       <div class="meta" style="margin-top:6px">
-        Score <span class="score{{ ' score-deal' if best.final_score >= alert_score else '' }}">{{ '%.1f'|format(best.final_score) }}</span>
-        for {{ best.profile_name }}
+        {{ _("Score") }} <span class="score{{ ' score-deal' if best.final_score >= alert_score else '' }}">{{ '%.1f'|format(best.final_score) }}</span>
+        {{ _('for {profile}', profile=best.profile_name) }}
       </div>
       {% endif %}
       {% if listing.url %}
-      <a href="{{ listing.url }}" rel="noopener noreferrer nofollow" target="_blank" class="btn btn-primary btn-block">Open the ad on OLX ↗</a>
+      <a href="{{ listing.url }}" rel="noopener noreferrer nofollow" target="_blank" class="btn btn-primary btn-block">{{ _("Open the ad on OLX ↗") }}</a>
       {% endif %}
     </div>
     <section class="panel" aria-labelledby="facts-h">
-      <div class="panel-head"><h2 id="facts-h">Listing</h2></div>
+      <div class="panel-head"><h2 id="facts-h">{{ _("Listing") }}</h2></div>
       <table class="kv">
         <tbody>
-          <tr><th>Location</th><td>{{ listing.location or '—' }}</td></tr>
-          <tr><th>Posted</th><td>{{ listing.posted_at|local_time if listing.posted_at else '—' }}</td></tr>
-          <tr><th>First seen</th><td>{{ listing.first_seen_at|local_time }}</td></tr>
-          <tr><th>Last seen</th><td>{{ listing.last_seen_at|local_time }}</td></tr>
-          <tr><th>In EUR</th><td class="num" style="text-align:left">{{ '%.0f EUR'|format(listing.total_price_normalized) if listing.total_price_normalized is not none else '—' }}</td></tr>
-          <tr><th>Status</th><td>{{ listing.status|capitalize }}</td></tr>
-          <tr><th>Ad number</th><td class="num" style="text-align:left">{{ listing.listing_id }}</td></tr>
+          <tr><th>{{ _("Location") }}</th><td>{{ listing.location or '—' }}</td></tr>
+          <tr><th>{{ _("Posted") }}</th><td>{{ listing.posted_at|local_time if listing.posted_at else '—' }}</td></tr>
+          <tr><th>{{ _("First seen") }}</th><td>{{ listing.first_seen_at|local_time }}</td></tr>
+          <tr><th>{{ _("Last seen") }}</th><td>{{ listing.last_seen_at|local_time }}</td></tr>
+          <tr><th>{{ _("In EUR") }}</th><td class="num" style="text-align:left">{{ '%.0f EUR'|format(listing.total_price_normalized) if listing.total_price_normalized is not none else '—' }}</td></tr>
+          <tr><th>{{ _("Status") }}</th><td>{{ _(listing.status|capitalize) }}</td></tr>
+          <tr><th>{{ _("Ad number") }}</th><td class="num" style="text-align:left">{{ listing.listing_id }}</td></tr>
         </tbody>
       </table>
     </section>
     {% if copies %}
     <section class="panel" aria-labelledby="copies-h">
-      <div class="panel-head"><h2 id="copies-h">Posted {{ copies|length + 1 }} times</h2></div>
-      <div class="panel-body"><p class="meta">The same title, price and place in other ads:</p></div>
+      <div class="panel-head"><h2 id="copies-h">{{ _('Posted {n} times', n=copies|length + 1) }}</h2></div>
+      <div class="panel-body"><p class="meta">{{ _("The same title, price and place in other ads:") }}</p></div>
       <table class="kv">
         <tbody>{% for c in copies %}
-          <tr><th style="text-transform:none;letter-spacing:0;font-size:13px"><a href="/deals/{{ c.source }}/{{ c.listing_id }}">Ad {{ c.listing_id }}</a></th><td>{{ (c.posted_at or c.first_seen_at)|local_time }}</td></tr>
+          <tr><th style="text-transform:none;letter-spacing:0;font-size:13px"><a href="/deals/{{ c.source }}/{{ c.listing_id }}">{{ _('Ad {number}', number=c.listing_id) }}</a></th><td>{{ (c.posted_at or c.first_seen_at)|local_time }}</td></tr>
         {% endfor %}</tbody>
       </table>
     </section>
     {% endif %}
     {% if scores|length > 1 %}
     <section class="panel" aria-labelledby="profiles-h">
-      <div class="panel-head"><h2 id="profiles-h">By profile</h2></div>
+      <div class="panel-head"><h2 id="profiles-h">{{ _("By profile") }}</h2></div>
       <table class="kv">
         <tbody>{% for s in scores %}
           <tr><th style="text-transform:none;letter-spacing:0;font-size:13px">{{ s.profile_name }}</th><td class="num">{{ '%.1f'|format(s.final_score) }}</td></tr>
@@ -304,7 +304,7 @@
     var p = pts[i], box = svg.getBoundingClientRect(), scale = box.width / svg.viewBox.baseVal.width;
     hair.setAttribute('x1', p.x); hair.setAttribute('x2', p.x); hair.setAttribute('visibility', 'visible');
     tip.firstChild.textContent = p.price;
-    tip.lastChild.textContent = ' from ' + p.at;
+    tip.lastChild.textContent = ' ' + {{ _('from {time}', time='%s')|tojson }}.replace('%s', p.at);
     tip.hidden = false;
     var left = p.x * scale + 12, top = p.y * scale - 10;
     if (left + tip.offsetWidth > box.width) left = p.x * scale - tip.offsetWidth - 12;

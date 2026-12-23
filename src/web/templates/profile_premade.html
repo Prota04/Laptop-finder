@@ -1,44 +1,44 @@
 {% extends "base.html" %}
 {% set active = 'profiles' %}
 {% set tab = 'premade' %}
-{% block title %}Premade profiles — Profiles{% endblock %}
+{% block title %}{{ _("Premade profiles — Profiles") }}{% endblock %}
 {% block content %}
 <div class="page-head">
   <div>
-    <h1>Search profiles</h1>
-    <p class="meta sub">Adding one copies it into your profiles, where you can change it. Your own profiles stay as they are.</p>
+    <h1>{{ _("Search profiles") }}</h1>
+    <p class="meta sub">{{ _("Adding one copies it into your profiles, where you can change it. Your own profiles stay as they are.") }}</p>
   </div>
-  <div class="head-actions"><a href="/profiles/choose" class="btn btn-secondary">Help me choose</a></div>
+  <div class="head-actions"><a href="/profiles/choose" class="btn btn-secondary">{{ _("Help me choose") }}</a></div>
 </div>
 {% include "_profile_tabs.html" %}
 
 <div class="table-wrap">
   <table class="data-table cards-on-mobile">
     <thead>
-      <tr><th>Profile</th><th>Best deal means</th><th>Must have</th><th>Weights</th><th class="buy"><span class="sr-only">Actions</span></th></tr>
+      <tr><th>{{ _("Profile") }}</th><th>{{ _("Best deal means") }}</th><th>{{ _("Must have") }}</th><th>{{ _("Weights") }}</th><th class="buy"><span class="sr-only">{{ _("Actions") }}</span></th></tr>
     </thead>
     <tbody>
       {% for item in presets %}
       {% set p = item.profile %}
       <tr>
         <td class="title-cell">
-          <strong>{{ item.preset.name }}</strong>
-          <div class="meta clamp-2">{{ item.preset.summary }}</div>
+          <strong>{{ _(item.preset.name) }}</strong>
+          <div class="meta clamp-2">{{ _(item.preset.summary) }}</div>
         </td>
-        <td data-label="Best deal means">{{ mode_labels.get(p.mode, p.mode) }}</td>
-        <td data-label="Must have"><div class="chips">{% for x in filter_summary(p.filters) %}<span class="chip">{{ x }}</span>{% endfor %}</div></td>
-        <td data-label="Weights" class="meta">
+        <td data-label="{{ _('Best deal means') }}">{{ _(mode_labels.get(p.mode, p.mode)) }}</td>
+        <td data-label="{{ _('Must have') }}"><div class="chips">{% for x in filter_summary(p.filters) %}<span class="chip">{{ x }}</span>{% endfor %}</div></td>
+        <td data-label="{{ _('Weights') }}" class="meta">
           {% for label, share in weight_shares(p.weights) %}{{ label }} <span class="num">{{ '%.0f'|format(share) }}%</span>{% if not loop.last %} · {% endif %}{% endfor %}
         </td>
         <td class="buy">
           <div class="row-actions">
             {% if item.added %}
-            <a href="/settings/profiles/{{ item.preset.name|urlencode }}/edit" class="badge badge-ok" title="You have a profile with this name">In your profiles</a>
+            <a href="/settings/profiles/{{ item.added|urlencode }}/edit" class="badge badge-ok" title="{{ _('You have a profile with this name') }}">{{ _("In your profiles") }}</a>
             {% else %}
-            <a href="/settings/profiles/new?preset={{ item.preset.key|urlencode }}" class="btn btn-secondary btn-sm">Customize</a>
+            <a href="/settings/profiles/new?preset={{ item.preset.key|urlencode }}" class="btn btn-secondary btn-sm">{{ _("Customize") }}</a>
             <form method="post" action="/profiles/premade/add">
               <input type="hidden" name="preset" value="{{ item.preset.key }}">
-              <button type="submit" class="btn btn-primary btn-sm">Add and turn on</button>
+              <button type="submit" class="btn btn-primary btn-sm">{{ _("Add and turn on") }}</button>
             </form>
             {% endif %}
           </div>
@@ -48,5 +48,5 @@
     </tbody>
   </table>
 </div>
-<p class="meta">Battery life, weight and screen quality are not judged yet, so no profile is about them.</p>
+<p class="meta">{{ _("Battery life, weight and screen quality are not judged yet, so no profile is about them.") }}</p>
 {% endblock %}

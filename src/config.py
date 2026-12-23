@@ -438,7 +438,14 @@ class ScoringConfig(BaseModel):
     #: ... down to this share of it at 0% confidence, so a listing nothing
     #: is known about never ranks near the top.
     zero_confidence_score_factor: float = Field(default=0.5, ge=0, le=1)
-    explanation_language: Literal["en", "bs"] = "en"
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_explanation_language(cls, data: Any) -> Any:
+        """Ignore a setting nothing used; ``AppConfig.language`` replaces it."""
+        if isinstance(data, dict) and "explanation_language" in data:
+            data = {k: v for k, v in data.items() if k != "explanation_language"}
+        return data
 
 
 class LocationConfig(BaseModel):
@@ -523,6 +530,9 @@ class AppConfig(BaseModel):
 
     app_name: str = "OLX Laptop Deal Tracker"
     version: str = "0.1.0"
+    #: The language of the dashboard, the alerts and the digest: English or
+    #: Serbian (:mod:`src.utils.i18n`). Logs and config errors stay in English.
+    language: Literal["en", "sr"] = "en"
     check_interval_minutes: int = Field(default=10, ge=1, le=1440)
     currency: str = "BAM"
     timezone: str = "Europe/Sarajevo"

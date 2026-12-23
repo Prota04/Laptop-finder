@@ -17,6 +17,7 @@ from typing import Any, Callable, Iterable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..config import WEEKDAYS, AppConfig, DigestConfig
+from ..utils.i18n import _, date_text
 
 __all__ = [
     "DUE_AFTER_KEY",
@@ -109,8 +110,8 @@ def pick_deals(
 
 
 def when_text(moment: datetime) -> str:
-    """'Monday 15 December, 08:00'."""
-    return f"{moment:%A} {moment.day} {moment:%B}, {moment:%H:%M}"
+    """'Monday 15 December, 08:00' in the chosen language."""
+    return _("{date}, {time}", date=date_text(moment), time=f"{moment:%H:%M}")
 
 
 def _stored_time(storage: Any, key: str) -> datetime | None:
@@ -135,7 +136,7 @@ def schedule(config: AppConfig, storage: Any, now: datetime) -> dict[str, str | 
     upcoming: str | None = None
     if cfg.frequency != "off" and config.notification.enabled:
         if is_due(cfg, now, tz, _stored_time(storage, DUE_AFTER_KEY)):
-            upcoming = "with the next check"
+            upcoming = _("with the next check")
         else:
             upcoming = when_text(next_time(cfg, now, tz))  # type: ignore[arg-type]
     return {"next": upcoming, "last": when_text(sent.astimezone(tz)) if sent else None}

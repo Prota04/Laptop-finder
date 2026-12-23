@@ -13,11 +13,13 @@ from src.services.hardware_benchmarks import (
     benchmark_key,
     benchmark_score,
     dataset,
+    laptop_cpu_ceilings,
     load_dataset,
     lookup_keys,
     use_dataset,
 )
 from src.services.scoring_engine import _estimate_penalty
+from src.services.spec_normalizer import normalize_cpu
 
 
 @pytest.fixture(autouse=True)
@@ -257,3 +259,33 @@ class TestOrder:
     @pytest.mark.parametrize("name", ["Intel UHD Graphics 620", "Intel HD Graphics 520"])
     def test_basic_integrated_graphics_stay_low(self, name):
         assert benchmark_score("gpu", name).score < 10
+
+
+class TestLaptopCpuCeilings:
+    def test_best_laptop_cpu_of_each_name(self):
+        with_data(cpus={
+            "intel core i5-1135g7": 32.0, "intel core i5-11400h": 49.0,
+            "intel core i5-11600k": 61.0,  # a desktop part
+            "intel core i5-560m": 8.0, "intel core i5-14500hx": 84.0,
+            "intel core 5 210h": 57.0, "intel core 5 221e": 91.0,  # an embedded one
+            "intel core 3 100u": 41.0, "intel core i3-1315u": 37.0,
+            "intel core ultra 5 225h": 82.0, "intel core ultra 7 355": 63.0,
+            "amd ryzen 5 7535hs": 56.0, "amd ryzen 5 9600": 86.0,  # a desktop part
+            "amd ryzen 5 230": 64.0, "amd ryzen ai 5 340": 61.0, "amd ryzen ai 9 hx 370": 100.0,
+        })
+        assert laptop_cpu_ceilings() == {
+            "intel core i5 11th gen": 49.0, "intel core i5 1st gen": 8.0, "intel core i5 14th gen": 84.0,
+            "intel core i3 13th gen": 37.0,
+            "intel core i5": 84.0, "intel core 5": 84.0,  # ads mix the two names up
+            "intel core i3": 41.0, "intel core 3": 41.0,
+            "intel core ultra 5": 82.0, "intel core ultra 7": 63.0,
+            "amd ryzen 5": 64.0, "amd ryzen 9": 100.0,
+        }
+
+    @pytest.mark.parametrize("name", [
+        "Intel Core i5", "Intel Core i7 11th Gen", "Intel Core i5 3rd Gen", "Intel Core i3 2nd Gen",
+        "Intel Core i5 1st Gen", "Intel Core 7", "Intel Core Ultra 5", "AMD Ryzen 7",
+    ])
+    def test_names_as_the_spec_reader_writes_them(self, name):
+        assert normalize_cpu(name).canonical == name
+        assert laptop_cpu_ceilings()[name.lower()] >= benchmark_score("cpu", name).score

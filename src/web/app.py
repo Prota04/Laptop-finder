@@ -30,6 +30,7 @@ from fastapi.responses import PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
+from src.utils import i18n
 from src.utils.formatters import format_price
 from src.web.deal_queries import humanize_age, storage_size
 from src.web.presenters import (
@@ -53,6 +54,16 @@ TEMPLATES_DIR = WEB_DIR / "templates"
 STATIC_DIR = WEB_DIR / "static"
 
 __all__ = ["create_app", "reload_config"]
+
+#: What the scripts in ``static`` write on the page; base.html hands them over.
+SCRIPT_TEXTS = (
+    "Run Check",
+    "Checking…",
+    "Checking: {step}",
+    "in {time}",
+    "All of Bosnia and Herzegovina",
+    "{first}, {second} and {n} more",
+)
 
 
 def _local_time(app: FastAPI, iso: str | None) -> str:
@@ -106,6 +117,7 @@ def create_app(
         redoc_url=None,
     )
 
+    i18n.use(getattr(config, "language", None))
     app.state.storage = storage
     app.state.config = config
     app.state.config_path = config_path
@@ -116,6 +128,12 @@ def create_app(
     app.state.templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
     # Make helpers available inside templates without per-route plumbing.
     env = app.state.templates.env
+    env.globals["_"] = i18n._
+    env.globals["plural"] = i18n.plural
+    env.globals["number"] = i18n.number
+    env.globals["stored_text"] = i18n.stored_text
+    env.globals["html_lang"] = i18n.html_lang
+    env.globals["script_texts"] = lambda: {text: i18n._(text) for text in SCRIPT_TEXTS}
     env.globals["humanize_age"] = humanize_age
     env.globals["format_price"] = format_price
     env.globals["hardware_score"] = hardware_score

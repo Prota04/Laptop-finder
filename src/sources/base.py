@@ -77,26 +77,30 @@ class RawListing:
 
 
 
+#: Lowest and highest price in KM; None: no bound.
+PriceRange = tuple[float | None, float | None]
+
+
 @dataclass(frozen=True)
 class FetchPlan:
     """What the scheduler knows that helps an adapter fetch only what matters.
 
     Adapters use what applies to them and ignore the rest.
 
-    * ``price_min_bam`` / ``price_max_bam`` — the active profiles' combined
-      budget in KM; a search can leave out ads outside it.
+    * ``price_ranges`` — the active profiles' budgets in KM as ``(lowest,
+      highest)``, cheapest first, None where there is no bound; a search can
+      leave out ads outside them. The ranges do not overlap.
     * ``city_ids`` — OLX's ids of the only cities ads may be from; empty: any.
     * ``posted_after`` — ads posted earlier fit no active profile's age limit.
     * ``known_ads`` — the ads stored before this run: listing id → the date the
       source gave the ad when it was last read (None if it gave none).
     * ``resume`` — what the adapter returned as :attr:`FetchResult.resume` on
-      the previous run, in its own format (e.g. how far a scan got).
+      the previous run (how far its scans of older pages got).
     * ``on_page`` — called after each result page requested, for the
       progress bar.
     """
 
-    price_min_bam: float | None = None
-    price_max_bam: float | None = None
+    price_ranges: tuple[PriceRange, ...] = ((None, None),)
     city_ids: frozenset[int] = frozenset()
     posted_after: datetime | None = None
     known_ads: Mapping[str, datetime | None] = field(default_factory=dict)
@@ -129,7 +133,12 @@ class FetchResult:
     skipped_pages: int = 0
     completed: bool = True          # False => a page was lost (block/error/cap)
     exhausted: bool = False         # True => the source's whole catalogue was read
-    #: State to hand back as ``FetchPlan.resume`` next run; None keeps the old one.
+    #: State to hand back as ``FetchPlan.resume`` next run; None keeps the old
+    #: one: ``{"searches": {search: position}}``, a position holding
+    #: ``next_page``, ``started_at`` (when that search's scan last started
+    #: over), ``scanned_at`` (when it last read a page), ``pages`` (how many
+    #: the last whole scan had), ``price_min``, ``price_max`` and ``places``
+    #: (whether it asks for the user's places only). The dashboard shows them.
     resume: dict[str, Any] | None = None
     fetched_at: datetime = field(
         default_factory=lambda: datetime.now(timezone.utc)

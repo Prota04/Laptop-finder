@@ -1,10 +1,13 @@
-"""GET /logs — recent fetch/run logs (PRD §17 logging, §14 item 15)."""
+"""GET /logs — recent fetch/run logs (PRD §17 logging, §14 item 15) and where
+the scans of older result pages are."""
 
 from __future__ import annotations
 
 import json
 
 from fastapi import APIRouter, Request
+
+from src.web.presenters import scans
 
 router = APIRouter()
 
@@ -24,5 +27,5 @@ async def logs_page(request: Request, limit: int = 20):
     return request.app.state.templates.TemplateResponse(
         request,
         "logs.html",
-        {"runs": runs},
+        {"runs": runs, "scans": scans(storage, request.app.state.config)},
     )

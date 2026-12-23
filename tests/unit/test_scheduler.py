@@ -1293,7 +1293,7 @@ class PlanRecorder(FakeAdapter):
 
 
 @pytest.mark.asyncio
-async def test_fetch_plan_spans_the_active_profiles(base_config_dict, db):
+async def test_fetch_plan_covers_the_active_profiles(base_config_dict, db):
     cfg = make_app_cfg(base_config_dict, profiles=[
         profile_dict(filters={
             "price_min": 400, "price_max": 1100, "max_listing_age_hours": 72}),
@@ -1306,10 +1306,32 @@ async def test_fetch_plan_spans_the_active_profiles(base_config_dict, db):
     await sched.run_once()
     await sched.run_once()
     first, second = adapter.plans
-    assert (first.price_min_bam, first.price_max_bam) == (400, 2500)
+    assert first.price_ranges == ((400, 1100), (1500, 2500))
     assert first.posted_after == NOW - timedelta(hours=240)
     assert first.known_ads == {}
     assert set(second.known_ads) == {"L1", "L2"}
+
+
+@pytest.mark.parametrize("budgets, searched", [
+    ([(1500, 2500), (300, 800)], ((300, 800), (1500, 2500))),
+    ([(300, 800), (700, 1200), (400, 500)], ((300, 1200),)),
+    ([(300, 1000), (1001, 2000)], ((300, 2000),)),  # a second search costs more than it saves
+    ([(None, 400), (1500, None)], ((None, 400), (1500, None))),
+    ([(300, 800), (None, None)], ((None, None),)),
+    ([(1500, 2500), (1600, None)], ((1500, None),)),
+])
+def test_only_budgets_with_a_gap_are_searched_separately(base_config_dict, db, budgets, searched):
+    profiles = [
+        profile_dict(name=f"P{i}" if i else "Best Value Laptop", filters={
+            key: value for key, value in (("price_min", lo), ("price_max", hi)) if value is not None
+        })
+        for i, (lo, hi) in enumerate(budgets)
+    ]
+    sched = scheduler_for(make_app_cfg(base_config_dict, profiles=profiles), db)
+    assert sched._budgets() == searched
+    # The progress bar allows for each search's newest pages.
+    sc = sched.config.sources[0]
+    assert sched._progress_plan()["search"][1] == sc.max_pages * len(searched) + sc.older_pages_per_run
 
 
 @pytest.mark.asyncio
@@ -1337,8 +1359,7 @@ async def test_a_profile_without_a_limit_lifts_it(base_config_dict, db):
     adapter = PlanRecorder(listings=two_raw())
     await scheduler_for(cfg, db, adapters={"olx_ba": adapter}).run_once()
     plan = adapter.plans[0]
-    assert plan.price_min_bam == 200
-    assert plan.price_max_bam is None
+    assert plan.price_ranges == ((200, None),)
     assert plan.posted_after is None
 
 
@@ -1418,7 +1439,7 @@ async def test_adapters_are_closed(base_config_dict, db):
 
 @pytest.mark.asyncio
 async def test_loop_starts_at_once_and_follows_the_interval(base_config_dict, db):
-    from src.services.scheduler import LOOP_JOB_ID, start_loop
+    from src.services.scheduler import LOOP_JOB_ID, PAGES_JOB_ID, start_loop
 
     sched = scheduler_for(
         make_app_cfg(base_config_dict), db,
@@ -1434,6 +1455,7 @@ async def test_loop_starts_at_once_and_follows_the_interval(base_config_dict, db
 
         sched.update_config(make_app_cfg({**base_config_dict, "check_interval_minutes": 45}))
         assert loop.get_job(LOOP_JOB_ID).trigger.interval == timedelta(minutes=45)
+        assert loop.get_job(PAGES_JOB_ID).trigger.interval == timedelta(minutes=1)
     finally:
         loop.shutdown(wait=False)
 

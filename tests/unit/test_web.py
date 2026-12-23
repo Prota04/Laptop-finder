@@ -9,6 +9,7 @@ inactive listing and one run log.
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -29,6 +30,7 @@ from src.models.domain import (
 from src.services.scheduler import RunResult
 from src.storage.database import Storage
 from src.web.app import create_app
+from src.web.presenters import scans
 
 PROFILE = "Test Profile"
 TITLE = "Lenovo ThinkPad T480 i5-8350U 16GB 512GB SSD"
@@ -189,6 +191,45 @@ async def test_logs_page(client):
     r = await client.get("/logs")
     assert r.status_code == 200
     assert "success" in r.text
+
+
+def scan_position(next_page, started, scanned=None, **kwargs):
+    return {"next_page": next_page, "started_at": started, "scanned_at": scanned,
+            "price_min": None, "price_max": None, "places": False, **kwargs}
+
+
+@pytest.mark.asyncio
+async def test_logs_page_shows_where_the_scans_are(app, client, storage, base_config_dict):
+    app.state.config = AppConfig.model_validate(base_config_dict)
+    source = app.state.config.enabled_sources[0]
+    r = await client.get("/logs")
+    assert f"Scan of older pages: {source.name}" in r.text and "Not noted yet" in r.text
+
+    storage.set_meta(f"fetch_resume:{source.name}", json.dumps({"searches": {
+        "dear": scan_position(8, "2026-12-17T17:02:00+00:00", "2026-12-17T18:20:00+00:00",
+                              price_min=1500, price_max=2500, places=True, pages=36),
+        "cheap": scan_position(2, None, price_max=400),
+    }}))
+    text = " ".join((await client.get("/logs")).text.split())
+    rows = text[text.index("Scan of older pages"):].split("<tr>")[2:]
+    assert "Up to 400 KM" in rows[0] and "Not known yet" in rows[0]
+    for shown in ("1,500–2,500 KM", "your places only", "of about 36", "2026-12-17 18:02", "2026-12-17 19:20"):
+        assert shown in rows[1], shown
+    assert "The searches take turns" in text
+
+
+@pytest.mark.asyncio
+async def test_logs_page_says_when_the_scan_is_off(app, client, base_config_dict):
+    base_config_dict["sources"][0]["older_pages_per_run"] = 0
+    app.state.config = AppConfig.model_validate(base_config_dict)
+    assert "Off: checks read only the newest pages." in (await client.get("/logs")).text
+
+
+@pytest.mark.parametrize("saved", ["not json", "[]", '{"searches": [1]}', '{"search": "x", "next_page": 4}'])
+def test_unreadable_scan_positions_are_left_out(storage, base_config_dict, saved):
+    config = AppConfig.model_validate(base_config_dict)
+    storage.set_meta(f"fetch_resume:{config.enabled_sources[0].name}", saved)
+    assert [s["searches"] for s in scans(storage, config)] == [[] for _ in config.enabled_sources]
 
 
 @pytest.mark.asyncio
@@ -857,6 +898,77 @@ async def test_settings_general_unknown_place(tmp_path, storage, base_config_dic
     assert "unknown place" in r.text
     assert _soup(r.text).select_one(".loc-label").text == "Zagreb"  # as chosen
     assert app.state.config.location.places == ()
+
+
+# --------------------------------------------------------------------------- #
+# Fetch limits
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture()
+def fetching(storage, base_config_dict, write_config):
+    """An app with one source and its general-settings form's fields."""
+    base_config_dict["sources"] = [
+        {"name": "olx_ba", "max_pages": 3, "older_pages_per_run": 2, "delay_between_requests_seconds": 5,
+         "ad_page_delay_seconds": 3, "ad_pages_per_run": 12},
+        {"name": "off", "enabled": False, "max_pages": 9},
+    ]
+    return create_app(storage=storage, config=AppConfig.model_validate(base_config_dict),
+                      config_path=write_config(base_config_dict))
+
+
+async def _save_limits(app, **fields):
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://x") as c:
+        page = _soup((await c.get("/settings/general")).text)
+        shown = {i["name"]: i["value"] for i in page.select("input[name$=':olx_ba']")}
+        assert not page.select("input[name$=':off']")
+        data = {**shown, **{f"{name}:olx_ba": value for name, value in fields.items()}}
+        return shown, await c.post("/settings/general", data=data, follow_redirects=False)
+
+
+@pytest.mark.asyncio
+async def test_fetch_limits_are_saved(fetching):
+    shown, r = await _save_limits(
+        fetching, max_pages="5", older_pages_per_run="0", delay_between_requests_seconds="7.5"
+    )
+    assert shown == {
+        "max_pages:olx_ba": "3", "older_pages_per_run:olx_ba": "2",
+        "delay_between_requests_seconds:olx_ba": "5",
+    }
+    assert r.status_code == 303
+    source, other = fetching.state.config.sources
+    assert (source.max_pages, source.older_pages_per_run, source.delay_between_requests_seconds) == (5, 0, 7.5)
+    # What the form does not show is kept.
+    assert (source.ad_page_delay_seconds, source.ad_pages_per_run) == (3, 12)
+    assert (other.name, other.enabled, other.max_pages) == ("off", False, 9)
+    async with AsyncClient(transport=ASGITransport(app=fetching), base_url="http://x") as c:
+        assert "Up to 5 newest and 0 older pages, 7.5 s apart" in (await c.get("/settings")).text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field, value, says", [
+    ("max_pages", "21", "max_pages"),
+    ("older_pages_per_run", "two", "not a whole number"),
+    ("delay_between_requests_seconds", "1", "olx_ba: requests must be at least 3 seconds apart"),
+])
+async def test_fetch_limits_out_of_range_are_not_saved(fetching, field, value, says):
+    before = fetching.state.config.sources
+    _, r = await _save_limits(fetching, **{field: value})
+    assert r.status_code == 422
+    assert says in r.text
+    assert _soup(r.text).select_one(f"input[name='{field}:olx_ba']")["value"] == value  # as typed
+    assert fetching.state.config.sources == before
+
+
+@pytest.mark.asyncio
+async def test_a_shorter_delay_set_by_hand_can_stay(fetching):
+    config = fetching.state.config
+    source = config.sources[0].model_copy(update={"delay_between_requests_seconds": 2.0})
+    fetching.state.config = config.model_copy(update={"sources": [source, *config.sources[1:]]})
+    _, r = await _save_limits(fetching, max_pages="4")
+    assert r.status_code == 303
+    saved = fetching.state.config.sources[0]
+    assert (saved.max_pages, saved.delay_between_requests_seconds) == (4, 2.0)
 
 
 @pytest.mark.asyncio

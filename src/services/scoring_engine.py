@@ -126,6 +126,12 @@ PERFORMANCE_BLEND: dict[str, tuple[float, float]] = {
     "creative": (0.60, 0.40),
 }
 DEFAULT_USE_CASE = "general"
+#: Words in a profile's name or description that tell its use case.
+_USE_CASE_WORDS = {
+    "gaming": ("gaming",),
+    "programming": ("programming", "programiranj"),
+    "creative": ("creative", "kreativ"),
+}
 
 MODES = ("best_value", "cheapest_acceptable", "performance_per_price")
 
@@ -799,8 +805,8 @@ class ScoringEngine:
     @staticmethod
     def _resolve_use_case(profile: SearchProfile) -> str:
         hay = f"{profile.name} {profile.description or ''}".lower()
-        for key in ("gaming", "programming", "creative"):
-            if key in hay:
+        for key, words in _USE_CASE_WORDS.items():
+            if any(word in hay for word in words):
                 return key
         return DEFAULT_USE_CASE
 

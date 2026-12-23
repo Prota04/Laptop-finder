@@ -19,10 +19,11 @@ Politeness (rate limiting, block detection, backoff) is inherited from
 
 What a run reads (see :meth:`OlxAdapter.fetch_raw_listings`): the search is
 sorted newest first and, given a :class:`~src.sources.base.FetchPlan`, limited
-to the active profiles' budget. The run reads the newest pages until it meets
-ads it already knows, then continues a scan through the older pages where the
-previous run left off, a few pages at a time. When ads may only be from certain
-cities, that scan searches those cities alone. OLX's default order
+to the active profiles' budgets, one search for each price range. The run reads
+the newest pages of each search until it meets ads it already knows, then
+continues a scan through the older pages of one of them where the previous run
+left off, a few pages at a time; the searches take turns. When ads may only be
+from certain cities, that scan searches those cities alone. OLX's default order
 ("Preporučeno") lists every promoted ad before any ordinary one, so it is
 never used: its first pages hold promoted ads only.
 
@@ -38,12 +39,19 @@ import math
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Iterable
 from urllib.parse import urlencode
 
 from src.config import SourceConfig
 from src.models.domain import AdDetails
-from src.sources.base import BaseSourceAdapter, FetchPlan, FetchResult, PermanentHTTPError, RawListing
+from src.sources.base import (
+    BaseSourceAdapter,
+    FetchPlan,
+    FetchResult,
+    PermanentHTTPError,
+    PriceRange,
+    RawListing,
+)
 from src.sources.nuxt_payload import PayloadError, SearchPage, extract_ad_page, extract_search_page
 from src.utils.places import city_by_olx_id
 from src.utils.rate_limit import BlockedError, RateLimitExceeded
@@ -179,23 +187,24 @@ class OlxAdapter(BaseSourceAdapter):
         return CATEGORY_ID_ALIASES.get(key, CATEGORY_ID_ALIASES.get(value, LAPTOPI_CATEGORY_ID))
 
     def _search_params(
-        self, plan: FetchPlan | None = None, *, in_places: bool = False
+        self, prices: PriceRange = (None, None), city_ids: Iterable[int] = ()
     ) -> list[tuple[str, str]]:
-        """Query parameters of the search, apart from the page number.
+        """Query parameters of a search, apart from the page number.
 
-        The laptop category, the plan's budget in whole KM (widened outwards,
-        so no ad on the edge is lost), with ``in_places`` the plan's cities,
-        and newest-first order.
+        The laptop category, the price range in whole KM (widened outwards,
+        so no ad on the edge is lost), the cities, if any, and newest-first
+        order.
         """
         params = [(CATEGORY_ID_PARAM, self._category_id)]
         currency = self.source_config.currency if self.source_config else "BAM"
-        if plan is not None and currency == "BAM":
-            if plan.price_min_bam is not None and plan.price_min_bam > 0:
-                params.append((PRICE_FROM_PARAM, str(math.floor(plan.price_min_bam))))
-            if plan.price_max_bam is not None:
-                params.append((PRICE_TO_PARAM, str(math.ceil(plan.price_max_bam))))
-        if plan is not None and in_places and plan.city_ids:
-            params.append((CITIES_PARAM, ",".join(map(str, sorted(plan.city_ids)))))
+        if currency == "BAM":
+            lowest, highest = prices
+            if lowest is not None and lowest > 0:
+                params.append((PRICE_FROM_PARAM, str(math.floor(lowest))))
+            if highest is not None:
+                params.append((PRICE_TO_PARAM, str(math.ceil(highest))))
+        if city_ids:
+            params.append((CITIES_PARAM, ",".join(map(str, sorted(city_ids)))))
         params.extend(SORT_NEWEST_FIRST)
         return params
 
@@ -225,18 +234,22 @@ class OlxAdapter(BaseSourceAdapter):
     ) -> FetchResult:
         """Read the newest result pages, then (given a ``plan``) some older ones.
 
-        1. **Newest pages**, up to ``max_pages`` (default: the source's
-           ``max_pages``). With a plan this stops early at the first page whose
-           oldest ad is stored with the same date (``plan.known_ads``) or was
-           posted before ``plan.posted_after``: every later page holds older ads.
-        2. **Older pages**, only with a plan: ``older_pages_per_run`` pages,
-           continuing where the previous run stopped (``plan.resume``). The
-           scan starts over at page 2 after the last page OLX serves (it
-           serves only the first 50), or once pages only hold ads older than
-           ``plan.posted_after``. The position comes back in
-           :attr:`FetchResult.resume`. With ``plan.city_ids`` the scan
-           searches those cities only, from page 1. The newest pages stay
-           country-wide: ads from elsewhere teach the market prices too.
+        There is one search for each of ``plan.price_ranges``.
+
+        1. **Newest pages** of every search, up to ``max_pages`` of each
+           (default: the source's ``max_pages``). With a plan this stops early
+           at the first page whose oldest ad is stored with the same date
+           (``plan.known_ads``) or was posted before ``plan.posted_after``:
+           every later page holds older ads.
+        2. **Older pages**, only with a plan: ``older_pages_per_run`` pages of
+           one search, the one whose turn is longest ago, continuing where
+           that search's scan stopped (``plan.resume``). A scan starts over
+           at page 2 after the last page OLX serves (it serves only the first
+           50), or once pages only hold ads older than ``plan.posted_after``.
+           The positions come back in :attr:`FetchResult.resume`. With
+           ``plan.city_ids`` the scan searches those cities only, from page 1.
+           The newest pages stay country-wide: ads from elsewhere teach the
+           market prices too.
 
         Everything stops at a block signal (403/429/challenge page, sets
         ``blocked``), when the rate-limit budget is spent, or at a page that
@@ -247,9 +260,75 @@ class OlxAdapter(BaseSourceAdapter):
         if max_pages is None:
             max_pages = self.source_config.max_pages if self.source_config else 3
         max_pages = max(1, int(max_pages))
-        walk = _Walk(self._search_params(plan), FetchResult(source=self.get_source_name()))
+        older = self.source_config.older_pages_per_run if plan and self.source_config else 0
+        result = FetchResult(source=self.get_source_name())
+        now = result.fetched_at.isoformat()
 
-        status, reached, page = "ok", None, 0
+        # By search, as price ranges a source cannot ask for make the same one.
+        searches: dict[str, tuple[_Walk, _Walk]] = {}
+        for prices in plan.price_ranges if plan is not None else ((None, None),):
+            walk = scan = _Walk(self._search_params(prices), result)
+            if plan is not None and plan.city_ids:
+                scan = _Walk(self._search_params(prices, plan.city_ids), result, scan_from=1)
+            searches.setdefault(walk.search_key, (walk, scan))
+        saved = _saved_positions(plan)
+        before = {
+            scan.search_key: saved[scan.search_key]
+            for _, scan in searches.values() if scan.search_key in saved
+        }
+        positions = dict(before)
+
+        status = "ok"
+        scans: list[_Walk] = []  # those with older pages to read
+        for walk, scan in searches.values():
+            status, reached, page = await self._read_newest_pages(walk, plan, max_pages)
+            if status == "stop":
+                break
+            if older <= 0:
+                continue
+            position = {**positions.get(scan.search_key, {}), **scan.described()}
+            if status == "end" or walk.at_last_page(page) or reached == "old":
+                # The newest pages held everything a profile can use.
+                position |= {"next_page": scan.scan_from, "started_at": now}
+            else:
+                scans.append(scan)
+                first = page + 1 if scan is walk else scan.scan_from
+                following = max(first, position.get("next_page", 0))
+                if (
+                    reached == "known"
+                    and "next_page" in position
+                    and not scan.at_last_page(following - 1)
+                ):
+                    position["next_page"] = following
+                else:
+                    # A new search, one with fewer results than when its position
+                    # was saved, or unread ads right after the newest pages.
+                    position |= {"next_page": first, "started_at": now}
+            positions[scan.search_key] = position
+
+        if status != "stop" and scans:
+            scan = min(scans, key=lambda s: positions[s.search_key].get("scanned_at") or "")
+            positions[scan.search_key] = await self._read_older_pages(
+                scan, plan, positions[scan.search_key], older, now
+            )
+        if positions != before:
+            result.resume = {"searches": positions}
+
+        if len(searches) == 1:
+            narrowed = any(key in (PRICE_FROM_PARAM, PRICE_TO_PARAM) for key, _ in walk.params)
+            result.exhausted = walk.read_everything() and not narrowed
+        return result
+
+    async def _read_newest_pages(
+        self, walk: "_Walk", plan: FetchPlan | None, max_pages: int
+    ) -> tuple[str, str | None, int]:
+        """Read ``walk``'s first pages until they hold nothing new.
+
+        Returns the last page's status (see :meth:`_read_page`), why the pages
+        after it hold nothing new (see :func:`_reached_older_ads`; None: they
+        may) and its number.
+        """
+        status, page = "ok", 0
         for page in range(1, max_pages + 1):
             status, fresh = await self._read_page(walk, page)
             if plan is not None:
@@ -259,71 +338,33 @@ class OlxAdapter(BaseSourceAdapter):
             if status == "ok" and plan is not None:
                 reached = _reached_older_ads(fresh, plan)
                 if reached:
-                    break
-
-        if plan is not None and status != "stop":
-            scan, after = walk, page
-            if plan.city_ids:
-                scan = _Walk(self._search_params(plan, in_places=True), walk.result, scan_from=1)
-                after = 0
-            if status == "end" or walk.at_last_page(page) or reached == "old":
-                # The newest pages held everything a profile can use.
-                walk.result.resume = scan.position(scan.scan_from)
-            else:
-                # Not reaching stored ads means the unread ones continue right here.
-                await self._read_older_pages(
-                    scan, plan, after=after, continue_scan=reached == "known"
-                )
-
-        result = walk.result
-        narrowed = any(key in (PRICE_FROM_PARAM, PRICE_TO_PARAM) for key, _ in walk.params)
-        result.exhausted = walk.read_everything() and not narrowed
-        return result
+                    return status, reached, page
+        return status, None, page
 
     async def _read_older_pages(
-        self, walk: "_Walk", plan: FetchPlan, *, after: int, continue_scan: bool
-    ) -> None:
-        """Read the next few older pages; record where the next run picks up.
-
-        ``continue_scan`` resumes the previous run's position, otherwise the
-        pages right after ``after`` come first.
-        """
-        older = self.source_config.older_pages_per_run if self.source_config else 0
-        if older <= 0:
-            return
-        page = after + 1
-        saved = plan.resume or {}
-        if (
-            continue_scan
-            and saved.get("search") == walk.search_key
-            and isinstance(saved.get("next_page"), int)
-        ):
-            page = max(page, saved["next_page"])
-        if walk.last_page is not None and page > walk.last_page:
-            page = after + 1  # fewer results now than when the position was saved
-
+        self, scan: "_Walk", plan: FetchPlan, position: dict[str, Any], older: int, now: str
+    ) -> dict[str, Any]:
+        """Read the next ``older`` pages of ``scan`` from ``position`` on;
+        returns the position the next run continues from."""
+        page = position["next_page"]
         for _ in range(older):
-            if walk.last_page is not None and page > walk.last_page:
-                page = walk.scan_from
-                break
-            status, fresh = await self._read_page(walk, page)
+            status, fresh = await self._read_page(scan, page)
             plan.page_read()
             if status == "stop":
                 break  # this page is tried again next run
-            if status == "end":
-                page = walk.scan_from
-                break
-            page += 1
+            last = scan.last_page if status == "end" else page
             if (
-                status == "ok"
-                and plan.posted_after is not None
-                and _oldest_before(fresh, plan.posted_after)
+                status == "end"
+                or scan.at_last_page(page)
+                # Later pages only hold ads too old for every profile.
+                or (plan.posted_after is not None and _oldest_before(fresh, plan.posted_after))
             ):
-                page = walk.scan_from  # later pages only hold ads too old for every profile
-                break
-        if walk.last_page is not None and page > walk.last_page:
-            page = walk.scan_from
-        walk.result.resume = walk.position(page)
+                return {
+                    **position, "next_page": scan.scan_from, "pages": last,
+                    "started_at": now, "scanned_at": now,
+                }
+            page += 1
+        return {**position, "next_page": page, "scanned_at": now}
 
     async def _read_page(self, walk: "_Walk", page: int) -> tuple[str, list[RawListing]]:
         """Fetch and decode one result page into ``walk``.
@@ -377,7 +418,7 @@ class OlxAdapter(BaseSourceAdapter):
             walk.last_page = last_page
         if not search.results:
             logger.info("%s: page %s had no listings; stopping pagination", result.source, page)
-            walk.last_page = page - 1
+            walk.last_page = min(page - 1, walk.last_page if walk.last_page is not None else page)
             return "end", []
 
         served = search.meta.get("current_page")
@@ -562,8 +603,12 @@ class _Walk:
         valid for the same search."""
         return urlencode(self.params)
 
-    def position(self, next_page: int) -> dict[str, Any]:
-        return {"search": self.search_key, "next_page": next_page}
+    def described(self) -> dict[str, Any]:
+        """What the search asks for, for the dashboard."""
+        asked = dict(self.params)
+        prices = (asked.get(PRICE_FROM_PARAM), asked.get(PRICE_TO_PARAM))
+        lowest, highest = (int(p) if p else None for p in prices)
+        return {"price_min": lowest, "price_max": highest, "places": CITIES_PARAM in asked}
 
     def at_last_page(self, page: int) -> bool:
         return self.last_page is not None and page >= self.last_page
@@ -572,6 +617,19 @@ class _Walk:
         return not self.capped and self.last_page is not None and all(
             p in self.read for p in range(1, self.last_page + 1)
         )
+
+
+def _saved_positions(plan: FetchPlan | None) -> dict[str, dict[str, Any]]:
+    """The scan position of each search in ``plan.resume``."""
+    saved = (plan.resume if plan is not None else None) or {}
+    if "search" in saved:  # as saved before budgets could have searches of their own
+        saved = {"searches": {saved["search"]: {"next_page": saved.get("next_page")}}}
+    searches = saved.get("searches")
+    return {
+        key: dict(position)
+        for key, position in (searches.items() if isinstance(searches, dict) else ())
+        if isinstance(position, dict) and isinstance(position.get("next_page"), int)
+    }
 
 
 def _posted_at(raw: RawListing) -> datetime | None:

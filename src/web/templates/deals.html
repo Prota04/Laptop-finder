@@ -1,13 +1,13 @@
 {% extends "base.html" %}
 {% set active = 'deals' %}
-{% block title %}Deals — Laptop Deal Tracker{% endblock %}
+{% block title %}{{ _("Deals — Laptop Deal Tracker") }}{% endblock %}
 {% from "macros.html" import deal_row %}
 {% from "_location_picker.html" import location_picker %}
 
 {% macro sort_th(key, label, cls='', title='') -%}
   {%- set s = sort[key] -%}
-  <th class="{{ cls }}" {% if s.active %}aria-sort="{{ 'ascending' if s.order == 'asc' else 'descending' }}"{% endif %}{% if title %} title="{{ title }}"{% endif %}>
-    <a class="sort-link{{ ' active' if s.active else '' }}" href="{{ s.url }}">{{ label }}<span class="chev" aria-hidden="true">{{ ('▲' if s.order == 'asc' else '▼') if s.active else '↕' }}</span></a>
+  <th class="{{ cls }}" {% if s.active %}aria-sort="{{ 'ascending' if s.order == 'asc' else 'descending' }}"{% endif %}{% if title %} title="{{ _(title) }}"{% endif %}>
+    <a class="sort-link{{ ' active' if s.active else '' }}" href="{{ s.url }}">{{ _(label) }}<span class="chev" aria-hidden="true">{{ ('▲' if s.order == 'asc' else '▼') if s.active else '↕' }}</span></a>
   </th>
 {%- endmacro %}
 
@@ -19,91 +19,91 @@
 
 <div class="catalog">
   {# ---------------- Filter sidebar (off-canvas drawer on mobile) ---------------- #}
-  <form method="get" action="/deals" class="facets" id="facets" aria-label="Filters">
+  <form method="get" action="/deals" class="facets" id="facets" aria-label="{{ _('Filters') }}">
     <input type="hidden" name="sort_by" value="{{ sort_by }}">
     <input type="hidden" name="order" value="{{ order }}">
     <div class="facets-head">
-      <span class="micro">Filters</span>
+      <span class="micro">{{ _("Filters") }}</span>
       <span>
-        {% if q.active_filters %}<a href="/deals?sort_by={{ sort_by }}&amp;order={{ order }}" class="meta">Clear all</a>{% endif %}
-        <label for="filters-toggle" class="btn btn-secondary btn-sm facets-close">Close</label>
+        {% if q.active_filters %}<a href="/deals?sort_by={{ sort_by }}&amp;order={{ order }}" class="meta">{{ _("Clear all") }}</a>{% endif %}
+        <label for="filters-toggle" class="btn btn-secondary btn-sm facets-close">{{ _("Close") }}</label>
       </span>
     </div>
 
     <label class="switch">
       <input type="checkbox" name="confident" value="1" {{ 'checked' if q.confident_only else '' }}>
       <span class="track" aria-hidden="true"></span>
-      <span class="label">Confident listings only <span class="state micro"></span>
+      <span class="label">{{ _("Confident listings only") }} <span class="state micro"></span>
         <span class="meta" style="display:block;font-weight:400">
-          {%- if q.confident_only %}{{ low_confidence }} hidden: specs too uncertain{% else %}Hides {{ low_confidence }} with confidence under {{ (full_trust * 100)|round|int }}%{% endif -%}
+          {%- if q.confident_only %}{{ _('{n} hidden: specs too uncertain', n=low_confidence) }}{% else %}{{ _('Hides {n} with confidence under {share}%', n=low_confidence, share=(full_trust * 100)|round|int) }}{% endif -%}
         </span>
       </span>
     </label>
 
     <details class="facet" open>
-      <summary><span class="micro">Search</span></summary>
+      <summary><span class="micro">{{ _("Search") }}</span></summary>
       <div class="facet-body">
-        <input type="search" name="q" value="{{ q.text }}" placeholder="Title, CPU or GPU" aria-label="Search title, CPU or GPU">
+        <input type="search" name="q" value="{{ q.text }}" placeholder="{{ _('Title, CPU or GPU') }}" aria-label="{{ _('Search title, CPU or GPU') }}">
       </div>
     </details>
 
     <details class="facet" open>
-      <summary><span class="micro">Price (BAM)</span></summary>
+      <summary><span class="micro">{{ _("Price (BAM)") }}</span></summary>
       <div class="facet-body">
         <div class="range-row">
-          <input type="number" name="price_min" min="0" step="10" inputmode="numeric" aria-label="Minimum price"
-                 placeholder="{{ price_bounds[0]|int if price_bounds else 'Min' }}" value="{{ q.price_min|int if q.price_min is not none else '' }}">
+          <input type="number" name="price_min" min="0" step="10" inputmode="numeric" aria-label="{{ _('Minimum price') }}"
+                 placeholder="{{ price_bounds[0]|int if price_bounds else _('Min') }}" value="{{ q.price_min|int if q.price_min is not none else '' }}">
           <span>–</span>
-          <input type="number" name="price_max" min="0" step="10" inputmode="numeric" aria-label="Maximum price"
-                 placeholder="{{ price_bounds[1]|int if price_bounds else 'Max' }}" value="{{ q.price_max|int if q.price_max is not none else '' }}">
+          <input type="number" name="price_max" min="0" step="10" inputmode="numeric" aria-label="{{ _('Maximum price') }}"
+                 placeholder="{{ price_bounds[1]|int if price_bounds else _('Max') }}" value="{{ q.price_max|int if q.price_max is not none else '' }}">
         </div>
       </div>
     </details>
 
     <details class="facet" open>
-      <summary><span class="micro">Minimum score</span></summary>
+      <summary><span class="micro">{{ _("Minimum score") }}</span></summary>
       <div class="facet-body">
         <div class="range-row" style="grid-template-columns: 1fr 64px">
           <input type="range" min="0" max="100" step="5" value="{{ q.min_score|int if q.min_score is not none else 0 }}"
-                 aria-label="Minimum score slider" data-mirror="min_score">
-          <input type="number" name="min_score" min="0" max="100" step="any" aria-label="Minimum score"
+                 aria-label="{{ _('Minimum score slider') }}" data-mirror="min_score">
+          <input type="number" name="min_score" min="0" max="100" step="any" aria-label="{{ _('Minimum score') }}"
                  value="{{ '%g'|format(q.min_score) if q.min_score is not none else '' }}" placeholder="0">
         </div>
       </div>
     </details>
 
     <details class="facet" open>
-      <summary><span class="micro">Location</span></summary>
+      <summary><span class="micro">{{ _("Location") }}</span></summary>
       <div class="facet-body">
         {{ location_picker(location, form_id='location', autosave=true) }}
         {% for e in location_errors %}<p class="field-error" role="alert">{{ e }}</p>{% endfor %}
-        <p class="meta" style="margin:2px 0 0">Saved to your settings, so alerts and the digest use it too.</p>
+        <p class="meta" style="margin:2px 0 0">{{ _("Saved to your settings, so alerts and the digest use it too.") }}</p>
       </div>
     </details>
 
     {% for key, title in [('ram', 'Memory'), ('storage', 'Storage (GB)'), ('graphics', 'Graphics'), ('condition', 'Condition')] %}
     {% if key == 'storage' %}
     <details class="facet" open>
-      <summary><span class="micro">{{ title }}</span></summary>
+      <summary><span class="micro">{{ _(title) }}</span></summary>
       <div class="facet-body">
         <div class="range-row">
-          <input type="number" name="storage_min" min="0" step="1" inputmode="numeric" aria-label="Minimum storage in GB"
-                 placeholder="{{ storage_bounds[0]|int if storage_bounds else 'Min' }}" value="{{ q.storage_min|int if q.storage_min is not none else '' }}">
+          <input type="number" name="storage_min" min="0" step="1" inputmode="numeric" aria-label="{{ _('Minimum storage in GB') }}"
+                 placeholder="{{ storage_bounds[0]|int if storage_bounds else _('Min') }}" value="{{ q.storage_min|int if q.storage_min is not none else '' }}">
           <span>–</span>
-          <input type="number" name="storage_max" min="0" step="1" inputmode="numeric" aria-label="Maximum storage in GB"
-                 placeholder="{{ storage_bounds[1]|int if storage_bounds else 'Max' }}" value="{{ q.storage_max|int if q.storage_max is not none else '' }}">
+          <input type="number" name="storage_max" min="0" step="1" inputmode="numeric" aria-label="{{ _('Maximum storage in GB') }}"
+                 placeholder="{{ storage_bounds[1]|int if storage_bounds else _('Max') }}" value="{{ q.storage_max|int if q.storage_max is not none else '' }}">
         </div>
-        <p class="meta" style="margin:4px 0 0">Ads give 1 TB as 1000 or 1024 GB: either counts.</p>
+        <p class="meta" style="margin:4px 0 0">{{ _("Ads give 1 TB as 1000 or 1024 GB: either counts.") }}</p>
       </div>
     </details>
     {% else %}
     <details class="facet" open>
-      <summary><span class="micro">{{ title }}</span></summary>
+      <summary><span class="micro">{{ _(title) }}</span></summary>
       <div class="facet-body">
         {% for opt in facets[key] %}
         <label class="facet-option{{ ' zero' if not opt.count and not opt.checked else '' }}">
           <input type="checkbox" name="{{ key }}" value="{{ opt.value }}" {{ 'checked' if opt.checked else '' }}>
-          {{ opt.label }}<span class="count">{{ opt.count }}</span>
+          {{ _(opt.label) }}<span class="count">{{ opt.count }}</span>
         </label>
         {% endfor %}
       </div>
@@ -112,22 +112,22 @@
     {% endfor %}
 
     <details class="facet" {{ 'open' if q.max_age_days else '' }}>
-      <summary><span class="micro">Listed</span></summary>
+      <summary><span class="micro">{{ _("Listed") }}</span></summary>
       <div class="facet-body">
         {% for value, label in ages %}
         <label class="facet-option">
           <input type="radio" name="age" value="{{ value }}" {{ 'checked' if (q.max_age_days|string if q.max_age_days else '') == value else '' }}>
-          {{ label }}
+          {{ _(label) }}
         </label>
         {% endfor %}
       </div>
     </details>
 
     <details class="facet" {{ 'open' if q.profile_name else '' }}>
-      <summary><span class="micro">Scored by profile</span></summary>
+      <summary><span class="micro">{{ _("Scored by profile") }}</span></summary>
       <div class="facet-body">
-        <select name="profile_name" aria-label="Profile">
-          <option value="">Best score of any profile</option>
+        <select name="profile_name" aria-label="{{ _('Profile') }}">
+          <option value="">{{ _("Best score of any profile") }}</option>
           {% for p in profiles %}
           <option value="{{ p }}" {{ 'selected' if p == q.profile_name else '' }}>{{ p }}</option>
           {% endfor %}
@@ -136,42 +136,42 @@
     </details>
 
     <div class="facet-actions">
-      <button type="submit" class="btn btn-primary btn-block">Show {{ total }} result{{ '' if total == 1 else 's' }}</button>
+      <button type="submit" class="btn btn-primary btn-block">{{ plural(total, 'Show {n} result', 'Show {n} results') }}</button>
     </div>
   </form>
 
   {# ---------------- Results ---------------- #}
-  <section aria-label="Results" style="min-width:0">
+  <section aria-label="{{ _('Results') }}" style="min-width:0">
     <div class="results-head">
       <div>
-        <h1>Deals</h1>
+        <h1>{{ _("Deals") }}</h1>
         <p class="meta" style="margin:2px 0 0">
-          <span class="num">{{ total }}</span> of <span class="num">{{ scanned }}</span> scored listings
+          {{ _("{shown} of {all} scored listings", shown=total, all=scanned) }}
           {%- if location_text %} · {{ location_text }}{% endif %}
-          {%- if total > deals|length %} · showing the first {{ deals|length }}{% endif %}
+          {%- if total > deals|length %} · {{ _('showing the first {n}', n=deals|length) }}{% endif %}
         </p>
       </div>
-      <form method="get" action="/deals" class="head-actions" aria-label="Sort">
+      <form method="get" action="/deals" class="head-actions" aria-label="{{ _('Sort') }}">
         {% for k, v in query if k not in ('sort_by', 'order') %}
         <input type="hidden" name="{{ k }}" value="{{ v }}">
         {% endfor %}
-        <label class="micro" for="sort-select" style="align-self:center">Sort</label>
+        <label class="micro" for="sort-select" style="align-self:center">{{ _("Sort") }}</label>
         <select id="sort-select" name="sort_by" style="width:auto" data-autosubmit>
           {% for key, label in [('score', 'Score'), ('price', 'Price'), ('age', 'Age'), ('cpu_score', 'CPU score'), ('gpu_score', 'GPU score'), ('performance', 'Performance'), ('ram', 'RAM'), ('confidence', 'Confidence')] %}
-          <option value="{{ key }}" {{ 'selected' if key == sort_by else '' }}>{{ label }}</option>
+          <option value="{{ key }}" {{ 'selected' if key == sort_by else '' }}>{{ _(label) }}</option>
           {% endfor %}
         </select>
-        <select name="order" style="width:auto" aria-label="Order" data-autosubmit>
-          <option value="desc" {{ 'selected' if order == 'desc' else '' }}>High → low</option>
-          <option value="asc" {{ 'selected' if order == 'asc' else '' }}>Low → high</option>
+        <select name="order" style="width:auto" aria-label="{{ _('Order') }}" data-autosubmit>
+          <option value="desc" {{ 'selected' if order == 'desc' else '' }}>{{ _("High → low") }}</option>
+          <option value="asc" {{ 'selected' if order == 'asc' else '' }}>{{ _("Low → high") }}</option>
         </select>
-        <noscript><button class="btn btn-secondary" type="submit">Sort</button></noscript>
+        <noscript><button class="btn btn-secondary" type="submit">{{ _("Sort") }}</button></noscript>
       </form>
     </div>
 
     {% if chips %}
-    <div class="chips" style="margin-bottom:10px" aria-label="Active filters">
-      {% for c in chips %}<a class="chip" href="{{ c.url }}" title="Remove this filter">{{ c.label }}<span class="x" aria-hidden="true">×</span><span class="sr-only">remove</span></a>{% endfor %}
+    <div class="chips" style="margin-bottom:10px" aria-label="{{ _('Active filters') }}">
+      {% for c in chips %}<a class="chip" href="{{ c.url }}" title="{{ _('Remove this filter') }}">{{ c.label }}<span class="x" aria-hidden="true">×</span><span class="sr-only">{{ _("remove") }}</span></a>{% endfor %}
     </div>
     {% endif %}
 
@@ -181,9 +181,9 @@
       <table class="data-table cards-on-mobile">
         <thead>
           <tr>
-            <th class="check"><span class="sr-only">Compare</span></th>
+            <th class="check"><span class="sr-only">{{ _("Compare") }}</span></th>
             {{ sort_th('score', 'Score', 'num') }}
-            <th>Listing</th>
+            <th>{{ _("Listing") }}</th>
             {{ sort_th('cpu_score', 'CPU', '', 'Sorted by benchmark score; ~ marks an offline estimate') }}
             {{ sort_th('gpu_score', 'GPU', '', 'Sorted by benchmark score; ~ marks an offline estimate') }}
             {{ sort_th('ram', 'RAM · Storage', '', 'Sorted by RAM size') }}
@@ -202,25 +202,25 @@
     </div>
 
     <div class="compare-bar" id="compare-bar" hidden>
-      <span><strong id="compare-count">0</strong> selected <span class="meta">(up to 4)</span></span>
+      <span><strong id="compare-count">0</strong> {{ _("selected") }} <span class="meta">{{ _("(up to 4)") }}</span></span>
       <span class="head-actions">
-        <button type="button" class="btn btn-secondary btn-sm" id="compare-clear">Clear</button>
-        <button type="submit" form="compare" class="btn btn-primary btn-sm">Compare</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="compare-clear">{{ _("Clear") }}</button>
+        <button type="submit" form="compare" class="btn btn-primary btn-sm">{{ _("Compare") }}</button>
       </span>
     </div>
 
     {% if more_url %}
-    <p style="text-align:center;margin-top:12px"><a href="{{ more_url }}" class="btn btn-secondary">Show 100 more</a></p>
+    <p style="text-align:center;margin-top:12px"><a href="{{ more_url }}" class="btn btn-secondary">{{ _("Show 100 more") }}</a></p>
     {% endif %}
     {% else %}
     <div class="empty">
-      No deals found{% if q.active_filters %} for these filters. <a href="/deals">Clear all filters</a>{% else %}. Scored listings appear here after the first check.{% endif %}
+      {% if q.active_filters %}{{ _("No deals found for these filters.") }} <a href="/deals">{{ _("Clear all filters") }}</a>{% else %}{{ _("No deals found. Scored listings appear here after the first check.") }}{% endif %}
     </div>
     {% endif %}
   </section>
 </div>
 
-<label for="filters-toggle" class="btn btn-primary filters-fab">Filters{% if q.active_filters %} (Active: {{ q.active_filters }}){% endif %}</label>
+<label for="filters-toggle" class="btn btn-primary filters-fab">{{ _("Filters") }}{% if q.active_filters %} {{ _('(Active: {n})', n=q.active_filters) }}{% endif %}</label>
 {% endblock %}
 
 {% block scripts %}

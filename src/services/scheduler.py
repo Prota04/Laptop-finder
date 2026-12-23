@@ -61,9 +61,10 @@ except ImportError:  # shortcut: no lock file on Windows, upgrade with msvcrt.lo
 
 from ..config import AppConfig, SearchProfile, SourceConfig
 from ..models.domain import AdDetails, Listing, RunLogEntry, ScoreResult
-from ..sources.base import BaseSourceAdapter, FetchPlan, FetchResult
+from ..sources.base import BaseSourceAdapter, FetchPlan, FetchResult, PriceRange
 from ..sources.olx_adapter import OlxAdapter
 from ..sources import spec_catalog
+from ..utils import i18n
 from ..utils.formatters import format_deal_digest
 from ..utils.rate_limit import BlockedError, RateLimitExceeded
 from . import digest
@@ -125,8 +126,12 @@ ADAPTER_REGISTRY: dict[str, type[BaseSourceAdapter]] = {"olx": OlxAdapter}
 #: pages comes round far sooner than this.
 PRESUMED_GONE_AFTER = timedelta(days=7)
 
-#: ``meta`` key under which a source's scan position is kept between runs.
+#: ``meta`` key under which a source's scan positions are kept between runs.
 SCAN_POSITION_KEY = "fetch_resume:{source}"
+
+#: Profiles' budgets closer together than this many KM are searched as one:
+#: another search costs a request in every check, more than the few ads between.
+SEPARATE_BUDGETS_GAP_BAM = 100.0
 
 #: How long a marketplace that blocked the app is left alone.
 BLOCK_PAUSE = timedelta(hours=6)
@@ -136,8 +141,9 @@ BLOCK_PAUSE = timedelta(hours=6)
 CATALOG_LOOKUPS_PER_RUN = 10
 CATALOG_RETRY = timedelta(days=30)
 
-#: Job id used by :func:`start_loop`.
+#: Job ids used by :func:`start_loop`: the checks, and the reading of ad pages between them.
 LOOP_JOB_ID = "pipeline"
+PAGES_JOB_ID = "ad_pages"
 #: Meta key of the spec-reading version stored ads were last read with.
 PARSER_VERSION_KEY = "parser_version"
 
@@ -300,7 +306,7 @@ class _SourceBatch:
     items: list[Any]
     completed: bool = True    # False: a page was lost
     exhausted: bool = False   # True: the whole marketplace was read
-    resume: dict[str, Any] | None = None  # where the source's scan continues next run
+    resume: dict[str, Any] | None = None  # where the source's scans continue next run
 
 
 # --------------------------------------------------------------------------- #
@@ -370,6 +376,7 @@ class PipelineScheduler:
         lock_path: Path | None = None,
         catalog_lookup: Callable[..., Any] | None = None,
     ) -> None:
+        i18n.use(config.language)
         self.config = config
         self.storage = storage
         self.adapter_factory = adapter_factory or make_default_adapter_factory()
@@ -399,6 +406,16 @@ class PipelineScheduler:
         self._adapters: dict[str, Any] = {}
         self._page_budgets: dict[str, _PageBudget] = {}
         self._catalog_asked = 0
+        #: Each source's rate limiter, so that the next adapter keeps its pace.
+        self._limiters: dict[str, Any] = {}
+        #: Older ads whose pages the last check left to be read before the
+        #: next one (:meth:`read_waiting_pages`), by source.
+        self._waiting_pages: dict[str, list[Listing]] = {}
+        #: Held while they are read; a check waits for it before it starts.
+        self._pages_lock = asyncio.Lock()
+        self._pages_task: asyncio.Task[Any] | None = None
+        #: What went wrong meanwhile, for the next check's run log.
+        self._between_checks: list[str] = []
 
     # -- public API ---------------------------------------------------------- #
 
@@ -413,6 +430,7 @@ class PipelineScheduler:
 
     def update_config(self, config: AppConfig) -> None:
         """Apply edited settings; they take effect from the next run on."""
+        i18n.use(config.language)
         interval_changed = config.check_interval_minutes != self.config.check_interval_minutes
         self.config = config
         self.parser = ListingParser(config)
@@ -433,20 +451,88 @@ class PipelineScheduler:
             return self._skipped(run_id, dry_run, "another pipeline run is already in progress")
 
         async with self._run_lock:
-            with _process_lock(self._lock_path) as held:
-                if not held:
-                    return self._skipped(run_id, dry_run, "another process is running a check")
-                return await self._run_guarded(dry_run=dry_run, run_id=run_id)
+            self._check_task = asyncio.current_task()
+            try:
+                async with self._pages_lock:
+                    pass  # ad pages being read between checks: their reader stops at the next one
+                with _process_lock(self._lock_path) as held:
+                    if not held:
+                        return self._skipped(run_id, dry_run, "another process is running a check")
+                    return await self._run_guarded(dry_run=dry_run, run_id=run_id)
+            finally:
+                self._check_task = None
 
     async def stop(self) -> None:
-        """Stop the check in progress in this process, if any, and wait until
-        it has recorded how far it got. Call it before closing the storage:
-        a check stopped later cannot write its run log."""
-        task = self._check_task
-        if task is None or task.done() or task is asyncio.current_task():
-            return
-        task.cancel()
-        await asyncio.wait({task})
+        """Stop the check in progress in this process, if any, and the reading
+        of ad pages between checks, and wait until the check has recorded how
+        far it got. Call it before closing the storage: a check stopped later
+        cannot write its run log."""
+        tasks = {
+            task for task in (self._check_task, self._pages_task)
+            if task is not None and not task.done() and task is not asyncio.current_task()
+        }
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.wait(tasks)
+
+    async def read_waiting_pages(self) -> int:
+        """Read a few of the older ads' pages the last check left to be read
+        between checks; returns how many were asked for.
+
+        Called every minute (see :func:`start_loop`): each time, as many as it
+        takes to be through them when the next check is due, within the
+        budget that check would have had for them. It gives way to a check,
+        here or in another process, after the page it is reading.
+        """
+        if self._run_lock.locked() or self._pages_lock.locked() or not self._waiting_pages:
+            return 0
+
+        def go_on() -> bool:
+            if self._run_lock.locked():
+                return False
+            with _process_lock(self._lock_path) as free:  # only asked, not kept
+                return free
+
+        r = RunResult(run_id=self._new_run_id(), started_at=self._now_fn())
+        asked = 0
+        async with self._pages_lock:
+            self._pages_task = asyncio.current_task()
+            try:
+                minutes = self._minutes_to_next_check()
+                for sc in map(self._source, self.config.sources):
+                    waiting = self._waiting_pages.pop(sc.name, [])
+                    usable = waiting and sc.enabled and not self._paused(sc.name)
+                    adapter = self._page_reader(r, sc) if usable else None
+                    if adapter is None:
+                        continue
+                    few = waiting[:math.ceil(len(waiting) / minutes)]
+                    read_before = r.ad_pages_read
+                    _, tried = await self._read_pages(r, sc, adapter, few, new_ads=False, go_on=go_on)
+                    asked += tried
+                    unreadable = tried > 0 and r.ad_pages_read == read_before
+                    if not unreadable and not self._paused(sc.name):
+                        self._waiting_pages[sc.name] = waiting[tried:]
+            finally:
+                self._pages_task = None
+                await self._close_adapters()
+        for warning in r.warnings:
+            log.warning("between checks: %s", warning)
+            self._between_checks.append(f"between checks: {warning}")
+        self._waiting_pages = {name: ads for name, ads in self._waiting_pages.items() if ads}
+        return asked
+
+    def _paused(self, source: str) -> bool:
+        """Whether ``source`` is left alone since it blocked the app."""
+        until = self._paused_until.get(source)
+        return until is not None and self._now_fn() < until
+
+    def _minutes_to_next_check(self) -> int:
+        """Whole minutes until the loop's next check, at least one."""
+        job = self.loop.get_job(LOOP_JOB_ID) if self.loop is not None else None
+        if job is None or job.next_run_time is None:
+            return 1
+        return max(1, int((job.next_run_time - self._now_fn()) / timedelta(minutes=1)))
 
     def _skipped(self, run_id: str | None, dry_run: bool, reason: str) -> RunResult:
         result = RunResult(
@@ -497,7 +583,8 @@ class PipelineScheduler:
         self.active_run_id = result.run_id
         self.progress = RunProgress(result.run_id, result.started_at, self._progress_plan())
         self._adapters, self._page_budgets, self._catalog_asked = {}, {}, 0
-        self._check_task = asyncio.current_task()
+        self._waiting_pages = {}
+        result.warnings, self._between_checks = self._between_checks, []
         log.info("run %s started (dry_run=%s)", result.run_id, dry_run)
         try:
             await self._run_phases(result)
@@ -510,7 +597,7 @@ class PipelineScheduler:
             result.errors.append(f"fatal: {exc}")
             result.status = "failed"
         finally:
-            self._check_task = None
+            self._check_task = None  # past stopping: only the run log is left
             await self._close_adapters()
             result.finished_at = self._now_fn()
             self.active_run_id = None
@@ -525,8 +612,9 @@ class PipelineScheduler:
 
     # -- progress ----------------------------------------------------------------- #
 
-    def _progress_plan(self) -> dict[str, tuple[float, int]]:
-        """The most each paced step can take: (seconds, requests)."""
+    def _progress_plan(self) -> dict[str, tuple[float, int] | None]:
+        """The most each paced step can take: (seconds, requests); None: the
+        step is not part of the check."""
         sources = [self._source(sc) for sc in self.config.sources if sc.enabled]
 
         def paced(
@@ -545,12 +633,12 @@ class PipelineScheduler:
 
         return {
             "search": paced(
-                lambda sc: sc.max_pages + sc.older_pages_per_run,
+                lambda sc: sc.max_pages * len(self._budgets()) + sc.older_pages_per_run,
                 lambda sc: sc.delay_between_requests_seconds,
             ),
             "ad_pages": ad_pages(True),
             # Shares the budget: shrinks once new ads' pages are read.
-            "older_ad_pages": ad_pages(False),
+            "older_ad_pages": ad_pages(False) if self.loop is None else None,
         }
 
     def _step(self, key: str, total: int | None = None, *, total_is_bound: bool = False) -> None:
@@ -610,8 +698,9 @@ class PipelineScheduler:
         self._digest_phase(r)
 
         # 12) Older ads' pages, with what is left of the budget: they cannot
-        # make an alert now, so they do not hold the alerts up. Their specs are
-        # saved; the next check scores them.
+        # make an alert now, so they do not hold the alerts up. When checks run
+        # on their own the pages are only picked here and read between checks.
+        # Their specs are saved; the next check scores them.
         await self._ad_page_phase(r, listings, new_keys, new_ads=False)
         await self._catalog_phase(r, listings, lambda l: _key(l) not in new_keys)
 
@@ -626,10 +715,9 @@ class PipelineScheduler:
                 log.info("source %s disabled; skipping", sc.name)
                 continue
             r.enabled_sources.append(sc.name)
-            paused_until = self._paused_until.get(sc.name)
-            if paused_until is not None and self._now_fn() < paused_until:
+            if self._paused(sc.name):
                 r.failed_sources.append(sc.name)
-                hours = (paused_until - self._now_fn()) / timedelta(hours=1)
+                hours = (self._paused_until[sc.name] - self._now_fn()) / timedelta(hours=1)
                 r.errors.append(
                     f"source '{sc.name}' blocked the app; not asking again for {hours:.1f} h"
                 )
@@ -695,20 +783,15 @@ class PipelineScheduler:
     def _fetch_plan(self, sc: SourceConfig) -> FetchPlan:
         """What a fetch from ``sc`` needs to know to read only what matters.
 
-        The active profiles' combined budget and age limit (a limit applies
-        only if every active profile has one), the only cities ads may be
-        from, the ads already stored with their dates and where the previous
-        run's scan of older pages stopped.
+        The active profiles' budgets and age limit (a limit applies only if
+        every active profile has one), the only cities ads may be from, the
+        ads already stored with their dates and where the previous runs'
+        scans of older pages stopped.
         """
-        filters = [p.filters for p in self.config.active_profiles]
-
-        def widest(values: list[Any], pick: Callable[[list[Any]], Any]) -> Any:
-            return pick(values) if values and None not in values else None
-
-        oldest_hours = widest([f.max_listing_age_hours for f in filters], max)
+        ages = [p.filters.max_listing_age_hours for p in self.config.active_profiles]
+        oldest_hours = max(ages) if ages and None not in ages else None
         return FetchPlan(
-            price_min_bam=widest([f.price_min for f in filters], min),
-            price_max_bam=widest([f.price_max for f in filters], max),
+            price_ranges=self._budgets(),
             city_ids=self.config.location.only_city_ids,
             posted_after=(
                 None if oldest_hours is None
@@ -718,6 +801,23 @@ class PipelineScheduler:
             resume=self._scan_position(sc.name),
             on_page=self._step_done,
         )
+
+    def _budgets(self) -> tuple[PriceRange, ...]:
+        """The active profiles' budgets, cheapest first, those that overlap or
+        lie close together (:data:`SEPARATE_BUDGETS_GAP_BAM`) joined."""
+        budgets = sorted(
+            {(p.filters.price_min, p.filters.price_max) for p in self.config.active_profiles},
+            key=lambda budget: budget[0] or 0.0,
+        )
+        joined: list[PriceRange] = []
+        for lowest, highest in budgets or [(None, None)]:
+            if joined:
+                start, end = joined[-1]
+                if end is None or (lowest or 0.0) - end < SEPARATE_BUDGETS_GAP_BAM:
+                    joined[-1] = (start, None if None in (end, highest) else max(end, highest))
+                    continue
+            joined.append((lowest, highest))
+        return tuple(joined)
 
     def _stored_ads(self, source: str) -> dict[str, datetime | None]:
         try:
@@ -736,7 +836,7 @@ class PipelineScheduler:
         return position if isinstance(position, dict) else None
 
     def _save_scan_positions(self, r: RunResult, batches: Mapping[str, _SourceBatch]) -> None:
-        """Remember where each source's scan of older pages continues."""
+        """Remember where each source's scans of older pages continue."""
         for source_name, batch in batches.items():
             if batch.resume is None:
                 continue
@@ -755,6 +855,11 @@ class PipelineScheduler:
         adapter = self._adapters.get(sc.name)
         if adapter is None:
             adapter = self._adapters[sc.name] = self.adapter_factory(self._source(sc))
+            limiter, previous = getattr(adapter, "rate_limiter", None), self._limiters.get(sc.name)
+            if limiter is not None:
+                if previous is not None:
+                    limiter.continue_from(previous)
+                self._limiters[sc.name] = limiter
         return adapter
 
     def _source(self, sc: SourceConfig) -> SourceConfig:
@@ -904,7 +1009,9 @@ class PipelineScheduler:
         ads' pages after them, with what is left; the ads in ``first`` before
         the rest, then newest ads first. An ad whose page could not make it a
         deal for any active profile (see :mod:`src.services.best_case`) is
-        left out of new ads' pages and comes last among older ads'.
+        left out of new ads' pages and comes last among older ads'. While
+        checks run on their own, older ads' pages are not read here but left
+        for :meth:`read_waiting_pages`.
 
         Returns the listings with what their pages said, and the new ads whose
         page is worth reading but waits for a later check: out of budget, or
@@ -918,8 +1025,7 @@ class PipelineScheduler:
             pages = self._page_budget(sc).pages_left(sc, new_ads=new_ads)
             if not sc.enabled or pages == 0:
                 continue
-            paused = self._paused_until.get(sc.name, self._now_fn()) > self._now_fn()
-            if sc.name in r.failed_sources or paused:
+            if sc.name in r.failed_sources or self._paused(sc.name):
                 if not new_ads:
                     continue
                 pages = 0  # new ads wait for their source to come back
@@ -933,7 +1039,7 @@ class PipelineScheduler:
                 and (_key(l) in new_keys) == new_ads
                 and self._needs_ad_page(l, done)
             ]
-            worth = self._could_be_deals(r, unclear)
+            worth = self._could_be_deals(r, unclear, out)
             r.ad_pages_ruled_out += len(unclear) - len(worth)
             queue = sorted(worth, key=lambda l: l.posted_at or l.first_seen_at, reverse=True)
             queue.sort(key=lambda l: _key(l) not in first)
@@ -947,6 +1053,9 @@ class PipelineScheduler:
                     reverse=True,
                 )
             plans.append((sc, adapter, queue, pages))
+        if not new_ads and self.loop is not None:
+            self._waiting_pages = {sc.name: queue[:pages] for sc, _, queue, pages in plans if queue}
+            return out, set()
         self._step(
             "ad_pages" if new_ads else "older_ad_pages",
             sum(min(len(queue), pages) for _, _, queue, pages in plans),
@@ -990,8 +1099,10 @@ class PipelineScheduler:
         wanted: Sequence[Listing],
         *,
         new_ads: bool,
+        go_on: Callable[[], bool] = lambda: True,
     ) -> tuple[list[Listing], int]:
-        """Read each ad's page in turn until the budget or the source says stop.
+        """Read each ad's page in turn until the budget, the source or ``go_on``
+        says stop.
 
         Returns the listings whose specs a page changed, and how many of
         ``wanted``, from the first, had their page read or failed to; the
@@ -1001,7 +1112,7 @@ class PipelineScheduler:
         failed = in_a_row = read = asked = 0
         budget = self._page_budget(sc)
         for listing in wanted:
-            if budget.pages_left(sc, new_ads=new_ads) == 0:
+            if budget.pages_left(sc, new_ads=new_ads) == 0 or not go_on():
                 break  # out of time for this check: the rest wait for the next one
             asked += 1
             self._step_done()
@@ -1052,9 +1163,12 @@ class PipelineScheduler:
         )
         return changed, read + failed
 
-    def _could_be_deals(self, r: RunResult, listings: Sequence[Listing]) -> list[Listing]:
+    def _could_be_deals(
+        self, r: RunResult, listings: Sequence[Listing], on_offer: Sequence[Listing]
+    ) -> list[Listing]:
         """The listings whose page could make them a deal for some active
-        profile; all of them if that cannot be worked out."""
+        profile, at the prices the ads ``on_offer`` ask; all of them if that
+        cannot be worked out."""
         if not listings:
             return []
         bars = [
@@ -1066,7 +1180,8 @@ class PipelineScheduler:
             for p in self.config.active_profiles
         ]
         try:
-            keep = could_be_a_deal(listings, bars, self.config, now=self._now_fn())
+            market = market_prices(on_offer, self._build_score_provider())
+            keep = could_be_a_deal(listings, bars, self.config, market=market, now=self._now_fn())
         except Exception as exc:  # defensive: reading too many pages beats reading none
             r.warnings.append(f"could not tell which ad pages are worth reading: {exc}")
             return list(listings)
@@ -1811,7 +1926,8 @@ def start_loop(  # pragma: no cover - wiring helper
     *,
     interval_minutes: int | None = None,
 ):
-    """Return a started APScheduler running ``scheduler.run_once`` on interval.
+    """Return a started APScheduler running ``scheduler.run_once`` on interval
+    and ``scheduler.read_waiting_pages`` every minute between the runs.
 
     The first run starts right away; a run that is still going when the next
     one is due delays it instead of overlapping (PRD §4).
@@ -1828,6 +1944,10 @@ def start_loop(  # pragma: no cover - wiring helper
             # it. Without this the scheduler logs it as a failed job.
             log.info("check stopped: the app is closing")
 
+    async def _pages_job() -> None:
+        with contextlib.suppress(asyncio.CancelledError):  # likewise
+            await scheduler.read_waiting_pages()
+
     sched = AsyncIOScheduler()
     sched.add_job(
         _job,
@@ -1838,6 +1958,10 @@ def start_loop(  # pragma: no cover - wiring helper
         max_instances=1,
         coalesce=True,
         misfire_grace_time=None,
+    )
+    sched.add_job(
+        _pages_job, "interval", minutes=1, id=PAGES_JOB_ID,
+        max_instances=1, coalesce=True, misfire_grace_time=None,
     )
     sched.start()
     scheduler.loop = sched

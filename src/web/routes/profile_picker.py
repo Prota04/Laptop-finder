@@ -23,6 +23,7 @@ from src.services.profile_presets import (
     tailored,
     unique_name,
 )
+from src.utils.i18n import _
 from src.web.routes.settings_editor import (
     _extract_form_data,
     _format_validation_errors,
@@ -34,8 +35,8 @@ from src.web.routes.settings_editor import (
 
 router = APIRouter()
 
-_USE_KEYS = {key for key, _, _ in USES}
-_PRIORITY_KEYS = {key for key, _, _ in PRIORITIES}
+_USE_KEYS = {use[0] for use in USES}
+_PRIORITY_KEYS = {priority[0] for priority in PRIORITIES}
 
 
 def _budget(raw: Any) -> tuple[float | None, str | None]:
@@ -46,10 +47,10 @@ def _budget(raw: Any) -> tuple[float | None, str | None]:
     try:
         value = float(text)
     except ValueError:
-        return None, f"'{raw}' is not a number."
+        return None, _("'{value}' is not a number.", value=raw)
     lo, hi = BUDGET_RANGE
     if not lo <= value <= hi:
-        return None, f"Enter a budget between {lo} and {hi} BAM."
+        return None, _("Enter a budget between {low} and {high} BAM.", low=lo, high=hi)
     return value, None
 
 
@@ -75,11 +76,11 @@ async def choose_page(request: Request):
     asked = "use" in request.query_params
     errors: list[str] = []
     if asked and not answers["use"]:
-        errors.append("Pick what you will use the laptop for.")
+        errors.append(_("Pick what you will use the laptop for."))
     if asked and error:
         errors.append(error)
     elif asked and budget is None:
-        errors.append("Enter the most you would pay.")
+        errors.append(_("Enter the most you would pay."))
     suggestions = []
     if asked and not errors and budget is not None:
         taken = _taken_names(request)
@@ -122,7 +123,13 @@ async def premade_page(request: Request):
         "profile_premade.html",
         {
             "presets": [
-                {"preset": p, "profile": tailored(p), "added": p.name in taken} for p in PRESETS
+                {
+                    "preset": p,
+                    "profile": tailored(p),
+                    # Under either language's name: it may have been added in the other one.
+                    "added": next((name for name in (_(p.name), p.name) if name in taken), None),
+                }
+                for p in PRESETS
             ],
             "active_names": [p.name for p in config.active_profiles] if config else [],
         },
@@ -135,14 +142,14 @@ async def add_premade(request: Request):
     back = "/profiles/premade"
     config = _get_config(request)
     if config is None:
-        return _redirect_with_flash(back, "No configuration loaded.")
+        return _redirect_with_flash(back, _("No configuration loaded."))
     form = await _extract_form_data(request)
     preset = get_preset(str(form.get("preset") or ""))
     if preset is None:
-        return _redirect_with_flash(back, "That premade profile does not exist.")
+        return _redirect_with_flash(back, _("That premade profile does not exist."))
     budget, error = _budget(form.get("budget"))
     if error:
-        return _redirect_with_flash(back, f"Not added: {error}")
+        return _redirect_with_flash(back, _("Not added: {problem}", problem=error))
     priority = str(form.get("priority") or "")
     name = str(form.get("name") or "").strip() or None
     try:
@@ -153,7 +160,8 @@ async def add_premade(request: Request):
             name=name,
         )
     except ValidationError as exc:
-        return _redirect_with_flash(back, f"Not added: {'; '.join(_format_validation_errors(exc))}")
+        problem = "; ".join(_format_validation_errors(exc))
+        return _redirect_with_flash(back, _("Not added: {problem}", problem=problem))
 
     added = profile.model_dump(mode="json", exclude_none=True)
     added["name"] = unique_name(profile.name, {p.name for p in config.profiles})
@@ -170,10 +178,11 @@ async def add_premade(request: Request):
     try:
         new_cfg = _rebuild_config(config, updates=updates, profiles=profiles)
     except ValidationError as exc:
-        return _redirect_with_flash(back, f"Not added: {'; '.join(_format_validation_errors(exc))}")
+        problem = "; ".join(_format_validation_errors(exc))
+        return _redirect_with_flash(back, _("Not added: {problem}", problem=problem))
     _save_and_reload(request, new_cfg)
-    others = " Your other profiles are turned off." if pause and config.active_profiles else ""
-    return _redirect_with_flash(
-        "/profiles",
-        f"Added '{added['name']}' and turned it on.{others} It is used from the next check.",
-    )
+    message = [_("Added '{name}' and turned it on.", name=added["name"])]
+    if pause and config.active_profiles:
+        message.append(_("Your other profiles are turned off."))
+    message.append(_("It is used from the next check."))
+    return _redirect_with_flash("/profiles", " ".join(message))

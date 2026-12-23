@@ -19,6 +19,7 @@ Key features:
 - **Location** — pick where you are like on OLX (the whole country, a canton or region, or some places in one); keep only ads from there or also from a radius around it, and score nearer ads higher.
 - **SQLite persistence** — listings, parsed specs, scores, price history, notification history and run logs with versioned schema migrations.
 - **FastAPI web dashboard** — server-rendered Jinja2 pages: overview, filterable deals table, deal detail, logs, and editors for profiles and settings.
+- **English or Serbian** — the dashboard, the alerts and the digest, chosen in the settings.
 - **Notifications** — console alerts (the terminal and the log file), each ad announced once (under the profile it suits best, never again for another profile or as a repost), price-drop re-alerts, minimum-score thresholds and per-run caps.
 
 ## 2. Prerequisites
@@ -62,10 +63,30 @@ Pydantic at load time; all problems are aggregated into one readable error.
 ```json
 {
   "check_interval_minutes": 10,
+  "language": "en",
   "currency": "BAM",
   "timezone": "Europe/Sarajevo"
 }
 ```
+
+#### Language
+
+`language` is `en` (English, the default) or `sr` (Serbian, in Latin script
+and the ijekavian of OLX.ba's own ads). Choose it under **Settings → General →
+Language**; it applies at once, without a restart.
+
+- It covers every dashboard page, the alerts and the deal digest. Score
+  explanations are kept in English in the database and translated when shown,
+  so the ones saved before a change follow it too.
+- These stay in English: the app's own lines in the log file (the alerts in it
+  are translated), config errors, and the rarer technical problems on the Logs
+  page. Text from ads and from makers' catalogs is shown as it was written.
+- A premade profile gets its name and description in the language you add it
+  in, and keeps them, since they are yours to edit from then on.
+
+`src/utils/serbian.py` holds the translations, keyed by the English text. A
+text missing there is shown in English, and `tests/unit/test_i18n.py` fails
+until it is added.
 
 ### Sources
 
@@ -93,22 +114,33 @@ Each source is an entry in the `sources` array. Only enabled sources run:
 }
 ```
 
+`max_pages`, `older_pages_per_run` and `delay_between_requests_seconds` can also
+be changed on the dashboard, under **Settings → General**; the form takes no
+delay shorter than 3 seconds.
+
 #### What a run reads from OLX
 
 OLX has tens of thousands of laptop ads at 48 a page, far too many to read on
-every run. So the app searches OLX **newest first**, limited to the price range
-of the active profiles combined (a bound is left out if any active profile has
-none). OLX's default order is not used, because it puts every promoted ad first.
+every run. So the app searches OLX **newest first**, limited to the active
+profiles' budgets. Budgets that overlap, or lie less than 100 KM apart, are one
+search (300–800 and 700–1,200 KM: one from 300 to 1,200). Budgets further apart
+have a search each, so no page is spent on ads between them, and each search
+has OLX's 50 pages to itself. OLX's default order is not used, because it puts
+every promoted ad first.
 
 Each run then reads:
 
-1. **The newest pages** until one ends with an ad it already has, at most
-   `max_pages`. Every 10 minutes that is nearly always one page. An ad whose
+1. **The newest pages** of each search until one ends with an ad it already
+   has, at most `max_pages`. Every 10 minutes that is nearly always one page.
+   An ad whose
    OLX date changed since it was stored does not count: its seller renewed it,
    which moves it back to the top, so the ads after it may still be unread.
 2. **`older_pages_per_run` older pages**, continuing where the last run stopped.
    The scan starts over once it passes the last page, or once it reaches ads
    older than every active profile's `max_listing_age_hours`. `0` turns it off.
+   With several searches, each has a scan of its own, and they take turns: a
+   run reads the older pages of one. The **Logs** page shows where each scan is
+   and when it last started over.
    In `strict` [location](#location) mode OLX is asked for your places' ads only
    here, so the scan comes round sooner and reaches further back. The newest
    pages stay country-wide, because market prices are learnt from ads
@@ -119,7 +151,10 @@ Each run then reads:
    (default 180): a check usually has only a few, but after the app was off
    many ads are new, and their alerts wait for their pages. Older ads' pages
    get what is left of `ad_page_seconds_per_run` seconds (default 60, about
-   12 pages at 5 seconds apart), newest ads first. A
+   12 pages at 5 seconds apart), newest ads first. While the app runs
+   continuously, older ads' pages are read between the checks, a few every
+   minute, so a check itself only searches, reads new ads' pages, scores and
+   alerts; with `--run-now` or `--web-only` a check reads them at its end. A
    search result often leaves the processor or graphics out, or names only
    "Core 7". The ad's own page has its characteristics ("Model procesora",
    "Grafička karta") and description, which name them in most ads. A page is
@@ -137,25 +172,24 @@ Each run then reads:
    An ad whose page could not make it a deal is read last. The ad is scored
    as if the page came out as well as possible: the CPU and GPU at the top
    of the benchmark scale (an integrated GPU at most 50, Apple's uncapped),
-   unknown RAM and storage large and fast, full confidence, and its price
-   as low as can be for that hardware (the market side of the price score,
-   see [How a listing is scored](#how-a-listing-is-scored), at its best).
-   What the ad does state stays: its price, the RAM and storage it names,
-   its condition and age. If that best case still fails every active
-   profile's filters, or stays under each profile's alert score, the page
-   cannot make an alert. So it is not read before the alerts, and among
-   older ads' pages it gets only what a check leaves once every page that
-   could make a deal is read: the page still names the CPU and GPU the deals
-   page shows. On December 2026 data this put 28% of the page reads last
-   (52% before prices were compared with similar ads: an ad near the top
-   of a budget can now be a deal if its hardware turns out strong). On 17
-   December 2026, 1,127 ads waited there (782 of them with no CPU model):
-   about 56 checks of 20 pages, at 3 seconds apart. The ad is checked again
-   on every run, so a price drop can make its page worth reading sooner.
+   unknown RAM and storage large and fast, and full confidence. What the ad
+   does state stays: its price, the RAM and storage it names, its condition
+   and age, and the hardware it names. A CPU named in part is at most the
+   best laptop CPU of that name: 84 for an "i5", 49 for an "i5 11th gen".
+   The price is compared with what ads with that best hardware ask (see
+   [How a listing is scored](#how-a-listing-is-scored)). If that best case
+   still fails every active profile's filters, or stays under each profile's
+   alert score, the page cannot make an alert. So it is not read before the
+   alerts, and among older ads' pages it gets only what a check leaves once
+   every page that could make a deal is read: the page still names the CPU
+   and GPU the deals page shows. On December 2026 data this put 29% of the
+   unread pages last. Most of the rest name no CPU at all, so their page may
+   name any. The ad is checked again on every run, so a price drop can make
+   its page worth reading sooner.
 
-With the defaults, a run makes about three search requests, 5 seconds apart. OLX
-serves only the first 50 pages (2,400 ads) of a search, so the price range has
-to keep the search small enough. In December 2026, 1500–2500 KM ads reached
+With the defaults, a run makes about three search requests, 5 seconds apart (one
+more for each further search). OLX serves only the first 50 pages (2,400 ads) of
+a search, so the price range has to keep the search small enough. In December 2026, 1500–2500 KM ads reached
 240 hours old around page 36, and page 50 was about three weeks back. So the
 scan reads all of a 240-hour window again about every 3 hours. That keeps
 prices and "still listed" up to date. Ads outside every active profile's price
@@ -169,13 +203,14 @@ alerts with what its page says. So if the app is closed during a check, or a
 check runs out of time or is blocked before an ad's page, the next check reads
 that ad's page first, before those of the ads it sees for the first time, and
 alerts the ad as new. (An ad whose page was asked for but could not be read is
-no longer new; its page is tried again among the older ads'.) A check sends
-its alerts, and only then spends what is left of the time on the pages of ads
-stored earlier. Those cannot make an alert in this check, so they no longer
-hold the alerts up. Their specs are saved, and the next check scores them.
-Until every in-budget ad stored earlier has been read, a check spends up to a
-minute on ad pages (when many ads are new, up to 30 pages, about two and a
-half minutes); after that it reads only the pages of new ads. The CPU and
+no longer new; its page is tried again among the older ads'.) What is left of
+the time goes to the pages of ads stored earlier, after the alerts, as those
+pages cannot make an alert in this check. While the app runs continuously they
+are spread over the minutes until the next check, at the same pace as every
+other request to OLX. A check that starts meanwhile (**Run Check** included)
+waits only for the page being read. If OLX blocks the app between checks, the
+next check's run log says so. The specs are saved, and the next check scores
+them. The CPU and
 GPU are taken from the most specific place that names them: the title, then
 the characteristic, then the description. A card the description names counts
 even when the ad ticks only "Integrisana" (integrated): in December 2026 every
@@ -669,7 +704,8 @@ While a check runs, a progress bar under the status strip shows its step
 benchmarks, scoring, sending alerts, reading older ads' pages), how far that
 step is (for example "7 of 30" ad
 pages), the share of the whole check done and the time taken. The bar is
-weighted by time: steps that make paced requests count for the requests they
+weighted by time (reading older ads' pages is a step only when no further
+checks follow on their own): steps that make paced requests count for the requests they
 can make times the delay between them, so reading ad pages fills most of it.
 Scheduled checks show it too, when the dashboard runs in the same process
 (`--with-web`). When the check ends, the bar says how it went and offers a
@@ -684,9 +720,9 @@ reload, since the page's data is from before the check.
 | `/profiles` | Active and inactive search profiles: mode, alert score, filters and each weight's share. |
 | `/profiles/choose` | **Help me choose** — a three-question survey (use, budget, priority) that suggests premade profiles fitted to the answers. Query params: `use`, `budget`, `priority`. |
 | `/profiles/premade` | Every premade profile, marked when you already have one by that name. **Add and turn on** (POST `/profiles/premade/add`) copies one into the config; **Customize** opens it in the profile editor (`/settings/profiles/new?preset=…`). |
-| `/logs` | Recent runs with their status (`success`, `partial`, `interrupted`, `failed`, …) and the warnings and errors each one reported. |
+| `/logs` | Recent runs with their status (`success`, `partial`, `interrupted`, `failed`, …) and the warnings and errors each one reported. Under them, where the scan of older pages is: the next page of each search, how many the last whole scan had, and when it last started over. |
 | `/settings` | Summary of sources and notification thresholds. |
-| `/settings/profiles`, `/settings/general` | Editors for search profiles and general settings (check interval, alert thresholds, deal digest, location). The digest section shows when the next digest goes and when the last one went. Saved changes reach the running scheduler without a restart. |
+| `/settings/profiles`, `/settings/general` | Editors for search profiles and general settings (language, check interval, pages per check and the seconds between requests of each source, alert thresholds, deal digest, location). The digest section shows when the next digest goes and when the last one went. Saved changes reach the running scheduler without a restart. |
 | `/pipeline/run` (POST) | The **Run Check** button: starts one pipeline run in the background and returns to the page, which shows its progress. Refused while a check runs. |
 | `/pipeline/status` | JSON: whether a check is running, its progress, how the last one ended and the status strip's values. The page asks every second during a check, every 15 seconds otherwise. |
 
@@ -815,7 +851,8 @@ storage uses `tmp_path` SQLite databases, and schedulers use fake clocks.
 │   │   ├── notification_service.py        # Console alerts + dedupe
 │   │   └── digest.py           # When the daily/weekly deal digest is due, and its deals
 │   ├── storage/database.py     # Storage facade, schema v6 + migrations
-│   ├── utils/                  # formatters, logger, rate_limit, places (BiH cities)
+│   ├── utils/                  # formatters, logger, rate_limit, places (BiH cities),
+│   │                           # i18n (the chosen language) + serbian (its texts)
 │   └── web/                    # FastAPI dashboard (Module 10)
 │       ├── app.py              # create_app(storage, config) factory
 │       ├── deal_queries.py     # Dashboard SQL

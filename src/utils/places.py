@@ -24,6 +24,8 @@ import unicodedata
 from dataclasses import dataclass
 from functools import lru_cache
 
+from .i18n import _
+
 
 @dataclass(frozen=True)
 class City:
@@ -370,10 +372,10 @@ def location_tree() -> tuple[Entity, ...]:
 def selection_label(names: list[str] | tuple[str, ...]) -> str:
     """'All of Bosnia and Herzegovina', 'Tuzla, Lukavac' or 'Tuzla, Lukavac and 3 more'."""
     if not names:
-        return "All of Bosnia and Herzegovina"
+        return _("All of Bosnia and Herzegovina")
     if len(names) <= 3:
         return ", ".join(names)
-    return f"{names[0]}, {names[1]} and {len(names) - 2} more"
+    return _("{first}, {second} and {n} more", first=names[0], second=names[1], n=len(names) - 2)
 
 
 __all__ = [

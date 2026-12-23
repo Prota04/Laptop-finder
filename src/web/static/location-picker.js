@@ -10,11 +10,17 @@
       .normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/-/g, ' ').replace(/\s+/g, ' ').trim();
   }
 
+  // The page's texts in the chosen language.
+  var texts = JSON.parse(document.getElementById('texts').textContent);
+
   // The same label the server writes (places.selection_label).
   function labelFor(names) {
-    if (!names.length) return 'All of Bosnia and Herzegovina';
+    if (!names.length) return texts['All of Bosnia and Herzegovina'];
     if (names.length <= 3) return names.join(', ');
-    return names[0] + ', ' + names[1] + ' and ' + (names.length - 2) + ' more';
+    var parts = { first: names[0], second: names[1], n: names.length - 2 };
+    return texts['{first}, {second} and {n} more'].replace(/\{(\w+)\}/g, function (_match, name) {
+      return parts[name];
+    });
   }
 
   function setUp(picker) {

@@ -1,57 +1,57 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="{{ html_lang() }}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{% block title %}OLX Laptop Deal Tracker{% endblock %}</title>
+  <title>{% block title %}{{ _("OLX Laptop Deal Tracker") }}{% endblock %}</title>
   <link rel="stylesheet" href="{{ url_for('static', path='style.css') }}?v={{ static_version() }}">
 </head>
 <body>
   <header class="topbar">
-    <a class="brand" href="/"><span class="mark" aria-hidden="true">LD</span>Laptop Deal Tracker</a>
-    <nav class="nav" aria-label="Main">
+    <a class="brand" href="/"><span class="mark" aria-hidden="true">LD</span>{{ _("Laptop Deal Tracker") }}</a>
+    <nav class="nav" aria-label="{{ _('Main') }}">
       {% for key, href, label in [('dashboard', '/', 'Dashboard'), ('deals', '/deals', 'Deals'), ('profiles', '/profiles', 'Profiles'), ('logs', '/logs', 'Logs'), ('settings', '/settings', 'Settings')] %}
-      <a href="{{ href }}" class="{{ 'current' if active == key else '' }}"{% if active == key %} aria-current="page"{% endif %}>{{ label }}</a>
+      <a href="{{ href }}" class="{{ 'current' if active == key else '' }}"{% if active == key %} aria-current="page"{% endif %}>{{ _(label) }}</a>
       {% endfor %}
     </nav>
     {% set st = system_status() %}
     {% set check = st.check %}
     <form method="post" action="/pipeline/run" class="run-form">
       <button type="submit" class="btn btn-primary btn-sm" data-run-button{% if check.running %} disabled{% endif %}
-              onclick="this.disabled=true; this.innerText='Starting check…'; this.form.submit();">{{ 'Checking…' if check.running else 'Run Check' }}</button>
+              onclick="this.disabled=true; this.innerText={{ _('Starting check…')|tojson|forceescape }}; this.form.submit();">{{ _('Checking…') if check.running else _('Run Check') }}</button>
     </form>
   </header>
 
   <div class="statusbar" role="status">
-    <span class="item"><span class="dot {{ 'dot-ok' if st.monitor_on else 'dot-off' }}" data-strip="monitor-dot"></span>Monitoring: <strong data-strip="monitor">{{ st.monitor }}</strong>
-      <span data-strip="next"{% if not st.next_check %} hidden{% endif %}>· next {{ st.next_check|local_time if st.next_check else '' }}</span></span>
-    <span class="item" data-strip="last"{% if not st.last_run %} hidden{% endif %}><span class="dot dot-{{ st.last_level }}" data-strip="last-dot"></span>Last run:
-      <strong data-strip="last-status">{{ st.last_run.status if st.last_run else '' }}</strong>
+    <span class="item"><span class="dot {{ 'dot-ok' if st.monitor_on else 'dot-off' }}" data-strip="monitor-dot"></span>{{ _("Monitoring:") }} <strong data-strip="monitor">{{ st.monitor }}</strong>
+      <span data-strip="next"{% if not st.next_check %} hidden{% endif %}>{{ _('· next {time}', time=st.next_check|local_time) if st.next_check else '' }}</span></span>
+    <span class="item" data-strip="last"{% if not st.last_run %} hidden{% endif %}><span class="dot dot-{{ st.last_level }}" data-strip="last-dot"></span>{{ _("Last run:") }}
+      <strong data-strip="last-status">{{ _(st.last_run.status) if st.last_run else '' }}</strong>
       <span data-strip="last-when">{{ st.last_run.started_at|local_time if st.last_run else '' }}</span>
-      <span>· <span data-strip="last-new">{{ st.last_run.listings_new if st.last_run else 0 }}</span> new</span></span>
-    <span class="item" data-strip="no-runs"{% if st.last_run %} hidden{% endif %}><span class="dot dot-off"></span>No runs yet</span>
-    <span class="item" data-strip="active-item"{% if st.active is none %} hidden{% endif %}><strong class="num" data-strip="active">{{ st.active if st.active is not none else '' }}</strong> active listings</span>
+      <span>· <span data-strip="last-new">{{ st.last_run.listings_new if st.last_run else 0 }}</span> {{ _("new") }}</span></span>
+    <span class="item" data-strip="no-runs"{% if st.last_run %} hidden{% endif %}><span class="dot dot-off"></span>{{ _("No runs yet") }}</span>
+    <span class="item" data-strip="active-item"{% if st.active is none %} hidden{% endif %}><strong class="num" data-strip="active">{{ st.active if st.active is not none else '' }}</strong> {{ _("active listings") }}</span>
   </div>
 
   {% set p = check.progress %}
   <div class="checkbar" id="check-progress" data-run-id="{{ p.run_id if p else '' }}"{% if not p %} hidden{% endif %}>
     <div class="checkbar-row" data-part="running">
-      <span class="item"><span class="dot dot-run" aria-hidden="true"></span><strong>Checking</strong></span>
+      <span class="item"><span class="dot dot-run" aria-hidden="true"></span><strong>{{ _("Checking") }}</strong></span>
       <span class="checkbar-step"><span data-field="label">{{ p.label if p else '' }}</span>
         <span class="num" data-field="detail">{{ p.detail if p else '' }}</span></span>
-      <div class="meter" role="progressbar" aria-label="Check progress" aria-valuemin="0" aria-valuemax="100"
+      <div class="meter" role="progressbar" aria-label="{{ _('Check progress') }}" aria-valuemin="0" aria-valuemax="100"
            aria-valuenow="{{ p.percent if p else 0 }}" aria-valuetext="{{ (p.percent ~ '%, ' ~ p.label) if p else '' }}">
         <span class="meter-fill" style="width: {{ p.percent if p else 0 }}%"></span>
       </div>
       <span class="num checkbar-percent" data-field="percent">{{ p.percent if p else 0 }}%</span>
-      <span>Step <span class="num" data-field="step">{{ p.step_number if p else 0 }}</span> of {{ p.steps if p else 7 }}
+      <span>{{ _("Step") }} <span class="num" data-field="step">{{ p.step_number if p else 0 }}</span> {{ _("of") }} <span class="num" data-field="steps">{{ p.steps if p else 6 }}</span>
         · <span class="num" data-field="elapsed">{{ p.elapsed if p else '0:00' }}</span></span>
     </div>
     <div class="checkbar-row" data-part="done" hidden>
-      <span class="item"><span class="dot" data-field="level" aria-hidden="true"></span><strong data-field="title">Check finished</strong>
+      <span class="item"><span class="dot" data-field="level" aria-hidden="true"></span><strong data-field="title">{{ _("Check finished") }}</strong>
         <span class="num" data-field="duration"></span></span>
       <span data-field="summary"></span>
-      <button type="button" class="btn btn-secondary btn-sm" data-action="reload">Reload page</button>
+      <button type="button" class="btn btn-secondary btn-sm" data-action="reload">{{ _("Reload page") }}</button>
     </div>
   </div>
   <div class="sr-only" aria-live="polite" id="check-live"></div>
@@ -67,7 +67,8 @@
     {% endif %}
     {% block content %}{% endblock %}
   </main>
-  <footer class="footer">OLX Laptop Deal Tracker · scores are estimates from the ad text and benchmark tables; check the ad before buying.</footer>
+  <footer class="footer">{{ _("OLX Laptop Deal Tracker · scores are estimates from the ad text and benchmark tables; check the ad before buying.") }}</footer>
+  <script type="application/json" id="texts">{{ script_texts()|tojson }}</script>
   <script src="{{ url_for('static', path='check-progress.js') }}?v={{ static_version('check-progress.js') }}" defer></script>
   {% block scripts %}{% endblock %}
 </body>
