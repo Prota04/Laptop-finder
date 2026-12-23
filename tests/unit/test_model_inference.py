@@ -69,6 +69,20 @@ class TestExactCodes:
             "NVIDIA GeForce RTX 4050 Laptop", True, "dedicated")
         assert gpu.inferred_from == "another ad for the HP 15-fa2082wm"
 
+    def test_a_card_only_the_model_code_tells_is_taken_from_an_ad_that_names_it(self):
+        target = ad("ASUS ROG Strix G614PR-RV036 32GB")
+        assert target.parsed_specs.gpu.inferred_from == "its model code G614PR"
+        named = ad("ASUS ROG Strix G614PR-RV036 R9 8940HX RTX 5070 Ti", "a")
+        assert borrow(target, named).parsed_specs.gpu.inferred_from == "another ad for the ASUS G614PR-RV036"
+        # A card read from the code is no evidence for other ads.
+        assert ModelEvidence.gather([target]).gpus == {}
+
+    def test_a_gaming_laptop_keeps_its_unknown_card_with_a_borrowed_cpu(self):
+        target = ad("Lenovo LOQ 15IRX10 83JE01JRHV 16GB")
+        got = borrow(target, ad("Lenovo LOQ 15IRX10 83JE01JRHV i7-13650HX", "a")).parsed_specs
+        assert got.cpu.normalized_name == "Intel Core i7-13650HX"
+        assert (got.gpu.normalized_name, got.gpu.is_dedicated) == (None, True)
+
     def test_an_ad_that_names_no_dedicated_gpu_does_not_lend_one(self):
         target = ad("HP Victus 15-fa2082wm i5-13420H 16GB")
         got = borrow(target, ad("HP Victus 15-fa2082wm i5-13420H 8GB", "a"))

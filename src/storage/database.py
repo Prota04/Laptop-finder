@@ -605,7 +605,8 @@ class Storage:
     # ------------------------------------------------------------------ #
 
     def save_ad_details(self, details: AdDetails) -> None:
-        """Keep what an ad's own page said; a later read replaces it."""
+        """Keep what an ad's own page said; a later read replaces it. Once the
+        ad is no longer for sale, what its page said before stays."""
         conn = self._require_conn()
         try:
             with self._tx():
@@ -613,7 +614,10 @@ class Storage:
                     "INSERT INTO ad_details(source, listing_id, fetched_at, found, attributes_json, description) "
                     "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(source, listing_id) DO UPDATE SET "
                     "fetched_at=excluded.fetched_at, found=excluded.found, "
-                    "attributes_json=excluded.attributes_json, description=excluded.description",
+                    "attributes_json=CASE WHEN excluded.found THEN excluded.attributes_json "
+                    "ELSE attributes_json END, "
+                    "description=CASE WHEN excluded.found THEN excluded.description "
+                    "ELSE description END",
                     (
                         details.source,
                         details.listing_id,
@@ -737,6 +741,71 @@ class Storage:
                 return len(gone)
         except sqlite3.Error as exc:
             raise StorageError(f"mark_missing_inactive failed: {exc}") from exc
+
+    def seen_on_its_page(self, listing: Listing, *, now: datetime) -> None:
+        """The ad's own page still offers ``listing``: note when, and the
+        price it asks. A new price joins the price history."""
+        conn = self._require_conn()
+        now_iso = now.astimezone(timezone.utc).isoformat(timespec="seconds")
+        try:
+            with self._tx():
+                row = conn.execute(
+                    "SELECT price_bam FROM listings WHERE source = ? AND listing_id = ?",
+                    (listing.source, listing.listing_id),
+                ).fetchone()
+                if row is None:
+                    return
+                conn.execute(
+                    "UPDATE listings SET last_seen_at=?, status='active', is_active=1, "
+                    "fingerprint=?, price_bam=?, price_normalized=?, total_price_normalized=?, "
+                    "listing_json=? WHERE source=? AND listing_id=?",
+                    (
+                        now_iso,
+                        normalize_fingerprint(
+                            listing.title, listing.price_bam, listing.location, listing.seller_name
+                        ),
+                        listing.price_bam, listing.price_normalized,
+                        listing.total_price_normalized,
+                        listing.model_dump_json(exclude={"raw_payload"}),
+                        listing.source, listing.listing_id,
+                    ),
+                )
+                price, before = listing.price_bam, row["price_bam"]
+                if price is not None and (before is None or abs(price - before) > 1e-9):
+                    self._record_price(conn, listing.source, listing.listing_id, price, now_iso)
+        except sqlite3.Error as exc:
+            raise StorageError(f"seen_on_its_page({listing.listing_id}) failed: {exc}") from exc
+
+    def mark_gone(self, source: str, listing_id: str) -> None:
+        """The ad's own page says it is no longer for sale."""
+        conn = self._require_conn()
+        try:
+            with self._tx():
+                conn.execute(
+                    "UPDATE listings SET is_active = 0, status = 'expired' "
+                    "WHERE source = ? AND listing_id = ?",
+                    (source, listing_id),
+                )
+        except sqlite3.Error as exc:
+            raise StorageError(f"mark_gone({listing_id}) failed: {exc}") from exc
+
+    def restore_expired(self, source: str, *, seen_since: datetime) -> int:
+        """Make the listings of ``source`` that were given up only for not
+        being seen active again, if last seen after ``seen_since``; those
+        whose own page said they ended stay gone. Returns how many."""
+        conn = self._require_conn()
+        try:
+            with self._tx():
+                return conn.execute(
+                    "UPDATE listings SET is_active = 1, status = 'active' "
+                    "WHERE source = ? AND is_active = 0 AND status = 'expired' "
+                    "AND last_seen_at >= ? AND NOT EXISTS (SELECT 1 FROM ad_details d "
+                    "WHERE d.source = listings.source AND d.listing_id = listings.listing_id "
+                    "AND d.found = 0)",
+                    (source, seen_since.astimezone(timezone.utc).isoformat(timespec="seconds")),
+                ).rowcount
+        except sqlite3.Error as exc:
+            raise StorageError(f"restore_expired({source}) failed: {exc}") from exc
 
     def count_active_listings(self) -> int:
         conn = self._require_conn()

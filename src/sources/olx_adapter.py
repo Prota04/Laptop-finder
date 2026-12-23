@@ -446,7 +446,8 @@ class OlxAdapter(BaseSourceAdapter):
     reads_ad_pages = True
 
     async def fetch_ad_details(self, listing_id: str, url: str) -> AdDetails:
-        """Read the ad's own page: its description and characteristics.
+        """Read the ad's own page: its description and characteristics, its
+        price, and whether it is still for sale.
 
         Search results carry only a few characteristics; the CPU and GPU model
         are on this page. Paced :attr:`ad_page_interval` after the previous
@@ -481,6 +482,8 @@ class OlxAdapter(BaseSourceAdapter):
             attributes=page.attributes,
             description=page.description or None,
             fetched_at=now,
+            found=page.for_sale,
+            price=page.price,
         )
 
     def _retry_budget(self) -> int:

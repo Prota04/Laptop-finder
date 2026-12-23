@@ -14,6 +14,7 @@ from src.services.listing_parser import (
     ParseResult,
     parse_raw_listings,
     parse_specs,
+    spec_confidence,
 )
 from src.sources.base import RawListing
 
@@ -440,6 +441,89 @@ class TestGraphicsAndMemory:
         gpu = parser.parse([listing], olx_source).listings[0].parsed_specs.gpu
         assert gpu.normalized_name == "Intel UHD Graphics 620"
         assert gpu.from_cpu is True
+
+
+class TestGamingLaptops:
+    """Gaming lines are only sold with a graphics card, whatever the ad ticks."""
+
+    def test_an_unnamed_card_is_unknown_not_the_processors_graphics(self):
+        gpu = parse_specs("Lenovo LOQ 15IRX10 i7-13700HX 16GB", None, {"Vrsta grafičke": "Integrisana"}).gpu
+        assert (gpu.normalized_name, gpu.is_dedicated, gpu.gpu_type, gpu.from_cpu) == (None, True, "dedicated", False)
+
+    def test_the_model_code_tells_the_card(self):
+        gpu = parse_specs("ASUS ROG Strix G614PR-RV036 R9 8940HX", None, {"Vrsta grafičke": "Integrisana"}).gpu
+        assert gpu.normalized_name == "NVIDIA GeForce RTX 5070 Ti Laptop"
+        assert (gpu.raw, gpu.inferred_from) == (None, "its model code G614PR")
+
+    def test_a_card_the_ad_names_counts_before_the_code(self):
+        gpu = parse_specs("ASUS ROG Strix G614PR RTX 5070", None, {}).gpu
+        assert (gpu.normalized_name, gpu.inferred_from) == ("NVIDIA GeForce RTX 5070 Laptop", None)
+
+    def test_a_number_in_the_title(self):
+        specs = parse_specs("Laptop Lenovo LOQ 15IRX9 83DV00TVSC i7 4050 24G", None, {})
+        assert (specs.gpu.normalized_name, specs.gpu.inferred_from) == ("NVIDIA GeForce RTX 4050 Laptop", None)
+        assert specs.cpu.normalized_name == "Intel Core i7"  # not an i7-4050
+
+    def test_strix_halo_has_no_card(self):
+        gpu = parse_specs("ASUS TUF Gaming A14 Ryzen AI Max+ 392 32GB", None, {}).gpu
+        assert gpu.is_dedicated is not True
+
+    def test_other_laptops_keep_their_built_in_graphics(self):
+        gpu = parse_specs("Lenovo IdeaPad Slim 3 i7-13620H", None, {}).gpu
+        assert (gpu.normalized_name, gpu.from_cpu) == ("Intel UHD Graphics", True)
+
+
+class TestSourcesThatDisagree:
+    """Title, characteristics and description each say a size: two that agree
+    outvote the third (December 2026 ads)."""
+
+    @pytest.mark.parametrize(
+        ("title", "ram", "description", "expected"),
+        [
+            ("Vivobook 16 X1607QA 16GB 512GB", "32 GB", "RAM 16GB LPDDR5X", 16),  # the characteristic is wrong
+            ("HP Victus RTX 4060 8 GB", "16 GB", "16 GB RAM DDR5", 16),  # the title's is the card's memory
+            ("MSI Cyborg 15 16GB/512GB", "16 GB", "GeForce RTX 5050 8GB", 16),
+            ("HP 200 G2i 8GB 512GB", "12 GB", None, 8),  # 12 GB is what shops leave ticked
+            ("Dell Latitude 5420", "12 GB", None, 12),  # ... but all this ad says
+            ("RTX 4060 8GB", None, None, 8),
+        ],
+    )
+    def test_memory(self, title, ram, description, expected):
+        specs = parse_specs(title, description, {"RAM": ram} if ram else {})
+        assert (specs.ram_gb, specs.also_said) == (expected, {})
+
+    @pytest.mark.parametrize(
+        ("title", "ssd", "hdd", "description", "expected"),
+        [
+            ("Lenovo ThinkPad L540 128GB SSD", "250 gb", None, "SSD 128 GB", 128),
+            ("HP ProBook 1TB SSD", "1000 gb", None, "512 GB", 1024),  # one drive, two ways to write it
+            ("HP 470 G7 i5-10210U/16/256/1tb", "256 gb", None, None, 256),  # the terabyte is the hard drive
+            ("MSI GF72 256GB SSD", "256 gb", "1000 gb", None, 256),
+            ("Dell Latitude 5410", "2470 gb", None, "SSD 238 GB", 238),  # no laptop has 2470 GB
+        ],
+    )
+    def test_storage(self, title, ssd, hdd, description, expected):
+        params = {k: v for k, v in (("SSD kapacitet", ssd), ("HDD kapacitet", hdd)) if v}
+        specs = parse_specs(title, description, params)
+        assert (specs.storage_gb, specs.also_said) == (expected, {})
+
+    @pytest.mark.parametrize(
+        ("title", "display", "description", "expected"),
+        [
+            ("Lenovo IdeaPad Slim 3 15.6 FHD", '10.1"', 'Ekran 15.6"', 15.6),
+            ("HP ProBook 4 G1iR", '12"', 'Ekran: 16" WUXGA', 16),
+            ('MacBook Pro 15" 2019', '15.4"', None, 15.4),  # "15" is the name of a 15.4
+            ("Lenovo V15", '15.6"', None, 15.6),
+        ],
+    )
+    def test_screen(self, title, display, description, expected):
+        assert parse_specs(title, description, {"Display": display}).screen_size_inches == expected
+
+    def test_two_figures_nothing_settles_cost_some_confidence(self):
+        specs = parse_specs("HP 17-cp3000nm i5-1335U 32GB 512GB", None, {"RAM": "16 GB"})
+        assert (specs.ram_gb, specs.also_said) == (32, {"ram": "16 GB"})  # the title's
+        settled = parse_specs("HP 17-cp3000nm i5-1335U 32GB 512GB", None, {"RAM": "32 GB"})
+        assert spec_confidence(specs, 900) == pytest.approx(spec_confidence(settled, 900) - 0.05)
 
 
 class TestRefreshSpecs:

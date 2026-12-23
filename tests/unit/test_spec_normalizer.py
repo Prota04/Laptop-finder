@@ -474,6 +474,176 @@ class TestNewerCpuNames:
         assert sn.integrated_gpu(sn.normalize_cpu("A18 Pro")).canonical == "Apple A18 Pro GPU"
 
 
+class TestNamesReadAsAnotherCpu:
+    """Names in December 2026 ads that were read as a different processor, or
+    as a family only although the ad gives the number."""
+
+    @pytest.mark.parametrize(
+        ("text", "expected", "model"),
+        [
+            # the plain Core 5 205H, whose number does not end in 0
+            ("Lenovo LOQ 15IRH11E Core 5 205H/16GB", "Intel Core 5 205H", "205H"),
+            ("Model procesora: Intel Core 5-205H", "Intel Core 5 205H", "205H"),
+            # a shop's code (i5, 12 GB, 256 GB) behind the ASUS model number
+            ("Laptop ASUS VivoBook 14 X1404VA-I512256", "Intel Core i5 13th Gen", None),
+            ("ASUS VivoBook 15 X1504ZA-I38128", "Intel Core i3 12th Gen", None),
+            ("ASUS VivoBook X1404VA-I38128 14\" 1920x1080 , Core i3-1315U 8GB", "Intel Core i3-1315U", "1315U"),
+            # Intel's Core m, not Apple's M5
+            ("HP X2 1012-G1 Core m5-6y54, bolji od Apple tableta", "Intel Core m5-6Y54", "6Y54"),
+            ("MacBook 12 Core m3-7Y32 8GB", "Intel Core m3-7Y32", "7Y32"),
+            ("Apple MacBook 12\" Core m3 8GB", "Intel Core m3", None),
+            ("Apple MacBook Air 8-core M3 16GB", "Apple M3", "M3"),
+            ("Apple MacBook Air 10 core M5 16GB", "Apple M5", "M5"),
+            # the number of the graphics card
+            ("Laptop ASUS TUF Gaming A17 Ryzen 7 4060", "AMD Ryzen 7", None),
+            ("ASUS TUF Ryzen 7 4060 AMD Ryzen 7 7735HS", "AMD Ryzen 7 7735HS", "7735HS"),
+            # names without a letter, or with the words swapped or left out
+            ("HP OmniBook 3 16 AMD Ryzen 3 30 2.4 GHz 8GB", "AMD Ryzen 3 30", "30"),
+            ("Lenovo IdeaPad Slim 3 15.6\" Ryzen 5 40 82XQ01RFHV", "AMD Ryzen 5 40", "40"),
+            ("ASUS Vivobook S14 M3407KA R5 AI 330 4C/8T 16GB", "AMD Ryzen AI 5 330", "330"),
+            ("Laptop Asus Vivobook S14 14 OLED R5 330 16GB 1TB", "AMD Ryzen AI 5 330", "330"),
+            ("ASUS VivoBook S M3407KA 14\"/AI 7 350/16GB/1TB", "AMD Ryzen AI 7 350", "350"),
+            ("HP ProBook Ryzen 5 AI 340 16GB", "AMD Ryzen AI 5 340", "340"),
+            ("Ryzen AI 9 370 32GB", "AMD Ryzen AI 9 HX 370", "HX 370"),
+            ("Acer Nitro V16 AI R9-365 2.0/5.0GHz 16GB", "AMD Ryzen AI 9 365", "365"),
+            ("HP EliteBook 6G1ah16 R5-220, C17VETC#BED", "AMD Ryzen 5 220", "220"),
+            ("HP 200 G2a 16GB512GB Ryzen 5 220,16GB RAM", "AMD Ryzen 5 220", "220"),
+            ("HP OmniBook 5 16\", AMD Ryzen AI 7 16GB DDR5", "AMD Ryzen AI 7", None),
+            ("ASUS Vivobook 15 15 6 FHD 60Hz IC5 320 6C 6T 8GB", "Intel Core 5 320", "320"),
+            ("NOT HP PB4G1iR 16 7 150U C87TFET", "Intel Core 7 150U", "150U"),
+            ("Microsoft Surface 7 Snapdragon Elite", "Qualcomm Snapdragon X Elite", None),
+            ("HP OmniBook 3 16-ct0225ngx Snapdragon C1 8GB", "Qualcomm Snapdragon C1", None),
+        ],
+    )
+    def test_names(self, text, expected, model):
+        cpu = sn.normalize_cpu(text)
+        assert (cpu.canonical, cpu.model) == (expected, model)
+
+    @pytest.mark.parametrize(
+        ("text", "family"),
+        [
+            ("Dell Latitude i5 R5 330 2GB", "Intel Core i5"),  # a Radeon R5 beside an Intel
+            ("Dell Latitude E5570, i5 6300u, amd r7 360 2gb", "Intel Core i5"),
+            ("AMD Radeon R7 350 2GB", None),
+            ("Ryzen 5 40 W punjač", "AMD Ryzen 5"),
+        ],
+    )
+    def test_radeon_cards_are_not_processors(self, text, family):
+        assert sn.normalize_cpu(text).family == family
+
+
+class TestGamingCards:
+    """The card of a gaming laptop whose ad does not write "RTX"."""
+
+    @pytest.mark.parametrize(
+        ("text", "expected", "vram"),
+        [
+            ("Core 5 205H/16GB 512 GB SSD Nvidia GF. 3050-4GB Purple", "NVIDIA GeForce RTX 3050 Laptop", 4),
+            ("Alienware gaming laptop, GFX 3070, 15.6\"", "NVIDIA GeForce RTX 3070 Laptop", None),
+            ("i7 10850H / 32GB RAM / NVIDIA 1050/15.6\" FHD", "NVIDIA GeForce GTX 1050 Laptop", None),
+            ("Gigabyte NB Gaming A16 Ryzen 7 260, 5050 8GB, 165Hz", "NVIDIA GeForce RTX 5050 Laptop", 8),
+            ("32GB DDR5, 512GB,3050 4GB", "NVIDIA GeForce RTX 3050 Laptop", 4),
+        ],
+    )
+    def test_named_by_number(self, text, expected, vram):
+        gpu = sn.normalize_gpu(text)
+        assert (gpu.canonical, gpu.is_dedicated, gpu.vram_gb) == (expected, True, vram)
+
+    @pytest.mark.parametrize("text", ["HP Victus 15-fa2050nw 16GB", "Lenovo i5-4050 8GB", "ekran 1920 x 1080", "cijena 3,050 8GB"])
+    def test_other_numbers_are_no_card(self, text):
+        assert sn.normalize_gpu(text).canonical is None
+        assert sn.card_by_number(text) is None
+
+    @pytest.mark.parametrize(
+        ("title", "card"),
+        [
+            # the lists ASUS published for its 2022, 2023 and 2024 models
+            ("ASUS TUF FX507ZC4-HN081", "RTX 3050"), ("ASUS ROG G513RM", "RTX 3060"),
+            ("ASUS ROG GU603ZX", "RTX 3080 Ti"), ("ASUS TUF FX607VU-RL048", "RTX 4050"),
+            ("ASUS ROG G614JVR", "RTX 4060"), ("ASUS ROG G713PI", "RTX 4070"),
+            ("ASUS ROG G634JZR", "RTX 4080"), ("ASUS TUF FA506NF", "RTX 2050"),
+            ("ASUS TUF FX507ZV4", "RTX 4060"),
+            # 2021 and 2025, where the same letter is another card
+            ("ASUS ROG G513QM", "RTX 3060"), ("ASUS ROG G614PM-RV248W", "RTX 5060"),
+            ("ASUS ROG Strix G614PR-RV036", "RTX 5070 Ti"), ("ASUS ROG G815LW", "RTX 5080"),
+            ("ASUS TUF FA608UHI-LT293", "RTX 5050"),
+            ("MSI Thin B13UC", "RTX 3050"), ("MSI Cyborg 15 A13VEK-2005", "RTX 4050"),
+            ("MSI Crosshair 18 HX AI A2XWGXKG-083", "RTX 5070"),
+        ],
+    )
+    def test_told_by_the_model_code(self, title, card):
+        gpu, code = sn.card_by_model_code(title)
+        assert gpu.canonical == f"NVIDIA GeForce {card} Laptop" and gpu.is_dedicated
+        assert code in title
+
+    @pytest.mark.parametrize(
+        "title",
+        [
+            "ASUS TUF FX517ZR",  # a 3070 Ti here, a 3070 in the FX507ZR
+            "ASUS ROG G750JZ", "ASUS ROG G512LW", "ASUS ROG GA402RJ", "ASUS TUF FA617NS",  # other years, or Radeon
+            "ASUS ROG GZ302EA",  # no card at all
+            "MSI Raider B2WH-232", "HP G614PR", "Lenovo B13VE",
+        ],
+    )
+    def test_codes_that_settle_nothing(self, title):
+        assert sn.card_by_model_code(title) is None
+
+    @pytest.mark.parametrize(
+        ("title", "gaming"),
+        [
+            ("LENOVO LOQ 15IRX10 83JE01JRHV", True), ("Laptop HP Victus 15", True), ("Lenovo Legion 5 Pro", True),
+            ("MSI Cyborg 15", True), ("Gigabyte NB Gaming A16", True), ("Lenovo IdeaPad Gaming 3", True),
+            ("Lenovo Legion Go S", False), ("ASUS ROG Ally X", False), ("ASUS ROG Flow Z13", False),
+            ("MSI Modern 15", False), ("Lenovo IdeaPad Slim 3", False), ("HP laptop za gaming", False),
+        ],
+    )
+    def test_lines_only_sold_with_a_card(self, title, gaming):
+        assert sn.is_gaming_line(title) is gaming
+
+
+class TestSizesThatAreSomethingElse:
+    """Figures that December 2026 ads had read as memory or storage."""
+
+    @pytest.mark.parametrize(
+        ("text", "ram", "storage"),
+        [
+            # the "G" of a model's generation is no gigabyte
+            ("Poslovni laptop HP EliteBook 8 G1i 14", None, None),
+            ("LENOVO ThinkBook 16 G9 IRL", None, None),
+            ("Laptop HP 250 G10 AK9Q2ATW/32GB", 32, None),
+            ("HP 250 G8 16g 512g", 16, 512),
+            # the graphics card's memory
+            ("HP 470 G7 i5-10210U/16/256/1tb/grafička 2gb", 16, 1024),
+            ("ACER V3 i7-4702MQ / 16GB / SSD/ NVIDIA 750M 4GB", 16, None),
+            ("i7 6700HQ; NVIDIA 4GB; 20GB", 20, None),
+            ("HP ZBook 15 Fury/T1200 4GB DDR6", None, None),
+            ("Intel Core 5 210H, 3050 6GB, 8GB, 512GB", 8, 512),
+            # a figure run together with the clock speed, a drive in "TB"
+            ("Ryzen 3 30, 4.1GHz8GB DDR4", 8, None),
+            ("Asus Ryzen 5 40 2.8 GHz 8GB SSD 512 TB", 8, 512),
+            ("ThinkPad i7 16GB SSD GTX950m", 16, None),
+            ("Lenovo ThinkPad E14 i5-1135G7/32GB/256 M2", 32, 256),
+            # titles cut short or run together
+            ('HP EliteBook 640 G11 U7/16/51214" FHD', 16, 512),
+            ("HP PB4G1iR16 5-120U 16 16GB/5116'' FHD", 16, 512),
+            ('HP EliteBook 8 16 G2i U7/16/51 16" FHD', 16, 512),
+            ('HP EliteBook 6 G1i 14 U5/16/2514" FHD', 16, 256),
+            ("ASUS VivoBook E1504FA, Ryzen 3 308GB DDR5, 256GB", 8, 256),
+        ],
+    )
+    def test_sizes(self, text, ram, storage):
+        assert (sn.normalize_ram(text), sn.normalize_storage(text).capacity_gb) == (ram, storage)
+
+    def test_an_880m_next_to_an_intel_chip_is_a_geforce(self):
+        assert sn.normalize_gpu("i7 4 Gen Intel GTC 880M 8 giga").canonical == "NVIDIA GeForce GTX 880M"
+        assert sn.normalize_gpu("Ryzen AI 9 365, 880M grafika").canonical == "AMD Radeon 880M"
+
+    def test_drives_laptops_come_with(self):
+        assert all(sn.drive_sold(gb) for gb in (120, 222, 238, 477, 500, 1000, 1500, 2000))
+        assert not any(sn.drive_sold(gb) for gb in (100, 2470, 5116))
+        assert sn.same_drive(1000, 1024) and sn.same_drive(477, 512) and not sn.same_drive(240, 256)
+
+
 class TestShorthandAndNSeries:
     """Names in December 2026 ads that were read as no CPU, or a family only:
     Intel's N-series without "Intel", and Core numbers after "IC5", "C5", "i5"

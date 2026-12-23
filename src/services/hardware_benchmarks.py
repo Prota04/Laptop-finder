@@ -177,15 +177,25 @@ def benchmark_key(kind: HardwareKind, name: str | None) -> str | None:
     return found.key if found else None
 
 
+_NO_ENDING_RE = re.compile(r"intel core i[3579]-\d{4,5}|intel core [3579] [12]\d0|amd ryzen [3579] \d{4}")
+_LAPTOP_ENDINGS = ("u", "m", "g7", "g4", "g1", "h", "hs", "hq", "mq", "hx", "p", "y")
+
+
 def lookup_keys(kind: HardwareKind, key: str) -> tuple[str, ...]:
     """Keys tried for ``key``, best first. Every GPU in a laptop ad is a laptop
     part, so its laptop entry comes first. Then the plain entry: usually a GPU
     sold only for laptops (GTX 1650 Ti, MX450), else the desktop card, a little
     faster. The low-power Max-Q build comes last.
     A "Quadro T1200" is also tried as the "NVIDIA T1200" it was sold as, and a
-    "Radeon RX 540X" as the RX 540 it renames."""
+    "Radeon RX 540X" as the RX 540 it renames.
+    A CPU named without its ending ("Core 5 120", "Ryzen 5 5500", "i5-1235") is
+    the laptop chip of that number, the commonest first, not the desktop one.
+    A Snapdragon X code differs from the listed one in its last digit only."""
     if kind == "cpu":
-        return (key,)
+        if _NO_ENDING_RE.fullmatch(key):
+            return (*(key + ending for ending in _LAPTOP_ENDINGS), key)
+        m = re.fullmatch(r"(qualcomm snapdragon x\d? .*\d{2})1\d{2}", key)
+        return (key, f"{m.group(1)}100") if m else (key,)
     base = key.removesuffix(f" {LAPTOP_GPU}").removesuffix(f" {MAX_Q}")
     bases = [base]
     m = re.fullmatch(r"nvidia quadro (t\d{3,4})", base)
@@ -363,7 +373,12 @@ _CPU_WORDS: tuple[tuple[str, float], ...] = (
     (r"amd a(?:4|6)\b", 6.0),
     (r"amd a(?:8|9|10|12)\b", 10.5),
     (r"amd e[12]\b", 3.5),
-    (r"snapdragon x", 66.0),
+    (r"core m[357]?", 9.5),
+    (r"snapdragon x2", 79.0),
+    (r"snapdragon x elite", 67.0),
+    (r"snapdragon x plus", 61.0),
+    (r"snapdragon x", 52.5),
+    (r"snapdragon c", 23.5),
     (r"snapdragon", 19.0),
 )
 
@@ -451,6 +466,8 @@ def laptop_cpu_ceilings() -> dict[str, float]:
             add(f"intel core {tier}", score)
         elif m := _LAPTOP_TIER_RE.fullmatch(key):
             add(f"{m.group(1)} {m.group(2)}", score)
+            if " ai " in key:
+                add(f"{m.group(1)} ai {m.group(2)}", score)
             if m.group(1) == "intel core":
                 add(f"intel core i{m.group(2)}", score)
     return best

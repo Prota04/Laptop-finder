@@ -154,7 +154,10 @@ Each run then reads:
    12 pages at 5 seconds apart), newest ads first. While the app runs
    continuously, older ads' pages are read between the checks, a few every
    minute, so a check itself only searches, reads new ads' pages, scores and
-   alerts; with `--run-now` or `--web-only` a check reads them at its end. A
+   alerts. There they have the same limits to themselves: up to
+   `ad_pages_per_run` pages that fit `ad_page_seconds_per_run`, however many
+   new ads there were. With `--run-now` or `--web-only` a check reads them at
+   its end. A
    search result often leaves the processor or graphics out, or names only
    "Core 7". The ad's own page has its characteristics ("Model procesora",
    "Grafička karta") and description, which name them in most ads. A page is
@@ -162,6 +165,16 @@ Each run then reads:
    has no model number or whose GPU is unknown, and only once per ad: what
    it said is kept in the database and added to the ad on every later run.
    `0` turns it off.
+
+   **An ad's page also says whether it is still for sale.** OLX shows only the
+   newest 50 result pages, so an ad drops out of the scan within days while it
+   is still for sale. An ad not seen for 3 days has its page opened, among the
+   older ads' pages: today's deals first, then those unseen the longest. If the
+   page is gone or says the ad ended, the ad counts as gone; otherwise it counts
+   as seen, at the price the page asks, and a drop in price is alerted by the
+   next check. Only with `ad_pages_per_run` at `0` does an ad count as gone just
+   for not being seen for 7 days, leaving out breaks of more than a day between
+   checks.
 
    Ad pages are as far apart as search pages unless `ad_page_delay_seconds`
    says otherwise: at 3 seconds apart, the minute holds 20 pages instead of
@@ -193,8 +206,8 @@ a search, so the price range has to keep the search small enough. In December 20
 240 hours old around page 36, and page 50 was about three weeks back. So the
 scan reads all of a 240-hour window again about every 3 hours. That keeps
 prices and "still listed" up to date. Ads outside every active profile's price
-range or age limit, or outside your places in `strict` mode, are no longer read
-again, so they are marked expired a week after they were last seen. The scan
+range or age limit, or outside your places in `strict` mode, are no longer in the
+scan, so their own page is asked instead (see **Ad pages** above). The scan
 position is kept in the database, so `--run-now` runs continue it too.
 
 A check reads the pages of new ads before scoring, since an ad is alerted as
@@ -215,6 +228,21 @@ GPU are taken from the most specific place that names them: the title, then
 the characteristic, then the description. A card the description names counts
 even when the ad ticks only "Integrisana" (integrated): in December 2026 every
 such ad had the card.
+
+A gaming laptop (ROG, TUF, Legion, LOQ, Nitro, Victus, Katana...) always has a
+graphics card. If the ad gives only its number ("i7, 4060, 16GB"), that is the
+card. If it gives only an ASUS or MSI model code, the card comes from the
+letters that stand for it: G614P**R** has an RTX 5070 Ti, and the deal page says
+"its model code G614PR". Otherwise the card stays unknown, and the CPU's
+built-in graphics are never shown in its place.
+
+RAM, storage and screen size are read from all three places separately, and two
+that agree outvote the third: a title with 16 GB and a description with 16 GB
+beat a characteristic of 32 GB. If only two places give a figure and they
+differ, the title's counts, the deal page adds "The ad also says 16 GB", and the
+ad loses 5 points of confidence. Drives a few percent apart are one drive (1000
+GB and 1 TB, 477 and 512 GB). A characteristic of 12 GB of RAM counts only when
+nothing else gives a figure, as many shop ads have it whatever the laptop has.
 
 #### Hardware from other ads for the same laptop
 
@@ -328,8 +356,9 @@ Some characteristics are placeholders that many shop ads carry whatever the
 laptop has, and are ignored: a drive of exactly 100 GB ("SSD kapacitet: 100
 gb"), a drive under 32 GB (RAM typed into the wrong field), an HDD no larger
 than the SSD (the same drive given twice) and the screen-size ranges "više od
-19" and "manje od 10.1". The ad still shows them; the specs come from the
-title and description instead, or stay unknown.
+19" and "manje od 10.1". So is a size no drive is sold in ("2470 gb"). The ad
+still shows them; the specs come from the title and description instead, or
+stay unknown.
 
 A source's search and ad pages share one connection and one pace for the
 whole check. Ads stored earlier are scored again on every check, but their

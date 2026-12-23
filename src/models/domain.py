@@ -69,7 +69,7 @@ class GpuSpecs(BaseModel):
     #: The ad did not name the GPU: this is the graphics built into its CPU.
     from_cpu: bool = False
     #: The ad did not name this GPU: it was taken from other ads for the same
-    #: configuration, as this says.
+    #: configuration or told by the laptop's model code, as this says.
     inferred_from: str | None = None
 
 
@@ -141,6 +141,9 @@ class ParsedSpecs(BaseModel):
     battery_wh: float | None = None
     battery_health: str | None = None
     operating_system: str | None = None
+    #: "ram" / "storage" -> another figure the ad gives for it, when its title,
+    #: characteristics and description don't settle which is right.
+    also_said: dict[str, str] = Field(default_factory=dict)
     #: The ad checked against the maker's specs for its laptop, when they are known.
     catalog: CatalogCheck | None = None
 
@@ -312,8 +315,11 @@ class AdDetails(BaseModel):
     #: Plain text, markup removed.
     description: str | None = None
     fetched_at: datetime
-    #: False when the page no longer exists (the ad was removed).
+    #: False when the ad is no longer for sale: its page is gone, or says it ended.
     found: bool = True
+    #: The price the page showed when it was read (None: it states none). It
+    #: belongs to the listing, so it is not stored with the page.
+    price: float | None = None
 
 
 class RunLogEntry(BaseModel):

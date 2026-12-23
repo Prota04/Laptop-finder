@@ -89,6 +89,41 @@ class TestKeys:
         assert benchmark_key("cpu", name) is None
 
 
+class TestCpusNamedWithoutTheirEnding:
+    """ "Core 5 120" in a laptop ad is the 120U, not the desktop Core 5 120."""
+
+    @pytest.mark.parametrize(
+        ("name", "laptop_chip"),
+        [
+            ("Intel Core 5 120", "intel core 5 120u"),
+            ("AMD Ryzen 5 5500", "amd ryzen 5 5500u"),
+            ("Intel Core i5-1135", "intel core i5-1135g7"),
+            ("Intel Core i7-12800", "intel core i7-12800h"),
+            ("Intel Core i5-3320", "intel core i5-3320m"),
+        ],
+    )
+    def test_is_the_laptop_chip(self, name, laptop_chip):
+        match = benchmark_score("cpu", name)
+        assert (match.matched_key, match.tier) == (laptop_chip, "exact")
+
+    def test_the_desktop_chip_when_no_laptop_has_the_number(self):
+        with_data(cpus={"intel core i5-7500": 22.5})
+        assert benchmark_score("cpu", "Intel Core i5-7500").matched_key == "intel core i5-7500"
+
+    def test_a_model_sold_without_an_ending_keeps_its_own_figure(self):
+        with_data(cpus={"amd ryzen 7 250": 75.0, "intel core 5 320": 50.0})
+        assert benchmark_score("cpu", "AMD Ryzen 7 250").score == 75.0
+        assert benchmark_score("cpu", "Intel Core 5 320").score == 50.0
+
+    def test_a_snapdragon_code_with_another_last_digit(self):
+        with_data(cpus={"qualcomm snapdragon x x126100": 52.0})
+        assert benchmark_score("cpu", "Qualcomm Snapdragon X X1-26-101").score == 52.0
+
+    def test_a_snapdragon_x_is_slower_than_a_plus(self):
+        x, plus, elite = (benchmark_score("cpu", f"Qualcomm Snapdragon X{t}").score for t in ("", " Plus", " Elite"))
+        assert x < plus < elite
+
+
 class TestLaptopGpus:
     """A GPU in a laptop ad is the laptop part."""
 
@@ -280,6 +315,7 @@ class TestLaptopCpuCeilings:
             "intel core i3": 41.0, "intel core 3": 41.0,
             "intel core ultra 5": 82.0, "intel core ultra 7": 63.0,
             "amd ryzen 5": 64.0, "amd ryzen 9": 100.0,
+            "amd ryzen ai 5": 61.0, "amd ryzen ai 9": 100.0,
         }
 
     @pytest.mark.parametrize("name", [

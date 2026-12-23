@@ -272,6 +272,7 @@ TEXTS: dict[str, str] = {
     "The ad says {said}; {source} says {theirs}.": "U oglasu: {said}; {source}: {theirs}.",
     "The maker's counts.": "Računa se podatak proizvođača.",
     "The worse counts.": "Računa se slabije.",
+    "The ad also says {said}.": "U oglasu piše i {said}.",
     "An upgrade: the ad's counts, at a little confidence.":
         "Nadogradnja: računa se podatak iz oglasa, uz malo nižu pouzdanost.",
     "Completed from {source}": "Dopunjeno; izvor: {source}",
@@ -807,11 +808,14 @@ STORED: dict[str, str | tuple[str, str, str]] = {
     "An upgrade, as shops often make: the ad's counts, and confidence is slightly lower.":
         "Nadogradnja, kakve prodavnice često rade: računa se podatak iz oglasa, uz malo nižu pouzdanost.",
     "The worse counts, and confidence is lower.": "Računa se slabije, a pouzdanost je niža.",
+    "{part}: the ad also says {said}, so confidence is slightly lower.":
+        "{part}: u oglasu piše i {said}, pa je pouzdanost malo niža.",
     "Graphics": "Grafika",
     "Memory": "Memorija",
     "Storage": "Disk",
     "otherwise": "drugačije",
     "another ad for the {model}": "drugi oglas za {model}",
+    "its model code {model}": "oznaka modela {model}",
     "{n} of {total} other ads for the {model}": "{n} od {total} drugih oglasa za {model}",
     "{n} other ads for the {model}": (
         "{n} drugi oglas za {model}", "{n} druga oglasa za {model}", "{n} drugih oglasa za {model}",

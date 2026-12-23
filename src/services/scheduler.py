@@ -121,10 +121,28 @@ __all__ = [
 ADAPTER_REGISTRY: dict[str, type[BaseSourceAdapter]] = {"olx": OlxAdapter}
 
 #: A run reads only part of a marketplace (its newest pages and a few older
-#: ones), so a listing missing from them may simply not have been reached yet.
-#: It counts as gone after this long unseen. A marketplace's scan of older
-#: pages comes round far sooner than this.
+#: ones), and OLX shows no more than the newest 50 pages, so an ad still for
+#: sale drops out of sight within days. After this long unseen its own page is
+#: opened, which says whether it is still for sale and at what price.
+ASK_ITS_PAGE_AFTER = timedelta(days=3)
+
+#: Where ads' own pages are not read, a listing counts as gone after this long
+#: unseen, not counting breaks between checks (app off, source blocked) longer
+#: than :data:`BREAK_IN_CHECKS`.
 PRESUMED_GONE_AFTER = timedelta(days=7)
+BREAK_IN_CHECKS = timedelta(days=1)
+
+#: ``meta`` keys: a source's last whole check and the breaks before it; whether
+#: the ads given up too soon by earlier versions, seen in the last
+#: :data:`RESTORE_SEEN_WITHIN`, were made active again (their pages say
+#: which of them ended).
+BREAKS_KEY = "check_breaks:{source}"
+RESTORED_KEY = "gone_ads_restored:{source}"
+RESTORE_SEEN_WITHIN = timedelta(days=30)
+
+#: ``meta`` key of the price drops found on ads' own pages since the last
+#: alerts, for the next check's: [source, listing id, old, new price in EUR].
+PAGE_DROPS_KEY = "page_price_drops"
 
 #: ``meta`` key under which a source's scan positions are kept between runs.
 SCAN_POSITION_KEY = "fetch_resume:{source}"
@@ -249,6 +267,8 @@ class RunResult:
     updated_listings: int = 0
     unchanged_listings: int = 0
     inactive_marked: int = 0
+    #: Ads whose own page said in this run that they are no longer for sale.
+    gone: set[ListingKey] = field(default_factory=set)
     ad_pages_read: int = 0
     #: Ads whose page could not make them a deal: not read before the alerts,
     #: and among older ads' pages only last.
@@ -404,7 +424,9 @@ class PipelineScheduler:
         # One adapter per source for a whole check (one connection, one pace),
         # and what each source may still spend on ad pages in it.
         self._adapters: dict[str, Any] = {}
-        self._page_budgets: dict[str, _PageBudget] = {}
+        # Pages read between checks hold nothing up and have a budget of
+        # their own (see :meth:`_page_budget`).
+        self._page_budgets: dict[tuple[str, bool], _PageBudget] = {}
         self._catalog_asked = 0
         #: Each source's rate limiter, so that the next adapter keeps its pace.
         self._limiters: dict[str, Any] = {}
@@ -416,6 +438,8 @@ class PipelineScheduler:
         self._pages_task: asyncio.Task[Any] | None = None
         #: What went wrong meanwhile, for the next check's run log.
         self._between_checks: list[str] = []
+        #: Ads whose page could not be read lately, and how often: asked last.
+        self._unreadable: Counter[ListingKey] = Counter()
 
     # -- public API ---------------------------------------------------------- #
 
@@ -481,9 +505,8 @@ class PipelineScheduler:
         between checks; returns how many were asked for.
 
         Called every minute (see :func:`start_loop`): each time, as many as it
-        takes to be through them when the next check is due, within the
-        budget that check would have had for them. It gives way to a check,
-        here or in another process, after the page it is reading.
+        takes to be through them when the next check is due. It gives way to
+        a check, here or in another process, after the page it is reading.
         """
         if self._run_lock.locked() or self._pages_lock.locked() or not self._waiting_pages:
             return 0
@@ -674,6 +697,7 @@ class PipelineScheduler:
         self._sweep_phase(r, batches)
         self._save_scan_positions(r, batches)
         fetched_keys = {_key(l) for l in listings}
+        self._restore_given_up(r)
         listings = listings + self._stored_listings(r, fetched_keys)
         # An ad stays new until a check gets through its alerts with what its
         # page says, so the ads of a check that stopped before its alerts, or
@@ -693,13 +717,21 @@ class PipelineScheduler:
 
         # 9) Candidates + 11) send --------------------------------------------- #
         self._step("alerts")
-        self._notification_phase(r, fetched_keys, new_keys, drops, dry_run=r.dry_run)
+        on_pages = self._drops_on_pages()
+        r.price_drops += len(on_pages.keys() - drops.keys())
+        self._notification_phase(
+            r, fetched_keys | on_pages.keys(), new_keys, {**on_pages, **drops}, dry_run=r.dry_run
+        )
+        if on_pages and not r.dry_run:
+            self.storage.set_meta(PAGE_DROPS_KEY, "[]")
         self._alerts_done(r, new_keys - waiting)
         self._digest_phase(r)
 
         # 12) Older ads' pages, with what is left of the budget: they cannot
-        # make an alert now, so they do not hold the alerts up. When checks run
-        # on their own the pages are only picked here and read between checks.
+        # make an alert now, so they do not hold the alerts up. Neither do the
+        # pages of ads not seen for some days, which say whether they are still
+        # for sale. When checks run on their own the pages are only picked here
+        # and read between checks.
         # Their specs are saved; the next check scores them.
         await self._ad_page_phase(r, listings, new_keys, new_ads=False)
         await self._catalog_phase(r, listings, lambda l: _key(l) not in new_keys)
@@ -962,13 +994,63 @@ class PipelineScheduler:
             if not batch.completed:
                 continue  # a missing listing may be on the page that was lost
             seen = {str(getattr(raw, "listing_id", "") or "") for raw in batch.items} - {""}
-            cutoff = None if batch.exhausted else self._now_fn() - PRESUMED_GONE_AFTER
             try:
+                cutoff = self._given_up_before(source_name)
+                if batch.exhausted:
+                    cutoff = None  # every ad there is was seen
+                elif self._asks_ad_pages(r, source_name):
+                    continue  # an unseen ad's own page says whether it is gone
                 r.inactive_marked += int(
                     self.storage.mark_missing_inactive(seen, source_name, not_seen_since=cutoff) or 0
                 )
             except Exception as exc:  # defensive
                 r.warnings.append(f"inactive sweep failed for '{source_name}': {exc}")
+
+    def _asks_ad_pages(self, r: RunResult, source: str) -> bool:
+        sc = self.config.get_source(source)
+        return (
+            sc is not None and sc.enabled and sc.ad_pages_per_run > 0
+            and self._page_reader(r, sc) is not None
+        )
+
+    def _given_up_before(self, source: str) -> datetime:
+        """Ads last seen before this count as gone: :data:`PRESUMED_GONE_AFTER`
+        ago, and as much longer as no checks ran since. Call it once in every
+        whole check, as it also notes the break before this one."""
+        now, key = self._now_fn(), BREAKS_KEY.format(source=source)
+        saved = json.loads(self.storage.get_meta(key) or "{}")
+        breaks = [tuple(map(datetime.fromisoformat, b)) for b in saved.get("breaks", [])]
+        last = datetime.fromisoformat(saved["last_check"]) if "last_check" in saved else now
+        if now - last > BREAK_IN_CHECKS:
+            breaks.append((last, now))
+        cutoff = now - PRESUMED_GONE_AFTER
+        recent = []
+        for start, end in sorted(breaks, reverse=True):
+            if end <= cutoff:
+                break
+            recent.append((start.isoformat(), end.isoformat()))
+            cutoff -= end - start
+        self.storage.set_meta(key, json.dumps({"last_check": now.isoformat(), "breaks": recent}))
+        return cutoff
+
+    def _restore_given_up(self, r: RunResult) -> None:
+        """Once per source: earlier versions gave up every ad unseen for a
+        week, though most were still for sale (on 23 December 2026, 13 of 14
+        opened). Make them active again; their pages say which ones ended."""
+        for sc in self.config.sources:
+            key = RESTORED_KEY.format(source=sc.name)
+            try:
+                if self.storage.get_meta(key) or not self._asks_ad_pages(r, sc.name):
+                    continue
+                now = self._now_fn()
+                restored = self.storage.restore_expired(sc.name, seen_since=now - RESTORE_SEEN_WITHIN)
+                self.storage.set_meta(key, now.isoformat())
+            except Exception as exc:  # defensive: the next check tries again
+                r.warnings.append(f"{sc.name}: ads given up too soon not restored: {exc}")
+                continue
+            if restored:
+                log.info("%s: %d ad(s) given up only for not being seen are active again; "
+                         "their pages say which ones ended", sc.name, restored)
 
     # -- ad pages ------------------------------------------------------------------- #
 
@@ -1009,11 +1091,14 @@ class PipelineScheduler:
         ads' pages after them, with what is left; the ads in ``first`` before
         the rest, then newest ads first. An ad whose page could not make it a
         deal for any active profile (see :mod:`src.services.best_case`) is
-        left out of new ads' pages and comes last among older ads'. While
-        checks run on their own, older ads' pages are not read here but left
-        for :meth:`read_waiting_pages`.
+        left out of new ads' pages and comes last among older ads'. Between
+        the two come the older ads not seen for :data:`ASK_ITS_PAGE_AFTER`,
+        to learn whether they are still for sale: today's deals first, then
+        those unseen the longest. While checks run on their own, older ads'
+        pages are not read here but left for :meth:`read_waiting_pages`.
 
-        Returns the listings with what their pages said, and the new ads whose
+        Returns the listings with what their pages said, without those that
+        are no longer for sale, and the new ads whose
         page is worth reading but waits for a later check: out of budget, or
         their source blocked or failing.
         """
@@ -1022,7 +1107,7 @@ class PipelineScheduler:
         read = self._read_ad_pages(r, {sc.name for sc in self.config.sources})
         plans: list[tuple[SourceConfig, Any, list[Listing], int]] = []
         for sc in map(self._source, self.config.sources):
-            pages = self._page_budget(sc).pages_left(sc, new_ads=new_ads)
+            pages = self._page_budget(sc, new_ads=new_ads).pages_left(sc, new_ads=new_ads)
             if not sc.enabled or pages == 0:
                 continue
             if sc.name in r.failed_sources or self._paused(sc.name):
@@ -1047,11 +1132,15 @@ class PipelineScheduler:
                 # What is left goes to pages that cannot make a deal: they
                 # still name the CPU and GPU the deals page shows.
                 kept = {_key(l) for l in worth}
+                unseen = [l for l in self._long_unseen(r, sc, out, new_keys) if _key(l) not in kept]
+                queue += unseen
+                kept |= {_key(l) for l in unseen}
                 queue += sorted(
                     (l for l in unclear if _key(l) not in kept),
                     key=lambda l: l.posted_at or l.first_seen_at,
                     reverse=True,
                 )
+            queue.sort(key=lambda l: self._unreadable[_key(l)])
             plans.append((sc, adapter, queue, pages))
         if not new_ads and self.loop is not None:
             self._waiting_pages = {sc.name: queue[:pages] for sc, _, queue, pages in plans if queue}
@@ -1071,6 +1160,7 @@ class PipelineScheduler:
                     out[position[_key(listing)]] = listing
             if new_ads:
                 waiting.update(_key(l) for l in queue[tried:])
+        out = [l for l in out if _key(l) not in r.gone]
         if waiting:
             log.info("%d new ad(s) wait for a later check to read their page; they stay new",
                      len(waiting))
@@ -1085,11 +1175,29 @@ class PipelineScheduler:
             return None
         return adapter if getattr(adapter, "reads_ad_pages", False) else None
 
-    def _page_budget(self, sc: SourceConfig) -> _PageBudget:
-        budget = self._page_budgets.get(sc.name)
-        if budget is None:
-            budget = self._page_budgets[sc.name] = _PageBudget()
-        return budget
+    def _page_budget(self, sc: SourceConfig, *, new_ads: bool) -> _PageBudget:
+        """What ``sc`` has spent on ad pages since the check started. Older
+        ads' pages share the check's budget with new ads' when the check reads
+        them itself; read between checks, they have the same again."""
+        return self._page_budgets.setdefault((sc.name, new_ads or self.loop is None), _PageBudget())
+
+    def _long_unseen(
+        self, r: RunResult, sc: SourceConfig, listings: Sequence[Listing], new_keys: set[ListingKey]
+    ) -> list[Listing]:
+        """``sc``'s ads not seen for :data:`ASK_ITS_PAGE_AFTER`: those this
+        check scores as deals first, then those unseen the longest."""
+        before = self._now_fn() - ASK_ITS_PAGE_AFTER
+        deals = {
+            _key(sl.listing) for pr in r.profile_results for sl in pr.scored
+            if sl.final_score >= self._notify_threshold(sl.profile_name)
+        }
+        unseen = [
+            (l.last_seen_at or l.first_seen_at or before, l) for l in listings
+            if l.source == sc.name and l.url and _key(l) not in new_keys
+        ]
+        unseen = [(seen, l) for seen, l in unseen if seen <= before]
+        unseen.sort(key=lambda pair: (_key(pair[1]) not in deals, pair[0]))
+        return [l for _, l in unseen]
 
     async def _read_pages(
         self,
@@ -1102,15 +1210,16 @@ class PipelineScheduler:
         go_on: Callable[[], bool] = lambda: True,
     ) -> tuple[list[Listing], int]:
         """Read each ad's page in turn until the budget, the source or ``go_on``
-        says stop.
+        says stop. An ad that is no longer for sale is marked gone (and in
+        ``r.gone``); any other counts as seen now, at the price its page asks.
 
-        Returns the listings whose specs a page changed, and how many of
+        Returns the listings whose specs or price a page changed, and how many of
         ``wanted``, from the first, had their page read or failed to; the
         rest were not asked for, or the source refused them.
         """
         changed: list[Listing] = []
         failed = in_a_row = read = asked = 0
-        budget = self._page_budget(sc)
+        budget = self._page_budget(sc, new_ads=new_ads)
         for listing in wanted:
             if budget.pages_left(sc, new_ads=new_ads) == 0 or not go_on():
                 break  # out of time for this check: the rest wait for the next one
@@ -1138,6 +1247,7 @@ class PipelineScheduler:
                 budget.spend(self._now_fn() - started)
                 failed += 1
                 in_a_row += 1
+                self._unreadable[_key(listing)] += 1
                 log.warning("%s: ad page of %s not read: %s", sc.name, listing.listing_id, exc)
                 if in_a_row == 3:  # the page format probably changed: stop asking
                     break
@@ -1146,22 +1256,52 @@ class PipelineScheduler:
             in_a_row = 0
             read += 1
             r.ad_pages_read += 1
+            del self._unreadable[_key(listing)]
             try:
                 self.storage.save_ad_details(details)
-                fresh = self.parser.with_details(listing, details)
-                if fresh is not listing:
+                if not details.found:
+                    self.storage.mark_gone(listing.source, listing.listing_id)
+                    r.gone.add(_key(listing))
+                    r.inactive_marked += 1
+                    continue
+                priced = self.parser.with_price(listing, details.price)
+                seen = priced.model_copy(update={"last_seen_at": details.fetched_at})
+                self.storage.seen_on_its_page(seen, now=details.fetched_at)
+                fresh = self.parser.with_details(seen, details)
+                if fresh is not seen:
                     self.storage.update_specs(fresh)
+                if fresh is not seen or priced is not listing:
                     changed.append(fresh)
+                old = listing.effective_price_eur
+                if priced is not listing and old is not None and self._is_price_drop(old, priced):
+                    self._note_page_drop(listing, old, priced.effective_price_eur or 0.0)
             except Exception as exc:  # defensive: the listing keeps its earlier specs
                 r.warnings.append(f"{sc.name}: ad page of {listing.listing_id} not saved: {exc}")
         self._step_dropped(len(wanted) - asked)
         if failed:
             r.warnings.append(f"{sc.name}: {failed} ad page(s) could not be read")
         log.info(
-            "%s: read %d ad page(s), %d changed specs; %d could not make a deal (read last)",
-            sc.name, read, len(changed), r.ad_pages_ruled_out,
+            "%s: read %d ad page(s), %d changed specs or price, %d no longer for sale; "
+            "%d could not make a deal (read last)",
+            sc.name, read, len(changed), sum(key[0] == sc.name for key in r.gone),
+            r.ad_pages_ruled_out,
         )
         return changed, read + failed
+
+    def _drops_on_pages(self) -> dict[ListingKey, tuple[float, float]]:
+        """The price drops read on ads' own pages since the last alerts."""
+        try:
+            saved = json.loads(self.storage.get_meta(PAGE_DROPS_KEY) or "[]")
+            return {(source, listing_id): (old, new) for source, listing_id, old, new in saved}
+        except Exception as exc:  # defensive: these drops go unannounced
+            log.warning("price drops found on ad pages unreadable: %s", exc)
+            return {}
+
+    def _note_page_drop(self, listing: Listing, old_eur: float, new_eur: float) -> None:
+        drops = self._drops_on_pages()
+        first_old, _ = drops.get(_key(listing), (old_eur, 0.0))
+        drops[_key(listing)] = (first_old, new_eur)
+        self.storage.set_meta(PAGE_DROPS_KEY, json.dumps([[*key, *drop] for key, drop in drops.items()]))
 
     def _could_be_deals(
         self, r: RunResult, listings: Sequence[Listing], on_offer: Sequence[Listing]

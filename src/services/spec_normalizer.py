@@ -122,6 +122,15 @@ _CORE_I_RE = re.compile(
     r"(?:(\d{4,5})(?:\s?(g[1-7])(?![a-z0-9])|\s?([a-z]{1,2}\d?)(?![a-z0-9]))?|(\d{3})\s?(u?m|lm|qm|xm|e)(?![a-z]))"
     r"(?![a-z0-9])" + _NOT_A_MODEL,
 )
+#: "X1404VA-I512256": a shop's own code for an i5 with 12 GB and a 256 GB drive.
+_CAPACITY_CODE = r"(?:4|8|12|16|24|32)(?:128|256|512)"
+_CAPACITY_CODE_RE = re.compile(_CAPACITY_CODE)
+#: The same code behind an ASUS model number, whose first letter tells the
+#: chip's generation.
+_ASUS_CPU_CODE_RE = re.compile(
+    r"(?<![a-z0-9])[a-z]{1,3}\d{3,4}([a-z])[a-z]{1,3}-i([3579])" + _CAPACITY_CODE + r"(?![a-z0-9])"
+)
+_ASUS_INTEL_GEN = {"z": 12, "v": 13}
 #: "Processor" between the family and the number, as spec sheets write it.
 _PROCESSOR_WORD = r"(?:process?or[\s\-]*)?"
 _ULTRA_RE = re.compile(
@@ -136,9 +145,18 @@ _ULTRA3_RE = re.compile(
 )
 #: Shop shorthand for the same parts: "HP PB4G1iR 14 5-120U", "ProBook 7-150U".
 _CORE_SHORT_RE = re.compile(r"(?<![a-z0-9.\-/])([357])-([12]\d{2})(hx|[uh])(?![a-z0-9])")
-#: "C5-320U", "C5 120U", "IC7 150U" (Intel Core 7), "Intel 7 230H": a plain Core.
+#: The same without the hyphen, "HP PB4G1iR 16 7 150U": only Intel's plain Core
+#: numbers, in a text that names no Ryzen.
+_CORE_SPACED_RE = re.compile(r"(?<=\s)([357])\s([12]\d0)(hx|[uh])(?![a-z0-9])")
+#: "C5-320U", "C5 120U", "IC7 150U" (Intel Core 7), "IC5 320", "Intel 7 230H": a plain Core.
 _CORE_C_SHORT_RE = re.compile(
-    r"(?<![a-z0-9])(?:i?c|intel[\s\-]+)([3579])[\s\-]?([123]\d{2})(hx|[uh])(?![a-z0-9])"
+    r"(?<![a-z0-9])(?:(?:i?c|intel[\s\-]+)([3579])[\s\-]?([123]\d{2})(hx|[uh])|ic([3579])[\s\-]?([123]\d{2}))(?![a-z0-9])"
+)
+#: "Core m5-6Y54", "m3-7Y30", "Core M-5Y71", or "Core m3" alone: Intel's chips
+#: for thin tablets, not Apple's M5. "8-core M3" is Apple's.
+_CORE_M_RE = re.compile(
+    r"(?<![a-z0-9])(?:(?<!\d[\s\-])core[\s\-]*m([357])?(?:[\s\-]+(\dy\d{2}[ac]?|8100y))?"
+    r"|m([357])[\s\-]+(\dy\d{2}|8100y))(?![a-z0-9])"
 )
 #: "i5 120U", "i7 240H", "i7-155H": a Core 5/7 or a Core Ultra, written like
 #: the older Core i5.
@@ -164,12 +182,27 @@ _RYZEN_RE = re.compile(
     r"(\d{4})(?:\s?(x3d|[a-z]{1,2})(?![a-z0-9]))?(?![a-z0-9])" + _NOT_A_MODEL
 )
 #: The 2025 naming scheme: "Ryzen 5 220", "Ryzen 7 250"; shops add a "U"
-#: ("Ryzen 5 220U", "R7 250U"), which AMD's names don't have.
+#: ("Ryzen 5 220U", "R7 250U"), which AMD's names don't have. Also the two
+#: smallest, "Ryzen 3 30" and "Ryzen 5 40".
 _RYZEN_3DIGIT_RE = re.compile(
-    r"(?<![a-z0-9])(?:ryzen[\s\-]*([3579])[\s\-]+((?:1[0-7]|2[0-7])0)(?:hs|hx|u|h)?"
+    r"(?<![a-z0-9])(?:ryzen[\s\-]*([3579])[\s\-]+((?:1[0-7]|2[0-7])0|(?:(?<=3[\s\-])30|(?<=5[\s\-])40)(?!\s*(?:%|w\b|cm|mm))(?![.,]\d))(?:hs|hx|u|h)?"
     r"|(?<!radeon )(?<!radeon-)r([3579])[\s\-]+((?:1[0-7]|2[0-7])0)u)(?![a-z0-9])" + _NOT_A_MODEL +
     r"(?!\s*(?:ssd|hdd|nvme))"
 )
+_RYZEN_AI_NUMBER = r"((?:3[3-7]|4[3-7])[05])"
+#: Ryzen AI with its words swapped or left out: "Ryzen 5 AI 340", "Ryzen 7 350",
+#: "AI 7 350", "R5 AI 330".
+_RYZEN_AI_SHORT_RE = re.compile(
+    r"(?<![a-z0-9])(?:ryzen[\s\-]*([579])[\s\-]*(?:ai[\s\-]*)?|r([579])[\s\-]*ai[\s\-]*|ai[\s\-]*([579])[\s\-]+)"
+    r"(?:pro[\s\-]*)?(?:hx?[\s\-]+)?" + _RYZEN_AI_NUMBER + r"(?![a-z0-9])" + _NOT_A_MODEL
+)
+#: "R5-220", "R9-365", "R5 330": also how a Radeon R5 graphics card is written,
+#: so only an ad naming no other processor means a Ryzen.
+_R_NUMBER_RE = re.compile(
+    r"(?<![a-z0-9])(?<!radeon )(?<!radeon-)r([3579])[\s\-]+(?:((?:1[0-7]|2[0-7])0)|" + _RYZEN_AI_NUMBER + r")(?![a-z0-9])"
+    + _NOT_A_MODEL
+)
+_INTEL_NAMED_RE = re.compile(r"(?<![a-z0-9])(?:intel|core|i[3579]|celeron|pentium|xeon)(?![a-z0-9])")
 _APPLE_RE = re.compile(
     r"(?<![a-z0-9.])m([1-6])(?:[\s\-](pro|max|ultra))?(?![a-z0-9])(?!\s*(?:ssd|nvme|sata|pcie|disk))"
 )
@@ -209,9 +242,10 @@ _AMD_APU_RE = re.compile(
     r"(?<![a-z0-9])(?:amd[\s\-]+(a(?:4|6|8|9|10|12)|e[12])(?:[\s\-]+(\d{4}[a-z]{0,2}))?"
     r"|(a(?:4|6|8|9|10|12))-(\d{4}[a-z]{0,2}))(?![a-z0-9])"
 )
-#: "Snapdragon X Elite X1E-78-100", "Snapdragon X X1-26-100", "Snapdragon X2 Elite", "Snapdragon X1P-42-100".
+#: "Snapdragon X Elite X1E-78-100", "Snapdragon X X1-26-100", "Snapdragon X2 Elite", "Snapdragon X1P-42-100",
+#: "Snapdragon Elite" (an X Elite), "Snapdragon C1".
 _SNAPDRAGON_RE = re.compile(
-    r"(?<![a-z0-9])snapdragon(?:[\s\-]+(x2?)(?:[\s\-]+(elite|plus))?)?"
+    r"(?<![a-z0-9])snapdragon(?:[\s\-]+(x2?|c1?))?(?:[\s\-]+(elite|plus))?"
     r"(?:[\s\-]+(x[12][ep]?-\d{2}-\d{3}))?(?![a-z0-9])"
 )
 _CORE2_RE = re.compile(r"(?<![a-z0-9])core[\s\-]*2[\s\-]*(duo|quad)(?![a-z0-9])")
@@ -227,6 +261,10 @@ _BARE_RYZEN_RE = re.compile(
     r"(?<![a-z0-9])(?:ryzen[\s\-]*([3579])|(?<!radeon )(?<!radeon-)r([3579])(?!\s*m\d))(?![a-z0-9])"
 )
 _BARE_RYZEN_ANY_RE = re.compile(r"(?<![a-z0-9])ryzen(?![a-z0-9])")
+#: "Ryzen AI 7", "Ryzen 7 AI", "Ryzen AI" with no model number.
+_BARE_RYZEN_AI_RE = re.compile(
+    r"(?<![a-z0-9])ryzen[\s\-]*(?:ai(?:[\s\-]*(max))?(?:[\s\-]*([579])(?![a-z0-9]))?|([579])[\s\-]*ai)(?![a-z0-9])"
+)
 
 #: "11th gen", "11. gen", "11 generacija", "i5-11th", "gen 11" …
 _GEN_RE = re.compile(
@@ -254,6 +292,8 @@ def _ordinal(n: int) -> str:
 
 def _build_snapdragon(m: re.Match[str]) -> CpuNorm:
     series, tier, code = m.group(1), m.group(2), m.group(3)
+    if tier and not series:
+        series = "x"
     if code:
         series = series or ("x2" if code.startswith("x2") else "x")
         tier = tier or {"e": "elite", "p": "plus"}.get(code[2])
@@ -291,7 +331,16 @@ def _normalize_cpu_inner(text: str | None) -> CpuNorm:
             if norm is not None:
                 found.append((m.start(), norm))
 
-    add(_CORE_I_RE.search(low), _build_core_i)
+    def add_first(pattern: re.Pattern[str], build) -> None:
+        """The first match that names a chip, past numbers that name none."""
+        hits = ((m.start(), build(m)) for m in pattern.finditer(low))
+        hit = next((h for h in hits if h[1] is not None), None)
+        if hit is not None:
+            found.append(hit)
+
+    add_first(_CORE_I_RE, _build_core_i)
+    add(_ASUS_CPU_CODE_RE.search(low), _build_asus_code)
+    add(_CORE_M_RE.search(low), _build_core_m)
     add(_ULTRA_RE.search(low), lambda m: _ultra_or_core(m.group(1), m.group(2), m.group(3).upper()))
     add(_CORE_SERIES_RE.search(low), _build_core_series)
     add(_ULTRA3_RE.search(low), lambda m: _ultra_or_core(
@@ -299,15 +348,17 @@ def _normalize_cpu_inner(text: str | None) -> CpuNorm:
     add(_CORE_SHORT_RE.search(low), lambda m: CpuNorm(
         f"Intel Core {m.group(1)} {m.group(2)}{m.group(3).upper()}", True,
         f"Intel Core {m.group(1)}", int(m.group(2)[0]), f"{m.group(2)}{m.group(3).upper()}"))
-    add(_CORE_C_SHORT_RE.search(low), lambda m: CpuNorm(
-        f"Intel Core {m.group(1)} {m.group(2)}{m.group(3).upper()}", True,
-        f"Intel Core {m.group(1)}", int(m.group(2)[0]), f"{m.group(2)}{m.group(3).upper()}"))
+    if "ryzen" not in low and "amd" not in low:
+        add(_CORE_SPACED_RE.search(low), lambda m: _ultra_or_core(m.group(1), m.group(2), m.group(3).upper()))
+    add(_CORE_C_SHORT_RE.search(low), lambda m: _plain_core(
+        m.group(1) or m.group(4), m.group(2) or m.group(5), (m.group(3) or "").upper()))
     add(_CORE_I_SERIES_RE.search(low), lambda m: _ultra_or_core(
         m.group(1), m.group(2), m.group(3).upper()))
     add(_ULTRA_NO_TIER_RE.search(low), lambda m: _ultra_or_core(
         _ULTRA_TIER_BY_DIGIT[m.group(1)[1]], m.group(1), m.group(2).upper()))
     add(_RYZEN_AI_RE.search(low), _build_ryzen_ai)
-    add(_RYZEN_RE.search(low), _build_ryzen)
+    add(_RYZEN_AI_SHORT_RE.search(low), lambda m: _ryzen_ai(m.group(1) or m.group(2) or m.group(3), m.group(4)))
+    add_first(_RYZEN_RE, _build_ryzen)
     add(_RYZEN_3DIGIT_RE.search(low), lambda m: CpuNorm(
         f"AMD Ryzen {m.group(1) or m.group(3)} {m.group(2) or m.group(4)}", True,
         f"AMD Ryzen {m.group(1) or m.group(3)}", int((m.group(2) or m.group(4))[0]), m.group(2) or m.group(4)))
@@ -332,6 +383,10 @@ def _normalize_cpu_inner(text: str | None) -> CpuNorm:
     with_model = [f for f in found if f[1].model]
     if with_model:
         return min(with_model, key=lambda f: f[0])[1]
+    m = _R_NUMBER_RE.search(low)
+    if m and not _INTEL_NAMED_RE.search(low):
+        return _ryzen_ai(m.group(1), m.group(3)) if m.group(3) else CpuNorm(
+            f"AMD Ryzen {m.group(1)} {m.group(2)}", True, f"AMD Ryzen {m.group(1)}", int(m.group(2)[0]), m.group(2))
 
     bare = _bare_cpu(low)
     if bare is not None:
@@ -349,11 +404,24 @@ def _build_core_i(m: re.Match[str]) -> CpuNorm | None:
     suffix = (m.group(3) or m.group(4) or m.group(6) or "").upper()
     if suffix in ("GB", "TB", "IN", "TH", "SD", "RA") or (num == "1080" and suffix == "P"):
         return None
+    if not suffix and (_CAPACITY_CODE_RE.fullmatch(num) or _RTX_NUMBER_RE.fullmatch(num)):
+        return None  # "i7 4050 24G": the graphics card's number
     gen = _intel_gen(num)
     if gen is None or (len(num) == 5 and not 10 <= gen <= 14):
         return None
     model = f"{num}{suffix}"
     return CpuNorm(f"Intel Core i{tier}-{model}", True, f"Intel Core i{tier}", gen, model)
+
+
+def _build_asus_code(m: re.Match[str]) -> CpuNorm:
+    family, gen = f"Intel Core i{m.group(2)}", _ASUS_INTEL_GEN.get(m.group(1))
+    return CpuNorm(f"{family} {_ordinal(gen)} Gen" if gen else family, True, family, gen)
+
+
+def _build_core_m(m: re.Match[str]) -> CpuNorm:
+    family = f"Intel Core m{m.group(1) or m.group(3) or ''}"
+    model = (m.group(2) or m.group(4) or "").upper()
+    return CpuNorm(f"{family}-{model}" if model else family, True, family, int(model[0]) if model else None, model or None)
 
 
 def _build_ryzen(m: re.Match[str]) -> CpuNorm | None:
@@ -362,6 +430,8 @@ def _build_ryzen(m: re.Match[str]) -> CpuNorm | None:
         suffix = ""
     if num[0] not in "123456789":
         return None
+    if not suffix and _RTX_NUMBER_RE.fullmatch(num):  # "Ryzen 7 4060": the graphics card's number
+        return None
     if tier is None:
         tier = _RYZEN_TIER_BY_DIGIT[num[1]]
     model = f"{num}{suffix}"
@@ -369,9 +439,18 @@ def _build_ryzen(m: re.Match[str]) -> CpuNorm | None:
 
 
 def _build_ryzen_ai(m: re.Match[str]) -> CpuNorm | None:
+    if m.group(2) and not m.group(1):
+        return _ryzen_ai(m.group(2), m.group(4), hx=bool(m.group(3)))
     family = "AMD Ryzen AI" + (" Max" if m.group(1) else "") + (f" {m.group(2)}" if m.group(2) else "")
     model = ("HX " if m.group(3) else "") + m.group(4)
     return CpuNorm(f"{family} {model}", True, family, int(m.group(4)[0]), model)
+
+
+def _ryzen_ai(tier: str, number: str, hx: bool = False) -> CpuNorm:
+    """"Ryzen AI 7 350"; the 370 and 375 (and 470, 475) are only sold as HX."""
+    family = f"AMD Ryzen AI {tier}"
+    model = f"HX {number}" if hx or number in ("370", "375", "470", "475") else number
+    return CpuNorm(f"{family} {model}", True, family, int(number[0]), model)
 
 
 def _intel_n_match(low: str) -> re.Match[str] | None:
@@ -402,18 +481,25 @@ def _build_amd_apu(m: re.Match[str]) -> CpuNorm:
 
 
 def _apple_match(low: str) -> re.Match[str] | None:
-    m = _APPLE_RE.search(low)
+    m = next((m for m in _APPLE_RE.finditer(low) if not _is_core_m(low, m)), None)
     if m and (m.group(2) or re.search(r"mac|apple", low)):
         return m
     return None
+
+
+def _is_core_m(low: str, m: re.Match[str]) -> bool:
+    """Whether the "m5" matched is Intel's Core m5 rather than Apple's M5."""
+    return any(c.start() <= m.start() < c.end() for c in _CORE_M_RE.finditer(low))
 
 
 def _build_core_series(m: re.Match[str]) -> CpuNorm:
     """"Core 5 120U"; "Core 5 225U" is a Core Ultra 5 225U, as series 1 and 2
     plain Core models end in 0."""
     tier, number, suffix = m.group(1), m.group(2), (m.group(3) or "").upper()
-    if number[0] in "12" and not number.endswith("0"):
-        return _ultra_or_core(tier, number, suffix)
+    return _ultra_or_core(tier, number, suffix) if number[0] in "12" else _plain_core(tier, number, suffix)
+
+
+def _plain_core(tier: str, number: str, suffix: str) -> CpuNorm:
     return CpuNorm(f"Intel Core {tier} {number}{suffix}", True, f"Intel Core {tier}",
                    int(number[0]), f"{number}{suffix}")
 
@@ -421,12 +507,11 @@ def _build_core_series(m: re.Match[str]) -> CpuNorm:
 def _ultra_or_core(tier: str, number: str, suffix: str, x: str = "") -> CpuNorm:
     """A Core Ultra, or the plain Core that shops also call "Ultra" ("U5 120U").
 
-    Plain Core models end in 0 (100U, 120U, 220H, 320); Core Ultra models
-    never do (125U, 226V, 255H, 325).
+    Plain Core models end in 0 (100U, 120U, 220H, 320), but for the Core 5
+    205H; Core Ultra models never do (125U, 226V, 255H, 325).
     """
-    if number.endswith("0"):
-        return CpuNorm(f"Intel Core {tier} {number}{suffix}", True, f"Intel Core {tier}",
-                       int(number[0]), f"{number}{suffix}")
+    if number.endswith("0") or number == "205":
+        return _plain_core(tier, number, suffix)
     return CpuNorm(f"Intel Core Ultra {x}{tier} {number}{suffix}", True, f"Intel Core Ultra {tier}",
                    int(number[0]), f"{number}{suffix}")
 
@@ -454,6 +539,11 @@ def _bare_cpu(low: str) -> CpuNorm | None:
         family = f"Intel Core i{m.group(1)}"
         gen = _stated_generation(low, m)
         return CpuNorm(f"{family} {_ordinal(gen)} Gen" if gen else family, True, family, gen)
+    m = _BARE_RYZEN_AI_RE.search(low)
+    if m:
+        tier = m.group(2) or m.group(3)
+        family = "AMD Ryzen AI" + (" Max" if m.group(1) else "") + (f" {tier}" if tier else "")
+        return CpuNorm(family, True, family)
     m = _BARE_RYZEN_RE.search(low)
     if m:
         family = f"AMD Ryzen {m.group(1) or m.group(2)}"
@@ -501,9 +591,19 @@ _RTX_A_RE = re.compile(r"\brtx[\s\-]*a(\d{3,4})\b", re.IGNORECASE)
 _RTX_ADA_RE = re.compile(r"\brtx[\s\-]*(\d{3,4})[\s\-]*ada\b", re.IGNORECASE)
 _RTX_PRO_RE = re.compile(r"\brtx[\s\-]*pro[\s\-]*(\d{3,4})\b", re.IGNORECASE)
 _RTX_RE = re.compile(r"\brtx[\s\-]*(\d{4})[\s\-]*(ti|super)?(?![a-z0-9])", re.IGNORECASE)
+#: The model numbers of GeForce RTX laptop cards: 2050 to 5090.
+_RTX_NUMBER_RE = re.compile(r"[2-5]0[5-9]0")
 _GTX_RE = re.compile(r"\bgtx[\s\-]*(\d{3,4})[\s\-]*(ti|super|m|mx)?(?![a-z0-9])", re.IGNORECASE)
 _GEFORCE_M_RE = re.compile(
     r"\b(?:(?:geforce|nvidia)[\s\-]+(?:gt[\s\-]*)?|gt[\s\-]*)(\d{3})[\s\-]?(mx?|m)\b", re.IGNORECASE
+)
+#: A card named by its number alone: "Nvidia GF. 3050-4GB", "GFX 3070",
+#: "NVIDIA 1050", or "5050 8GB" with its memory.
+_NVIDIA_NUMBER_RE = re.compile(
+    r"\b(?:nvidia|geforce|gfx|gf\.?)[\s\-]+([2-5]0[5-9]0|10[5-8]0|16[56]0)[\s\-]*(ti|super)?(?![a-z0-9])", re.IGNORECASE
+)
+_NUMBER_AND_VRAM_RE = re.compile(
+    r"(?<![\w./\-])(?<!\d,)([2-5]0[5-9]0)[\s\-]*(ti)?[\s\-]+([4-8])\s?gb\b", re.IGNORECASE
 )
 _MX_RE = re.compile(r"\bmx[\s\-]*([1-5][1-9]0)\b", re.IGNORECASE)
 _QUADRO_RE = re.compile(r"\bquadro[\s\-]+(rtx[\s\-]*)?([tpmk]?[\s\-]?\d{3,4}m?)\b", re.IGNORECASE)
@@ -541,11 +641,23 @@ _VRAM_RE = re.compile(
 )
 
 
+#: A graphics card by name, "RTX 4060", "R7 360", or by number alone, "3050".
+_CARD = (
+    r"(?:\b(?:rtx|gtx|mx|rx|quadro)[\s\-]*[a-z]?\d{3,4}(?:[\s\-]?(?:ti|super|xt|x|ada|m))?"
+    r"|\br[579][\s\-]+m?3\d{2}x?|\bgt\s?\d{3}m?|\bt(?:1000|1200|2000)"
+    r"|(?<![\w./\-])[2-5]0[5-9]0(?:[\s\-]?ti)?)"
+)
 #: "GTX 1650 4GB": a figure this small right after a graphics card is its own memory.
-_GPU_VRAM_RE = re.compile(
-    r"\b(?:rtx|gtx|mx|rx|quadro)[\s\-]*[a-z]?\d{3,4}(?:[\s\-]?(?:ti|super|xt|x|ada|m))?[\s,]+([246])\s?gb\b",
+_GPU_VRAM_RE = re.compile(_CARD + r"[\s,\-]+(?:od\s+)?([2346])\s?(?:gb|gigabajta?)\b", re.IGNORECASE)
+#: "NVIDIA 4GB", "Radeon 2 GB", "grafička 2gb", "4GB grafika": the same without the card's name.
+_CARD_MEMORY_RE = re.compile(
+    r"\b(?:nvidia|geforce|radeon|gpu)\s+[1-46]\s?(?:gb|gigabajta?)\b(?!\s*(?:ram|lp?ddr|ddr|memorij))"
+    r"|\b(?:dual)?gra(?:f|ph)i\w*\s+[1-46]\s?(?:gb?|gigabajta?)\b(?!\s*(?:ram|memorij))"
+    r"|(?<![\w.,])[1-46]\s?(?:gb|gigabajta?)\s+(?:gra(?:f|ph)i\w*|gpu|vga)\b(?!\s*:)",
     re.IGNORECASE,
 )
+#: "RTX 4060 8GB" may be the card's memory or the laptop's.
+_CARD_THEN_8GB_RE = re.compile(r"(" + _CARD + r")[\s\-]+8\s?gb\b(?!\s*(?:ram|lp?ddr|ddr|memorij))", re.IGNORECASE)
 
 
 #: "32GB RTX 5060 8GB": with the RAM already stated, a figure after the card is the card's.
@@ -596,12 +708,14 @@ def _normalize_gpu_inner(text: str | None) -> GpuNorm:
     m = _RTX_RE.search(t)
     if m:
         model, variant = m.group(1), (m.group(2) or "").title()
-        if not re.fullmatch(r"[2-5]0[5-9]0", model):  # RTX 3000/4000… are workstation parts
+        if not _RTX_NUMBER_RE.fullmatch(model):  # RTX 3000/4000… are workstation parts
             return dedicated(f"NVIDIA Quadro RTX {model}", "Quadro")
-        return dedicated(
-            f"NVIDIA GeForce RTX {model}{' ' + variant if variant else ''} Laptop",
-            f"RTX {model[:2]}",
-        )
+        return dedicated(*_geforce(model, variant))
+    m = _NVIDIA_NUMBER_RE.search(t) or _NUMBER_AND_VRAM_RE.search(t)
+    if m:
+        if vram is None and m.re is _NUMBER_AND_VRAM_RE:
+            vram = int(m.group(3))
+        return dedicated(*_geforce(m.group(1), m.group(2) or ""))
     m = _GTX_RE.search(t)
     if m:
         model, variant = m.group(1), (m.group(2) or "").lower()
@@ -660,6 +774,8 @@ def _normalize_gpu_inner(text: str | None) -> GpuNorm:
         model = (m.group(1) or m.group(2) or "").upper()
         return GpuNorm(f"Intel Arc {model}" if model else "Intel Arc Graphics", True, False, "Intel Arc")
     m = _RADEON_IGPU_M_RE.search(t)
+    if m and "intel" in low and not re.search(r"radeon|ryzen|\bamd\b", low):
+        return dedicated(f"NVIDIA GeForce GTX {m.group(1)}M", "GTX")  # "i7, Intel GTC 880M 8 giga"
     if m and re.search(r"radeon|ryzen|amd|grafi", low):
         return GpuNorm(f"AMD Radeon {m.group(1)}M", True, False, "Radeon Graphics")
     m = _VEGA_RE.search(t)
@@ -691,6 +807,87 @@ def _normalize_gpu_inner(text: str | None) -> GpuNorm:
         return GpuNorm(None, True, False)
 
     return GpuNorm(None, False, None)
+
+
+def _geforce(number: str, variant: str = "") -> tuple[str, str]:
+    """A GeForce card's name and family: "4060" -> ("NVIDIA GeForce RTX 4060 Laptop", "RTX 40")."""
+    line = "RTX" if _RTX_NUMBER_RE.fullmatch(number) else "GTX"
+    return f"NVIDIA GeForce {line} {number}{' ' + variant.title() if variant else ''} Laptop", f"{line} {number[:2]}"
+
+
+# --------------------------------------------------------------------------- #
+# Graphics cards of gaming laptops
+#
+# Gaming lines are only sold with a graphics card, which many ads don't name:
+# they give its number alone, or a model code whose letters stand for it, or
+# tick "Integrisana" (integrated).
+# --------------------------------------------------------------------------- #
+
+_GAMING_LINE_RE = re.compile(
+    r"\b(?:rog(?!\s+(?:(?:xbox\s+)?ally|flow))|tuf|legion(?!\s+go)|loq|nitro|predator|omen|victus|alienware|aorus"
+    r"|(?:ideapad|pavilion)\s+gaming|gigabyte\s+(?:nb\s+)?(?:gaming|eagle|g[567])"
+    r"|msi\s+(?:\w+\s+)?(?:katana|cyborg|raider|vector|stealth|sword|crosshair|pulse|titan|thin))\b",
+    re.IGNORECASE,
+)
+_CARD_NUMBER_RE = re.compile(r"(?<![\w./\-])(?<!\d,)([2-5]0[5-9]0)[\s\-]*(ti)?(?![\w/]|\s*x\b)", re.IGNORECASE)
+
+#: "G614PR", "FX607VJR", "FA506NCG": the size, then a letter for the platform
+#: and one for the graphics card.
+_ASUS_CARD_CODE_RE = re.compile(r"\b((?:G|FX|FA|GU|GA|GV|GX|GZ)([4-8])\d{2}([A-Z])([A-Z])[A-Z]{0,2}\d?)\b", re.IGNORECASE)
+#: What the card letter means changes with the generation, which the platform
+#: letter and the size tell. From ASUS's own lists of the 2022, 2023 and 2024
+#: models; for 2021 and 2025, from the ads that name both. (platform letters,
+#: size digits, cards); a letter in none of them says nothing.
+_ASUS_CARDS: tuple[tuple[str, str, dict[str, str]], ...] = (
+    ("QH", "45678", {"C": "3050", "E": "3050 Ti", "M": "3060", "R": "3070", "S": "3080"}),
+    ("RZ", "45678", {"C": "3050", "E": "3050 Ti", "M": "3060", "S": "3080", "W": "3070 Ti", "X": "3080 Ti"}),
+    ("Z", "45678", {"U": "4050", "V": "4060", "I": "4070"}),
+    ("N", "45678", {"C": "3050"}),
+    ("NPVX", "57", {"F": "2050", "J": "3050", "U": "4050", "V": "4060", "I": "4070"}),
+    ("JMNPUVX", "468", {"F": "2050", "J": "3050", "U": "4050", "V": "4060", "I": "4070", "Z": "4080", "Y": "4090"}),
+    ("ADGJLPSU", "468", {"H": "5050", "M": "5060", "P": "5070", "R": "5070 Ti", "W": "5080", "X": "5090"}),
+)
+#: MSI's codes work alike: "B13VEK" is a 13th gen with an RTX 4050. From the
+#: December 2026 ads that name both; the letters no ad settles are left out.
+_MSI_CARD_CODE_RE = re.compile(r"\b([A-E]\d{1,2}[A-Z]?([UVW][C-G])[A-Z]{0,3})\b", re.IGNORECASE)
+_MSI_CARDS = {"UC": "3050", "UD": "3050", "VE": "4050", "WE": "5050", "WF": "5060", "WG": "5070"}
+
+
+def is_gaming_line(title: str | None) -> bool:
+    """Whether ``title`` names a laptop line only sold with a graphics card."""
+    return bool(_GAMING_LINE_RE.search(clean_text(title)))
+
+
+def card_by_number(title: str | None) -> GpuNorm | None:
+    """The card a gaming laptop's title gives by number alone ("... 512GB 3050")."""
+    m = _CARD_NUMBER_RE.search(clean_text(title))
+    if m is None:
+        return None
+    name, family = _geforce(m.group(1), m.group(2) or "")
+    return GpuNorm(name, True, True, family)
+
+
+def card_by_model_code(text: str | None) -> tuple[GpuNorm, str] | None:
+    """The card that the letters of an ASUS or MSI gaming model code stand for,
+    and the code: "G614PR" -> RTX 5070 Ti."""
+    t = clean_text(text)
+    if re.search(r"\b(?:asus|rog|tuf)\b", t, re.IGNORECASE):
+        for m in _ASUS_CARD_CODE_RE.finditer(t):
+            platform, card = m.group(3).upper(), m.group(4).upper()
+            for platforms, sizes, cards in _ASUS_CARDS:
+                if platform in platforms and m.group(2) in sizes and card in cards:
+                    return _card(cards[card]), m.group(1).upper()
+    if re.search(r"\bmsi\b", t, re.IGNORECASE):
+        for m in _MSI_CARD_CODE_RE.finditer(t):
+            number = _MSI_CARDS.get(m.group(2).upper())
+            if number:
+                return _card(number), m.group(1).upper()
+    return None
+
+
+def _card(number: str) -> GpuNorm:
+    name, family = _geforce(*number.split())
+    return GpuNorm(name, True, True, family)
 
 
 # --------------------------------------------------------------------------- #
@@ -829,6 +1026,8 @@ def _ryzen_igpu(cpu: CpuNorm, tier: str) -> str | None:
             vega = _VEGA_BY_SERIES.get(series, {}).get(tier)
             return f"AMD Radeon Vega {vega} Graphics" if vega else None
         return None
+    if model in ("30", "40"):  # 2025 names for the 7320U and 7520U
+        return "AMD Radeon 610M"
     m = re.fullmatch(r"(\d)(\d)0", model)  # 2025 names: "Ryzen 7 250" = 8840HS
     if m and m.group(1) == "2":
         if tier in ("7", "9"):
@@ -930,6 +1129,7 @@ _GB_PER_TB = 1024
 _MASKS: tuple[re.Pattern[str], ...] = (
     _VRAM_RE,
     _GPU_VRAM_RE,
+    _CARD_MEMORY_RE,
     _CORE_I_RE,
     _ULTRA_RE,
     _CORE_SERIES_RE,
@@ -948,6 +1148,7 @@ _MASKS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\b\d{1,2}(?:[.,]\d)?\s*(?:\"|''|-?\s?in(?:ch|[cč]\w?)(?:\w*))", re.IGNORECASE),
     re.compile(r"\b1[0-8][.,]\d\b"),
     re.compile(r"\b\d{1,3}\s*%"),
+    re.compile(r"\b\d+(?:[.,]\d+)?\s*ghz(?![a-z])", re.IGNORECASE),  # "4.1GHz8GB"
     re.compile(r"\b\d+(?:[.,]\d+)?\s*(?:mhz|ghz|hz|mah|wh|w|nits?|mp|km|bam|eur|mb)\b|\b\d+\s*€", re.IGNORECASE),
     re.compile(r"\b(?:19|20)\d{2}\b(?!\s*(?:gb|g\b))"),
 )
@@ -956,8 +1157,17 @@ _DRIVE_WORD = r"(?:ssd|nvme|hdd|sshd|emmc|m\.2|hard\s*(?:drive|dis[ck]))"
 _RAM_WORD = r"(?:ram|lp?ddr\d?x?|ddr\d?|memorij)"
 
 _PAIR_RE = re.compile(
-    r"(?<![\w/.\-])(\d{1,2})\s*(?:gb|g)?\s*(?:ram\s*)?[/+]\s*(\d{3,4})\s*(?:gb|g)?(?![\w/\-.])", re.IGNORECASE
+    r"(?<![\w.\-])(?<!(?<!\b[iur])\d/)(\d{1,2})\s*(?:gb|g)?\s*(?:ram\s*)?[/+]\s*(\d{3,4})\s*(?:gb|g)?(?:(?![\w/\-.])|(?=/\d\s?tb\b))",
+    re.IGNORECASE,
 )
+#: Titles a shop's list cut short or ran together: "U7/16/51214\"" is 512 GB and
+#: 14 inches, "16GB/5116 FHD" 512 and 16, "U7/16/51 16\"" 512 again.
+_CUT_PAIR_RE = re.compile(
+    r"((?<![\d.])(?:8|16|24|32|48|64)(?:gb)?/)(51|25)[26]?\s*(1[3-7])(?=\s*(?:\"|”|''|fhd|wuxga|wqxga|2[.,]?[58]?k))",
+    re.IGNORECASE,
+)
+#: "Ryzen 3 308GB DDR5": a Ryzen 3 30 with 8 GB.
+_RYZEN_THEN_RAM_RE = re.compile(r"\b(ryzen\s+[357]\s+[34]0)(8|16|24|32)(?=gb\b)", re.IGNORECASE)
 #: "16 256SSD" / "8, 256 ssd"
 _LOOSE_PAIR_RE = re.compile(
     r"(?<![\w/.,\-])(\d{1,2})\s*[ ,]\s*(\d{3,4})\s*(?:gb)?\s*(?=" + _DRIVE_WORD + r")", re.IGNORECASE
@@ -971,7 +1181,7 @@ _UNIT_CAP_RE = re.compile(
 )
 #: The same without a unit: "256 SSD" and "SSD: 256".
 _BARE_BEFORE_WORD_RE = re.compile(
-    r"(?<![a-z0-9])(?<![^a-z]\d[.,])(\d{1,4})(?=[\s\-]*(" + _DRIVE_WORD + r"|" + _RAM_WORD + r"))",
+    r"(?<![a-z0-9])(?<![^a-z]\d[.,])(\d{1,4})(?=[\s\-]*(" + _DRIVE_WORD + r"|m2\b|" + _RAM_WORD + r"))",
     re.IGNORECASE,
 )
 _BARE_AFTER_WORD_RE = re.compile(
@@ -1000,6 +1210,10 @@ class _Cap:
     role: str | None  # "ram" | "ssd" | "hdd" | "emmc" | None
 
 
+#: What follows the G of a model's generation: "G8", "G1i", "G10".
+_GENERATION_RE = re.compile(r"\d{1,2}[a-z]{0,2}(?![\w])", re.IGNORECASE)
+
+
 def _drive_role(word: str) -> str:
     w = word.lower()
     if w == "emmc":
@@ -1011,6 +1225,8 @@ def _drive_role(word: str) -> str:
 
 def _prepare_capacity_text(text: str | None) -> str:
     t = _RAM_THEN_VRAM_RE.sub(r"\1", clean_text(text).lower())
+    t = _RYZEN_THEN_RAM_RE.sub(r"\1 \2", t)
+    t = _CUT_PAIR_RE.sub(lambda m: f"{m.group(1)}{'512' if m.group(2) == '51' else '256'} {m.group(3)}", t)
     for rx in _MASKS:
         t = rx.sub(lambda m: " " + "x" * max(0, m.end() - m.start() - 2) + " ", t)
 
@@ -1034,11 +1250,15 @@ def _capacities(t: str) -> list[_Cap]:
     for m in _UNIT_CAP_RE.finditer(t):
         unit = m.group(3).lower()
         amount = float(m.group(2).replace(",", ".")) * int(m.group(1) or 1)
+        if unit.startswith("t") and amount in _DISK_SIZES:
+            unit = "gb"  # "SSD 512 TB"
         gb = int(amount * _GB_PER_TB) if unit.startswith("t") else int(amount)
         before, after = t[max(0, m.start() - 30):m.start()], t[m.end():m.end() + 40]
         after_ram = _AFTER_RAM_RE.match(after)
         if unit == "g" and not (after_ram or gb in (8, 12, 16, 24, 32) or gb in _DISK_SIZES):
             continue  # "4G" / "5G" is a modem
+        if unit == "g" and _GENERATION_RE.match(after):
+            continue  # "EliteBook 8 G1i", "HP 250 G8"
         if not 1 <= gb <= 8192:
             continue
         spans.append(m.span())
@@ -1094,8 +1314,9 @@ def _split_caps(caps: list[_Cap]) -> tuple[list[_Cap], list[_Cap]]:
     for c in caps:
         if _is_disk(c):
             # "8GB SSD 256GB": the small figure is the memory, not the drive.
+            # So is "16GB SSD" alone: no laptop's SSD is that small.
             small = c.gb <= 48 and c.role == "ssd" and c.gb in _RAM_SIZES
-            (memory if small and big_disks else disks).append(c)
+            (memory if small and (big_disks or c.gb < 32) else disks).append(c)
         elif c.gb in _RAM_SIZES:
             memory.append(c)
     return memory, disks
@@ -1120,6 +1341,12 @@ def normalize_ram(text: str | None) -> int | None:
         if before_disk:
             return before_disk[-1].gb
     return loose[0].gb
+
+
+def without_card_memory(text: str | None) -> str:
+    """``text`` without an "8GB" right after a graphics card, which may be the
+    card's memory ("RTX 4060 8GB")."""
+    return _CARD_THEN_8GB_RE.sub(r"\1", clean_text(text))
 
 
 #: "DDR4", "LPDDR5X", "DDR3L", "16DDR5", "16GBDDR4"; never the "GDDR6" of a graphics card.
@@ -1157,6 +1384,31 @@ def ram_generation(ram_type: str | None) -> int | None:
     """4 for "DDR4" / "LPDDR4X", 5 for "DDR5" / "LPDDR5X" ..."""
     m = re.search(r"DDR(\d)", ram_type or "")
     return int(m.group(1)) if m else None
+
+
+#: Drive sizes sold in laptops, in GB, HDDs and eMMC included. 1536 is 1 TB and 512 GB.
+_DRIVES_SOLD = (32, 64, 80, 120, 128, 160, 180, 240, 256, 320, 480, 512, 640, 750, 960, 1024, 1152, 1280, 1536,
+                2048, 3072, 4096, 4608, 6144, 8192)
+
+
+def same_drive(a: float, b: float) -> bool:
+    """Whether two figures are one drive's size: "1000 GB" and "1 TB", or as
+    Windows shows it, "477 GB" for 512."""
+    big, small = max(a, b), min(a, b)
+    return small >= 0.965 * big or 0.925 <= small / big <= 0.935
+
+
+def drive_sold(gb: float) -> bool:
+    """Whether laptops have a drive of about this size: not 100, 1200 or 2470 GB."""
+    return any(0.92 <= gb / size <= 1.08 for size in _DRIVES_SOLD)
+
+
+def drives(text: str | None) -> list[tuple[int, str | None]]:
+    """Each drive ``text`` gives: (GB, "ssd" / "hdd" / "emmc" when it says)."""
+    try:
+        return [(c.gb, c.role) for c in _split_caps(_capacities(_prepare_capacity_text(text)))[1]]
+    except Exception:  # parsing must not take down a run (PRD §18)
+        return []
 
 
 def normalize_storage(text: str | None) -> StorageNorm:

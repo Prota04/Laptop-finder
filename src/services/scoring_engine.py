@@ -1116,6 +1116,8 @@ class ScoringEngine:
                     f"{_DISAGREEMENT_LABELS[part]}: the ad says {said or 'otherwise'}, {maker.source} says "
                     f"{theirs}. The worse counts, and confidence is lower."
                 )
+        for part, other in specs.also_said.items():
+            why.append(f"{_DISAGREEMENT_LABELS[part]}: the ad also says {other}, so confidence is slightly lower.")
         if comps.get("ram") is None:
             why.append("RAM unknown — confidence reduced.")
         else:

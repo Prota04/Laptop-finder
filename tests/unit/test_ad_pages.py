@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import dataclasses
 import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -51,12 +52,13 @@ def nuxt_table(root: Any) -> str:
     return json.dumps(table, ensure_ascii=False)
 
 
-def ad_page_html(attributes: dict[str, str], description: str = "") -> str:
+def ad_page_html(attributes: dict[str, str], description: str = "", **more: Any) -> str:
     article = {
         "id": 81634756,
         "title": "HP laptop 250R G10",
         "description": description,
         "attributes": [{"id": i, "name": k, "value": v, "type": "string"} for i, (k, v) in enumerate(attributes.items())],
+        **more,
     }
     root = {"data": {"article:hp-laptop-81634756:guest": {"article": article}}, "state": {}}
     return f'<html><script type="application/json" id="__NUXT_DATA__" data-ssr="true">{nuxt_table(root)}</script></html>'
@@ -97,6 +99,27 @@ class TestExtractAdPage:
         page = extract_ad_page(ad_page_html({"Procesor": "Intel", "Model procesora": ""}))
         assert page.attributes == {"Procesor": "Intel"}
         assert page.description == ""
+
+    @pytest.mark.parametrize("more, for_sale", [
+        ({}, True),
+        # "available" is false on many ads that are for sale.
+        ({"status": "active", "visible": True, "available": False}, True),
+        ({"status": "finished", "visible": True}, False),
+        ({"status": "active", "visible": False}, False),
+    ])
+    def test_tells_whether_the_ad_is_still_up(self, more, for_sale):
+        assert extract_ad_page(ad_page_html({}, **more)).for_sale is for_sale
+
+    @pytest.mark.parametrize("more, price", [
+        ({}, None),
+        ({"type": "single", "pricing": {"show": True, "agreement": False, "final": 1143.35}}, 1143.35),
+        ({"type": "single", "pricing": {"show": True, "agreement": True, "final": 900}}, None),
+        ({"type": "single", "pricing": {"show": False, "agreement": False, "final": 900}}, None),
+        ({"type": "auction", "pricing": {"show": True, "agreement": False, "final": 1}}, None),
+        ({"type": "single", "pricing": {"show": True, "final": 0}}, None),
+    ])
+    def test_reads_the_price_asked(self, more, price):
+        assert extract_ad_page(ad_page_html({}, **more)).price == price
 
     @pytest.mark.parametrize("html", [None, "", "<html>Just a moment...</html>"])
     def test_no_payload_is_none(self, html):
@@ -146,6 +169,16 @@ class TestFetchAdDetails:
         adapter = adapter_answering(lambda r: httpx.Response(status, text="gone"))
         details = await adapter.fetch_ad_details("81634756", URL)
         assert details.found is False and details.attributes == {}
+
+    @pytest.mark.asyncio
+    async def test_price_and_an_ended_ad(self):
+        pricing = {"show": True, "agreement": False, "final": 1200}
+        adapter = adapter_answering(lambda r: httpx.Response(
+            200, text=ad_page_html(PAGE_ATTRIBUTES, type="single", status="active", pricing=pricing)))
+        details = await adapter.fetch_ad_details("81634756", URL)
+        assert details.found and details.price == 1200
+        adapter = adapter_answering(lambda r: httpx.Response(200, text=ad_page_html({}, status="sold")))
+        assert not (await adapter.fetch_ad_details("81634756", URL)).found
 
     @pytest.mark.asyncio
     async def test_bot_check_page_blocks(self):
@@ -216,6 +249,13 @@ class TestStorage:
             assert st.ad_details("other") == {}
         finally:
             st.close()
+
+    def test_the_page_of_an_ad_that_ended_keeps_what_it_said(self, tmp_path):
+        with Storage(tmp_path / "p.db") as st:
+            st.save_ad_details(details(attributes={"RAM": "16 GB"}, description="Opis"))
+            st.save_ad_details(details(found=False, attributes={}, description=None))
+            kept = st.ad_details("olx_ba")["A1"]
+        assert not kept.found and kept.attributes == {"RAM": "16 GB"} and kept.description == "Opis"
 
     def test_older_database_gets_the_table_without_a_new_version(self, tmp_path):
         import sqlite3
@@ -697,6 +737,116 @@ class TestAdPagePhase:
             st.close()
 
 
+class SomePages(PageAdapter):
+    """Sees only the ads in ``listings`` in the search; ``states`` says what
+    other ads' own pages answer: a price, or None for one no longer there."""
+
+    def __init__(self, *args, states: dict[str, float | None], **kw):
+        super().__init__(*args, **kw)
+        self.states = states
+
+    async def fetch_raw_listings(self, **kw):
+        fetched = await super().fetch_raw_listings(**kw)
+        fetched.exhausted = False
+        return fetched
+
+    async def fetch_ad_details(self, listing_id: str, url: str) -> AdDetails:
+        self.page_requests.append(listing_id)
+        price = self.states[listing_id]
+        return AdDetails(source="olx_ba", listing_id=listing_id, fetched_at=self.now,
+                         found=price is not None, price=price)
+
+
+class TestStillForSale:
+    """Ads the search no longer shows: their own page says whether they are gone."""
+
+    @pytest_asyncio.fixture()
+    async def checks(self, base_config_dict, tmp_path):
+        """(check, storage): three ads are stored, then ``check(days, …)`` runs one
+        that many days later, whose search shows only an unrelated ad."""
+        base_config_dict["notification"]["minimum_score"] = 60
+        st = Storage(tmp_path / "p.db")
+        ads = [raw(f"A{i}", f"HP ZBook G10 i7-13700H 32GB 1TB SSD {i}", 1500, hours_old=i) for i in (1, 2, 3)]
+        seen = raw("S", "Dell Latitude 5440 i5-1345U 16GB 512GB SSD", 1600)
+        notifier = RecordingNotifier()
+
+        async def check(days, states, *, listings=(seen,), **kw):
+            now = NOW + timedelta(days=days)
+            listings = [dataclasses.replace(l, fetched_at=now) for l in listings]
+            adapter = SomePages(listings=listings, states=states)
+            adapter.now = now
+            sched = pipeline(base_config_dict, st, adapter, notifier=notifier, **kw)
+            sched._now_fn = lambda: now
+            sched.adapter, sched.notifier_calls = adapter, notifier.sent
+            return sched, await sched.run_once()
+
+        await check(0, {}, listings=[*ads, seen], pages_per_run=0)
+        yield check, st
+        st.close()
+
+    @staticmethod
+    def active(st) -> set[str]:
+        return {l.listing_id for l in st.active_listings()}
+
+    @pytest.mark.asyncio
+    async def test_only_its_page_marks_an_unseen_ad_gone(self, checks):
+        check, st = checks
+        sched, _ = await check(2, {})
+        assert not {"A1", "A2", "A3"} & set(sched.adapter.page_requests)  # seen lately enough
+
+        # A month later, as after a long time off: none is given up unasked.
+        sched, result = await check(30, {"A1": 1500, "A2": None, "A3": 1500, "S": 1600})
+        assert set(sched.adapter.page_requests) == {"A1", "A2", "A3"}
+        assert self.active(st) == {"A1", "A3", "S"}
+        assert result.inactive_marked == 1 and result.gone == {("olx_ba", "A2")}
+
+        sched, _ = await check(31, {})  # A1 and A3 were seen a day ago
+        assert sched.adapter.page_requests == []
+
+    @pytest.mark.asyncio
+    async def test_a_new_price_on_the_page_counts_and_is_alerted(self, checks):
+        check, st = checks
+        await check(5, {"A1": 1100, "A2": 1500, "A3": 1650})
+        assert st.get_listing("A1", source="olx_ba")["price_bam"] == 1100
+        assert {p.price_bam for p in st.get_price_history("A1", source="olx_ba")} == {1500, 1100}
+        assert st.get_listing("A3", source="olx_ba")["price_bam"] == 1650
+        listing = next(l for l in st.active_listings() if l.listing_id == "A1")
+        assert listing.price == 1100
+        assert listing.effective_price_eur == pytest.approx(1100 * 0.51129, abs=0.01)
+
+        sched, result = await check(5.1, {})
+        assert result.price_drops == 1
+        drops = [c for c in sched.notifier_calls if c.event_type == "price_drop"]
+        assert [c.listing.listing_id for c in drops] == ["A1"]
+        assert drops[0].previous_price_eur == pytest.approx(1500 * 0.51129, abs=0.01)
+        _, result = await check(5.2, {})  # announced once
+        assert result.price_drops == 0
+
+    @pytest.mark.asyncio
+    async def test_unreadable_pages_do_not_hold_up_the_others(self, checks):
+        check, st = checks
+        sched, _ = await check(5, {"A2": 1500})  # A1 and A3 cannot be read
+        assert self.active(st) == {"A1", "A2", "A3", "S"}
+        sched.adapter.page_requests.clear()
+        sched.adapter.states = {"A1": 1500, "A3": 1500, "S": 1600}
+        sched._now_fn = lambda: NOW + timedelta(days=9)
+        await sched.run_once()
+        assert [i for i in sched.adapter.page_requests if i != "S"][0] == "A2"
+
+    @pytest.mark.asyncio
+    async def test_ads_given_up_by_earlier_versions_come_back_once(self, checks):
+        check, st = checks
+        st._conn.execute("DELETE FROM meta WHERE key LIKE 'gone_ads_restored%'")
+        st.mark_gone("olx_ba", "A1")
+        st.mark_gone("olx_ba", "A2")
+        st.save_ad_details(details("A2", found=False))  # its own page said so
+        await check(1, {})
+        assert self.active(st) == {"A1", "A3", "S"}
+        st.mark_gone("olx_ba", "A1")
+        await check(1.1, {})
+        assert self.active(st) == {"A3", "S"}
+
+
 class Loop:
     """Stands in for the APScheduler: the next check is due in ``minutes``."""
 
@@ -804,10 +954,28 @@ class TestPagesBetweenChecks:
     @pytest.mark.asyncio
     async def test_within_the_checks_page_budget(self, waiting):
         sched, adapter, _ = waiting
-        budget = sched._page_budget(sched.config.sources[0])
+        budget = sched._page_budget(sched.config.sources[0], new_ads=False)
         budget.pages = sched.config.sources[0].ad_pages_per_run - 1
         sched.loop.minutes = 1
         assert await sched.read_waiting_pages() == 1
+
+    @pytest.mark.asyncio
+    async def test_new_ads_do_not_use_up_the_budget_between_checks(self, base_config_dict, tmp_path):
+        st = Storage(tmp_path / "p.db")
+        old = [raw(f"A{i}", f"Laptop Core 5 model {i}", 1500, hours_old=i) for i in (1, 2, 3)]
+        await pipeline(base_config_dict, st, PageAdapter(listings=old), pages_per_run=0).run_once()
+        new = [raw(f"N{i}", f"HP laptop Core 7 nr {i}", 1500, hours_old=0.1 * i) for i in (1, 2, 3)]
+        adapter = PageAdapter(listings=new + old, pages={l.listing_id: {} for l in new + old})
+        sched = pipeline(base_config_dict, st, adapter, pages_per_run=2)
+        sched.loop = Loop(minutes=1)
+        try:
+            await sched.run_once()
+            assert adapter.page_requests == ["N1", "N2"]
+            assert await sched.read_waiting_pages() == 2
+            assert adapter.page_requests[2:] == ["A1", "A2"]
+            assert await sched.read_waiting_pages() == 0  # as many again, no more
+        finally:
+            st.close()
 
     @pytest.mark.asyncio
     async def test_stop_ends_the_reading(self, waiting):
