@@ -696,8 +696,9 @@ class PipelineScheduler:
         """What a fetch from ``sc`` needs to know to read only what matters.
 
         The active profiles' combined budget and age limit (a limit applies
-        only if every active profile has one), the ids already stored and
-        where the previous run's scan of older pages stopped.
+        only if every active profile has one), the only cities ads may be
+        from, the ids already stored and where the previous run's scan of
+        older pages stopped.
         """
         filters = [p.filters for p in self.config.active_profiles]
 
@@ -708,6 +709,7 @@ class PipelineScheduler:
         return FetchPlan(
             price_min_bam=widest([f.price_min for f in filters], min),
             price_max_bam=widest([f.price_max for f in filters], max),
+            city_ids=self.config.location.only_city_ids,
             posted_after=(
                 None if oldest_hours is None
                 else self._now_fn() - timedelta(hours=oldest_hours)

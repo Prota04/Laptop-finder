@@ -7,6 +7,7 @@ Synthetic HTML fixtures live in tests/fixtures/olx/.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlencode
@@ -791,3 +792,96 @@ class TestNewestThenOlderPages:
         assert market.pages == [1, 2]
         assert result.completed is True
         assert result.exhausted is False
+
+
+class TestScanLimitedToPlaces:
+    """In strict location mode the scan of older pages asks OLX for the user's
+    places only; the newest pages stay country-wide."""
+
+    #: The country's ads, and those of the places: every fourth one.
+    PLACES = frozenset({37, 95})
+
+    def markets(self, count: int = 40, local: int | None = None):
+        country, places = Market(count), Market(0)
+        places.ads = country.ads[::4] if local is None else country.ads[:local]
+        asked: list[str | None] = []
+
+        def answer(url: str) -> httpx.Response:
+            from urllib.parse import parse_qs, urlsplit
+
+            cities = parse_qs(urlsplit(url).query).get("cities", [None])[0]
+            asked.append(cities)
+            return (country if cities is None else places)(url)
+
+        return country, places, asked, answer
+
+    @staticmethod
+    def at(adapter: OlxAdapter, plan: FetchPlan, next_page: int) -> dict:
+        search = urlencode(adapter._search_params(plan, in_places=True))
+        return {"search": search, "next_page": next_page}
+
+    @pytest.mark.asyncio
+    async def test_only_the_scan_asks_for_the_places(self, olx_source_config):
+        country, places, asked, answer = self.markets()
+        adapter = walker(olx_source_config, answer)
+        plan = FetchPlan(price_max_bam=2500, city_ids=self.PLACES, known_ids=frozenset(country.ids(1)))
+        result = await adapter.fetch_raw_listings(plan=plan)
+        assert (country.pages, places.pages) == ([1], [1, 2])
+        assert asked == [None, "37,95", "37,95"]
+        # An ad on both the newest page and the places' pages comes back once.
+        ids = [r.listing_id for r in result.listings]
+        assert len(ids) == len(set(ids)) and set(ids) == country.ids(1) | places.ids(1, 2)
+        assert result.resume == self.at(adapter, plan, 3)
+        assert "price_to=2500" in result.resume["search"]
+        assert (result.completed, result.exhausted) == (True, False)
+
+    @pytest.mark.asyncio
+    async def test_scan_continues_and_starts_over_at_page_one(self, olx_source_config):
+        # Nothing else reads the places' first page, so the scan has to.
+        country, places, _, answer = self.markets()  # the places have 3 pages
+        adapter = walker(olx_source_config, answer)
+        plan = FetchPlan(city_ids=self.PLACES, known_ids=frozenset(country.ids(1)))
+        plan = replace(plan, resume=self.at(adapter, plan, 3))
+        result = await adapter.fetch_raw_listings(plan=plan)
+        assert (country.pages, places.pages) == ([1], [3])
+        assert result.resume == self.at(adapter, plan, 1)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("saved_for", [frozenset(), frozenset({42})])
+    async def test_position_of_other_places_is_ignored(self, olx_source_config, saved_for):
+        country, places, _, answer = self.markets()
+        adapter = walker(olx_source_config, answer)
+        other = FetchPlan(city_ids=saved_for)
+        plan = FetchPlan(city_ids=self.PLACES, known_ids=frozenset(country.ids(1)),
+                         resume=self.at(adapter, other, 3))
+        await adapter.fetch_raw_listings(plan=plan)
+        assert places.pages == [1, 2]
+
+    @pytest.mark.asyncio
+    async def test_scan_starts_at_the_top_when_new_ads_were_left_unread(self, olx_source_config):
+        country, places, _, answer = self.markets()
+        adapter = walker(olx_source_config, answer, max_pages=2)
+        plan = FetchPlan(city_ids=self.PLACES)  # nothing stored yet
+        plan = replace(plan, resume=self.at(adapter, plan, 3))
+        await adapter.fetch_raw_listings(plan=plan)
+        assert (country.pages, places.pages) == ([1, 2], [1, 2])
+
+    @pytest.mark.asyncio
+    async def test_places_whose_ads_were_all_on_the_newest_pages(self, olx_source_config):
+        country, places, _, answer = self.markets(local=10)  # the ten newest are all theirs
+        adapter = walker(olx_source_config, answer, older=3)
+        result = await adapter.fetch_raw_listings(plan=FetchPlan(city_ids=self.PLACES))
+        assert (country.pages, places.pages) == ([1, 2, 3], [1, 2, 3])
+        assert {r.listing_id for r in result.listings} == country.ids(1, 2, 3)
+        assert (result.completed, result.errors) == (True, [])
+
+    @pytest.mark.asyncio
+    async def test_places_with_no_laptops_for_sale(self, olx_source_config):
+        country, places, _, answer = self.markets(local=0)
+        adapter = walker(olx_source_config, answer)
+        plan = FetchPlan(city_ids=self.PLACES, known_ids=frozenset(country.ids(1)))
+        result = await adapter.fetch_raw_listings(plan=plan)
+        assert places.pages == [1]
+        assert {r.listing_id for r in result.listings} == country.ids(1)
+        assert result.resume == self.at(adapter, plan, 1)
+        assert (result.completed, result.errors) == (True, [])

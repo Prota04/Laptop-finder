@@ -107,6 +107,11 @@ Each run then reads:
 2. **`older_pages_per_run` older pages**, continuing where the last run stopped.
    The scan starts over once it passes the last page, or once it reaches ads
    older than every active profile's `max_listing_age_hours`. `0` turns it off.
+   In `strict` [location](#location) mode OLX is asked for your places' ads only
+   here, so the scan comes round sooner and reaches further back. The newest
+   pages stay country-wide, because market prices are learnt from ads
+   everywhere: on December 2026 data Mostar's own ads were too few to learn
+   from, and Banja Luka's alone moved a typical ad's price score by 6 points.
 3. **Ad pages**, at most `ad_pages_per_run` (default 30). New ads' pages
    come first and may take up to `new_ad_page_seconds_per_run` seconds
    (default 180): a check usually has only a few, but after the app was off
@@ -152,9 +157,9 @@ to keep the search small enough. In December 2026, 1500–2500 KM ads reached
 240 hours old around page 36, and page 50 was about three weeks back. So the
 scan reads all of a 240-hour window again about every 3 hours. That keeps
 prices and "still listed" up to date. Ads outside every active profile's price
-range or age limit are no longer read again, so they are marked expired a week
-after they were last seen. The scan position is kept in the database, so
-`--run-now` runs continue it too.
+range or age limit, or outside your places in `strict` mode, are no longer read
+again, so they are marked expired a week after they were last seen. The scan
+position is kept in the database, so `--run-now` runs continue it too.
 
 A check reads the pages of new ads before scoring, since an ad is alerted as
 new only while it is new. An ad stays new until a check gets through its
@@ -569,8 +574,9 @@ Tell the tracker where you are, and nearer laptops score higher:
   (`"Republika Srpska"`, `"FBiH"`). Case, accents and hyphens don't matter. An
   empty list ignores location. The single `"place"` of older configs is still
   read.
-- **`mode`** — `"strict"` keeps only ads from inside the places; `"area"` also
-  keeps ads within `radius_km` of the nearest place's centre.
+- **`mode`** — `"strict"` keeps only ads from inside the places, and has OLX
+  itself pick them out when a check [scans the older pages](#what-a-run-reads-from-olx);
+  `"area"` also keeps ads within `radius_km` of the nearest place's centre.
 - **`radius_km`** — the area's size, and the distance at which an ad has no
   distance points left.
 
@@ -603,7 +609,9 @@ scored, so they never reach the deals list. Saving a location there therefore
 scores the stored ads again straight away, without fetching anything. Hardware
 scores come from the cache and the benchmark data. If a check is running, this
 waits until it ends. You stay on the same filters. The new location applies to
-alerts and the digest too.
+alerts and the digest too. After a time in `strict` mode the stored ads from
+elsewhere are only about the last week's; the next checks read the new places'
+older ads from the top.
 
 ### Exchange rates & customs
 
