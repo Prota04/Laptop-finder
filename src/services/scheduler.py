@@ -69,6 +69,7 @@ from ..utils.formatters import format_deal_digest
 from ..utils.rate_limit import BlockedError, RateLimitExceeded
 from . import digest
 from .listing_parser import ListingParser, ParseError, ParseResult, parser_version
+from . import accuracy
 from .alert_threshold import alert_score
 from .catalog_check import check_against_maker, maker_specs
 from .laptop_models import laptop_models
@@ -142,6 +143,13 @@ RESTORED_KEY = "gone_ads_restored:{source}"
 RESTORE_SEEN_WITHIN = timedelta(days=30)
 #: What an ad asked still tells the market price for this long after it is gone.
 PRICES_KEPT_FOR = timedelta(days=45)
+#: The daily accuracy figures, oldest first, and the ads whose price is
+#: furthest from the expected one (JSON). A day is compared with the week before.
+ACCURACY_KEY = "accuracy_days"
+FURTHEST_KEY = "accuracy_furthest"
+ACCURACY_EVERY = timedelta(hours=20)
+ACCURACY_USUAL_DAYS = 7
+ACCURACY_DAYS_KEPT = 90
 
 #: ``meta`` key of the price drops found on ads' own pages since the last
 #: alerts, for the next check's: [source, listing id, old, new price in EUR].
@@ -1616,6 +1624,7 @@ class PipelineScheduler:
             r.excluded_count += sr.excluded_count
             self._save_score_history(r, sr, profile, provider)
         self._thresholds.clear()
+        self._accuracy_phase(r, listings, market)
 
     def _market_prices(
         self, r: RunResult, listings: Sequence[Listing], provider: Any
@@ -1640,6 +1649,28 @@ class PipelineScheduler:
                 market.ads, (math.exp(market.typical_miss) - 1.0) * 100.0,
             )
         return market
+
+    def _accuracy_phase(self, r: RunResult, listings: Sequence[Listing], market: MarketPrices | None) -> None:
+        """Once a day: how well ads are read and prices predicted
+        (:mod:`src.services.accuracy`), kept for the Logs page, with a warning
+        for each figure clearly worse than in the days before."""
+        now = self._now_fn()
+        try:
+            days = json.loads(self.storage.get_meta(ACCURACY_KEY) or "[]")
+            if days and now - datetime.fromisoformat(days[-1]["at"]) < ACCURACY_EVERY:
+                return
+            figures = accuracy.measure(listings, market)
+            for name, (usual, today) in accuracy.what_got_worse(
+                figures, [day["figures"] for day in days[-ACCURACY_USUAL_DAYS:]]
+            ).items():
+                r.warnings.append(f"accuracy got worse: {accuracy.FIGURES[name][0]}: {today:.1f}%, usually {usual:.1f}%")
+            days.append({"at": now.isoformat(timespec="seconds"), "figures": figures})
+            self.storage.set_meta(ACCURACY_KEY, json.dumps(days[-ACCURACY_DAYS_KEPT:]))
+            self.storage.set_meta(
+                FURTHEST_KEY, json.dumps(accuracy.furthest_from_expected(market, listings), ensure_ascii=False))
+        except Exception as exc:  # measuring must never cost a check anything
+            r.warnings.append(f"accuracy not measured: {exc}")
+            log.exception("accuracy could not be measured")
 
     def _gone_lately(self) -> list[Listing]:
         return self.storage.gone_listings(seen_since=self._now_fn() - PRICES_KEPT_FOR)

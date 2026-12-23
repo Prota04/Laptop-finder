@@ -18,7 +18,9 @@ from src.config import AppConfig, SourceConfig
 from src.models.domain import AdDetails, CpuSpecs, GpuSpecs, Listing, ParsedSpecs
 from src.services.listing_parser import ListingParser, parse_specs, spec_confidence
 from src.services.scheduler import (
+    ACCURACY_KEY,
     ADAPTER_REGISTRY,
+    FURTHEST_KEY,
     PARSER_VERSION_KEY,
     NotificationCandidate,
     PipelineScheduler,
@@ -501,6 +503,27 @@ async def test_only_a_profiles_best_ads_are_announced(base_config_dict, db):
     ads = [make_raw_listing(f"L{i}", f"ThinkPad T480 i5-8250U 16GB broj {i}", 600 + i) for i in range(60)]
     await sqlite_scheduler(cfg, db, ads, notifier=notifier).run_once()
     assert [c.listing.listing_id for c in notifier.sent] == ["L0", "L1", "L2"]
+
+
+@pytest.mark.asyncio
+async def test_a_check_measures_once_a_day_and_warns(base_config_dict, db):
+    ads = [make_raw_listing(f"L{i}", f"ThinkPad T480 i5-8250U 16GB 256GB SSD br {i}", 300 + i) for i in range(30)]
+    cfg = make_app_cfg(base_config_dict)
+    check = lambda later: sqlite_scheduler(cfg, db, ads, now=NOW + later).run_once()
+    kept = lambda: json.loads(db.get_meta(ACCURACY_KEY) or "[]")
+
+    first = await check(timedelta(0))
+    assert not [w for w in first.warnings if "accuracy" in w]
+    assert len(kept()) == 1 and kept()[0]["figures"]["cpu"] == 100.0
+    await check(timedelta(hours=1))
+    assert len(kept()) == 1  # measured today
+
+    day = kept()[0]
+    db.set_meta(ACCURACY_KEY, json.dumps([{**day, "figures": {"ram": 100.0, "storage": 105.0}}] * 3))
+    run = await check(timedelta(days=1))
+    assert [w for w in run.warnings if "accuracy" in w] == [
+        "accuracy got worse: Ads whose storage is known: 100.0%, usually 105.0%"]
+    assert len(kept()) == 4 and json.loads(db.get_meta(FURTHEST_KEY)) is not None
 
 
 @pytest.mark.asyncio

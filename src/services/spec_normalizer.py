@@ -123,6 +123,10 @@ _CORE_I_RE = re.compile(
     r"(?:(\d{4,5})(?:\s?(g[1-7])(?![a-z0-9])|\s?(?!i[3579])([a-z]{1,2}\d?)(?![a-z0-9]))?|(\d{3})\s?(u?m|lm|qm|xm|e)(?![a-z]))"
     r"(?![a-z0-9])" + _NOT_A_MODEL,
 )
+#: "i7-M620", "i5 CPU M 520", "i7 Q 720": how Windows shows the first Core i's.
+_FIRST_CORE_RE = re.compile(
+    r"(?<![a-z0-9])(i[357])[\s\-]*(?:cpu\s*)?([mq])[\s\-]?([3-9]\d0)(?=[m\s,;/|]|$)(?!m?\s*(?:gb|g\b))"
+)
 #: "X1404VA-I512256": a shop's own code for an i5 with 12 GB and a 256 GB drive.
 _CAPACITY_CODE = r"(?:4|8|12|16|24|32)(?:128|256|512)"
 _CAPACITY_CODE_RE = re.compile(_CAPACITY_CODE)
@@ -322,7 +326,7 @@ def _normalize_cpu_inner(text: str | None) -> CpuNorm:
     t = clean_text(text)
     if not t:
         return CpuNorm(None, False)
-    low = t.lower()
+    low = _FIRST_CORE_RE.sub(lambda m: f"{m.group(1)}-{m.group(3)}{'qm' if m.group(2) == 'q' else 'm'}", t.lower())
 
     found: list[tuple[int, CpuNorm]] = []
 
@@ -378,6 +382,8 @@ def _normalize_cpu_inner(text: str | None) -> CpuNorm:
     add(_EPYC_RE.search(low), lambda m: _build_word("AMD EPYC", m.group(1)))
     add(_AMD_APU_RE.search(low), _build_amd_apu)
     add(_SNAPDRAGON_RE.search(low), _build_snapdragon)
+    add(re.search(r"(?<![a-z])kompanio[\s\-]+(\d{3,4})(?!\d)", low), lambda m: CpuNorm(
+        f"MediaTek Kompanio {m.group(1)}", True, "MediaTek Kompanio", None, m.group(1)))
     add(_CORE2_RE.search(low), lambda m: CpuNorm(
         f"Intel Core 2 {m.group(1).title()}", True, f"Intel Core 2 {m.group(1).title()}"))
 
@@ -609,6 +615,7 @@ _NUMBER_AND_VRAM_RE = re.compile(
 _MX_RE = re.compile(r"\bmx[\s\-]*([1-5][1-9]0)\b", re.IGNORECASE)
 _QUADRO_RE = re.compile(r"\bquadro[\s\-]+(rtx[\s\-]*)?([tpmk]?[\s\-]?\d{3,4}m?)\b", re.IGNORECASE)
 _NVIDIA_T_RE = re.compile(r"\bt(400|500|550|600|1000|1200|2000)\b", re.IGNORECASE)
+_NVS_RE = re.compile(r"\bnvs[\s\-]*(\d{3,4})m?\b", re.IGNORECASE)
 _TESLA_RE = re.compile(r"\btesla[\s\-]+([a-z]?\d{2,4})\b", re.IGNORECASE)
 
 #: The RX 540X-580X are 2018's names for the RX 540-580.
@@ -616,7 +623,7 @@ _RX_RE = re.compile(
     r"\b(?:radeon[\s\-]+)?rx[\s\-]*(5[4-8]0x|[4-9]\d{2,3})[\s\-]?(xtx|xt|m|s)?(?![a-z0-9])", re.IGNORECASE
 )
 _RADEON_PRO_RE = re.compile(
-    r"\b(?:radeon[\s\-]+pro[\s\-]+(?:wx[\s\-]*)?|firepro[\s\-]+)(w?\d{3,4}[mx]?)\b", re.IGNORECASE
+    r"\b(?:radeon[\s\-]+pro[\s\-]+(?:wx[\s\-]*)?|(fire\s?pro)[\s\-]+)([wm]?\d{3,4}[mx]?)\b", re.IGNORECASE
 )
 _RADEON_RM_RE = re.compile(r"\b(?:radeon[\s\-]+)?r([579])[\s\-]+(m\d{3}x?)\b", re.IGNORECASE)
 _RADEON_HD_M_RE = re.compile(r"\bradeon[\s\-]+hd[\s\-]*(\d{4}m)\b", re.IGNORECASE)
@@ -702,6 +709,9 @@ def _normalize_gpu_inner(text: str | None) -> GpuNorm:
     m = _RTX_PRO_RE.search(t)
     if m:
         return dedicated(f"NVIDIA RTX PRO {m.group(1)}", "RTX PRO")
+    m = _NVS_RE.search(t)
+    if m:
+        return dedicated(f"NVIDIA NVS {m.group(1)}M", "NVS")
     m = _QUADRO_RE.search(t)
     if m:
         model = re.sub(r"[\s\-]", "", m.group(2)).upper()
@@ -709,6 +719,8 @@ def _normalize_gpu_inner(text: str | None) -> GpuNorm:
     m = _RTX_RE.search(t)
     if m:
         model, variant = m.group(1), (m.group(2) or "").title()
+        if model in ("1000", "2000", "3500"):  # there is no such Quadro
+            return dedicated(f"NVIDIA RTX {model} Ada", "RTX Ada")
         if not _RTX_NUMBER_RE.fullmatch(model):  # RTX 3000/4000… are workstation parts
             return dedicated(f"NVIDIA Quadro RTX {model}", "Quadro")
         return dedicated(*_geforce(model, variant))
@@ -720,7 +732,8 @@ def _normalize_gpu_inner(text: str | None) -> GpuNorm:
     m = _GTX_RE.search(t)
     if m:
         model, variant = m.group(1), (m.group(2) or "").lower()
-        if variant in ("m", "mx"):
+        # A laptop's GTX 860 to 970 is always the M, said or not (the 980 was both).
+        if variant in ("m", "mx") or re.fullmatch(r"8[5-8]0|9[5-7][05]", model) and not variant:
             return dedicated(f"NVIDIA GeForce GTX {model}M", f"GTX {model[:-2]}")
         return dedicated(
             f"NVIDIA GeForce GTX {model}{' ' + variant.title() if variant else ''} Laptop",
@@ -748,7 +761,7 @@ def _normalize_gpu_inner(text: str | None) -> GpuNorm:
         return dedicated(f"AMD Radeon RX {joined}", f"RX {model[0]}")
     m = _RADEON_PRO_RE.search(t)
     if m:
-        return dedicated(f"AMD Radeon Pro {m.group(1).upper()}", "Radeon Pro")
+        return dedicated(f"AMD {'FirePro' if m.group(1) else 'Radeon Pro'} {m.group(2).upper()}", "Radeon Pro")
     m = _RADEON_RM_RE.search(t)
     if m:
         return dedicated(f"AMD Radeon R{m.group(1)} {m.group(2).upper()}", "Radeon R")
@@ -986,9 +999,12 @@ _DRIVE_WORD = r"(?:ssd|nvme|hdd|sshd|emmc|m\.2|hard\s*(?:drive|dis[ck]))"
 _RAM_WORD = r"(?:ram|lp?ddr\d?x?|ddr\d?|memorij)"
 
 _PAIR_RE = re.compile(
-    r"(?<![\w.\-])(?<!(?<!\b[iur])\d/)(\d{1,2})\s*(?:gb|g)?\s*(?:ram\s*)?[/+]\s*(\d{3,4})\s*(?:gb|g)?(?:(?![\w/\-.])|(?=/\d\s?tb\b))",
+    r"(?<![\w.\-])(?<!(?<!\b[iur])(?<!\bn\d\d)\d/)(\d{1,2})\s*(?:gb|g)?\s*(?:ram\s*)?[/+]\s*(\d{3,4})\s*(?:gb|g)?"
+    r"(?![\w\-.])(?!/\s*\d{3})",
     re.IGNORECASE,
 )
+#: The drive first: "256/8GB". Only sizes no CPU is called ("Ultra 5 322/16GB").
+_PAIR_TURNED_RE = re.compile(r"(?<![\w/.\-])(128|256|512)\s*/\s*(4|8|12|16|24|32)\s*gb\b", re.IGNORECASE)
 #: Titles a shop's list cut short or ran together: "U7/16/51214\"" is 512 GB and
 #: 14 inches, "16GB/5116 FHD" 512 and 16, "U7/16/51 16\"" 512 again.
 _CUT_PAIR_RE = re.compile(
@@ -1065,6 +1081,7 @@ def _prepare_capacity_text(text: str | None) -> str:
             return f" {ram}gb ram {disk}gb "
         return m.group(0)
 
+    t = _PAIR_TURNED_RE.sub(lambda m: f" {m.group(2)}/{m.group(1)} ", t)
     t = _PAIR_RE.sub(pair, t)
     t = _LOOSE_PAIR_RE.sub(pair, t)
     t = _PAIR_TB_RE.sub(
@@ -1414,8 +1431,8 @@ def normalize_os(text: str | None) -> str | None:
 
 
 _SCREEN_RES = (
-    re.compile(r"(?<![\d.,])(\d{2}(?:[.,]\d{1,2})?)\s*(?:\"|''|-?\s?in(?:ch\w*|[cč]\w{0,2})\b)", re.IGNORECASE),
-    re.compile(r"(?<![\w.,])(10[.,]1|11[.,]6|12[.,][345]|13[.,][0-6]|14[.,][0-5]|15[.,][0-6]|16[.,][0-2]|17[.,]3|18[.,]4)(?![\d.,])(?!\s*(?:gb|tb|ghz|kg|km|cm))", re.IGNORECASE),
+    re.compile(r"(?<![\d.])(?<!\d,)(\d{2}(?:[.,]\d{1,2})?)\s*(?:\"|''|-?\s?in(?:ch\w*|[cč]\w{0,2})\b)", re.IGNORECASE),
+    re.compile(r"(?<![\w.])(?<!\d,)(10[.,]1|11[.,]6|12[.,][345]|13[.,][0-6]|14[.,][0-5]|15[.,][0-6]|16[.,][0-2]|17[.,]3|18[.,]4)(?![\d.,])(?!\s*(?:gb|tb|ghz|kg|km|cm))", re.IGNORECASE),
     re.compile(r"(?<![\w.,])(1[1-8])\s+(?:full\s*hd|fhd|qhd|uhd|wuxga|wqxga|2[.,]?[58]?k|4k|oled|ips|touch)\b", re.IGNORECASE),
 )
 

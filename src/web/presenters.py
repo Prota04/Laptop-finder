@@ -10,15 +10,17 @@ from __future__ import annotations
 import json
 import math
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Mapping
 from urllib.parse import urlencode
 
+from src.services.accuracy import FIGURES, what_got_worse
 from src.services.scheduler import LOOP_JOB_ID, SCAN_POSITION_KEY
 from src.utils.i18n import _, number, plural, sentences, stored_text
 from src.utils.places import CITIES, find_place, location_tree, selection_label
 
 __all__ = [
+    "accuracy_table",
     "minimum_score",
     "check_status",
     "component_label",
@@ -242,6 +244,29 @@ def hardware_score(value: float | None, data_source: str | None) -> str:
 def full_trust(config: Any) -> float:
     """Confidence from which a score is kept whole (scoring.full_trust_confidence)."""
     return float(getattr(getattr(config, "scoring", None), "full_trust_confidence", 0.6))
+
+
+def accuracy_table(days: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The accuracy figures of the last day beside those of about a week
+    before; None before the first check that took them."""
+    if not days:
+        return None
+    today = days[-1]
+    measured = datetime.fromisoformat(today["at"])
+    older = [d for d in days[:-1] if measured - datetime.fromisoformat(d["at"]) <= timedelta(days=8)]
+    before = older[0] if older else None
+    worse = what_got_worse(today["figures"], [d["figures"] for d in days[-8:-1]])
+    return {
+        "at": today["at"],
+        "before_at": before["at"] if before else None,
+        "rows": [
+            {
+                "name": name, "now": today["figures"][key], "worse": key in worse,
+                "before": before["figures"].get(key) if before else None,
+            }
+            for key, (name, _more_is_better) in FIGURES.items() if key in today["figures"]
+        ],
+    }
 
 
 def minimum_score(config: Any) -> float:

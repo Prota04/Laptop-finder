@@ -860,7 +860,7 @@ reload, since the page's data is from before the check.
 | `/profiles` | Active and inactive search profiles: mode, alert score, filters and each weight's share. |
 | `/profiles/choose` | **Help me choose** — a three-question survey (use, budget, priority) that suggests premade profiles fitted to the answers. Query params: `use`, `budget`, `priority`. |
 | `/profiles/premade` | Every premade profile, marked when you already have one by that name. **Add and turn on** (POST `/profiles/premade/add`) copies one into the config; **Customize** opens it in the profile editor (`/settings/profiles/new?preset=…`). |
-| `/logs` | Recent runs with their status (`success`, `partial`, `interrupted`, `failed`, …) and the warnings and errors each one reported. Under them, where the scan of older pages is: the next page of each search, how many the last whole scan had, and when it last started over. |
+| `/logs` | Recent runs with their status (`success`, `partial`, `interrupted`, `failed`, …) and the warnings and errors each one reported. Under them, where the scan of older pages is: the next page of each search, how many the last whole scan had, and when it last started over. **Accuracy** shows how well ads are read and prices predicted (`src/services/accuracy.py`), measured by one check a day: the share of ads whose CPU, graphics, memory and storage are known, how often the title, the characteristics and the description agree, how often the ad agrees with the maker's specs, and the typical miss of the expected price. A share 3 points under the usual value of the last week, or a miss 15% bigger, is marked and the check warns of it. Below are the 20 ads whose price is furthest from the expected one, often ones read wrong. |
 | `/settings` | Summary of sources and notification thresholds. |
 | `/settings/profiles`, `/settings/general` | Editors for search profiles and general settings (language, check interval, pages per check and the seconds between requests of each source, alert thresholds, deal digest, location). The digest section shows when the next digest goes and when the last one went. Saved changes reach the running scheduler without a restart. |
 | `/pipeline/run` (POST) | The **Run Check** button: starts one pipeline run in the background and returns to the page, which shows its progress. Refused while a check runs. |
@@ -956,6 +956,11 @@ python -m pytest tests/unit/test_web.py -v
 The suite is fully **offline**: HTTP layers use injected mock transports,
 storage uses `tmp_path` SQLite databases, and schedulers use fake clocks.
 
+`tests/fixtures/checked_ads.json` has 200 real ads from December 2026 with what
+a person reads in them, without personal data. `tests/unit/test_checked_ads.py`
+compares the parser with them part by part and lists its few known mistakes
+there: 7 of 1,318 parts. A change to the parser that misreads one more fails.
+
 ## 10. Project Structure
 
 ```
@@ -983,12 +988,18 @@ storage uses `tmp_path` SQLite databases, and schedulers use fake clocks.
 │   │   ├── laptop_models.py    # Laptop models and part numbers named in an ad
 │   │   ├── model_inference.py  # CPU/GPU taken from other ads for the same laptop
 │   │   ├── catalog_check.py    # The ad compared with the maker's specs for its laptop
-│   │   ├── macbooks.py         # The specs of every Apple-silicon MacBook
+│   │   ├── macbooks.py         # Apple-silicon MacBooks' specs, Intel ones' CPUs and graphics cards
 │   │   ├── hardware_benchmarks.py        # CPU/GPU scores: hand-set figures, benchmarks.json, estimates
 │   │   ├── family_cpu.py                 # scores a CPU named only by its family from other ads
 │   │   ├── integrated_graphics.py        # The graphics built into each laptop CPU
 │   │   ├── scoring_engine.py   # Pure weighted scoring + explanations
 │   │   ├── market_price.py     # What ads with the same hardware ask (the price score's market side)
+│   │   ├── faults.py           # Faults told in the description
+│   │   ├── condition.py        # The condition an ad is judged by
+│   │   ├── cpu_age.py          # The year a CPU came out
+│   │   ├── memory_power.py     # Memory channels and power limits of built-in graphics
+│   │   ├── alert_threshold.py  # The score each profile announces from (its best few percent)
+│   │   ├── accuracy.py         # Daily figures on how well ads are read and prices predicted
 │   │   ├── profile_presets.py  # Premade profiles + the "help me choose" survey
 │   │   ├── notification_service.py        # Console alerts + dedupe
 │   │   └── digest.py           # When the daily/weekly deal digest is due, and its deals
@@ -1006,6 +1017,7 @@ storage uses `tmp_path` SQLite databases, and schedulers use fake clocks.
 └── tests/
     ├── conftest.py
     ├── fakes/                  # Scheduler/notification test doubles
+    ├── fixtures/checked_ads.json  # 200 ads read by hand
     ├── fixtures/olx/           # Saved HTML pages for adapter tests
     ├── fixtures/benchmarks/    # Trimmed PassMark list pages for the sync script's tests
     ├── unit/                   # Per-module test suites (config … web)

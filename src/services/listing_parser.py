@@ -53,6 +53,7 @@ __all__ = [
     "ad_page_attributes",
     "cpu_brand",
     "gpu_brand",
+    "hardware_attributes",
     "own_graphics",
     "parser_version",
     "parse_raw_listings",
@@ -466,10 +467,7 @@ class ListingParser:
         this lets every improvement to spec reading reach them too. Only the
         fields that come from the ad's text change.
         """
-        params = {
-            k: v for k, v in listing.raw_attributes.items() if k not in _SOURCE_ATTRIBUTE_KEYS
-        }
-        specs = parse_specs(listing.title, listing.description, params)
+        specs = parse_specs(listing.title, listing.description, hardware_attributes(listing))
         if specs == listing.parsed_specs:
             return listing
         suspicious = any(w.startswith("suspicious price") for w in listing.parse_warnings)
@@ -529,6 +527,12 @@ class ListingParser:
 #: ``raw_attributes`` the adapter adds about the ad itself (where, how promoted),
 #: next to the ad's own spec tab; they say nothing about the hardware.
 _SOURCE_ATTRIBUTE_KEYS = frozenset({"city_id", "sponsored_level", "original_price", "badges"})
+
+
+def hardware_attributes(listing: Listing) -> dict[str, str]:
+    """The ad's characteristics that describe the laptop."""
+    return {k: v for k, v in listing.raw_attributes.items() if k not in _SOURCE_ATTRIBUTE_KEYS}
+
 
 
 #: Characteristics on an ad's own page that describe its hardware, and the

@@ -205,6 +205,15 @@ def _misses(coefficients: list[float], rows: list[list[float]], targets: list[fl
     return [t - sum(c * x for c, x in zip(coefficients, row)) for row, t in zip(rows, targets)]
 
 
+class LeftOut(NamedTuple):
+    """An ad learnt from, and the price expected of it without it."""
+
+    source: str
+    listing_id: str
+    price_eur: float
+    expected_eur: float
+
+
 class _Ask(NamedTuple):
     """An ad's price next to the fit, as evidence for others of its group."""
 
@@ -266,6 +275,8 @@ class MarketPrices:
     defaults: Defaults
     #: For brand, series, model and code: the asks of each group's ads.
     groups: tuple[dict[str, _Group], ...] = ()
+    #: How each ad's price compares with what the others say of it.
+    left_out: tuple[LeftOut, ...] = ()
     #: Which CPUs the ads name in full, to score the ones named only by family.
     families: FamilyCpus | None = None
 
@@ -323,15 +334,16 @@ class MarketPrices:
             defaults=defaults, groups=tuple(levels),
         )
         # Each ad judged as it will be: without itself.
-        left = [
-            math.log(market._expected(s.listing, row, target)[0]) - target
+        left_out = tuple(
+            LeftOut(s.listing.source, s.listing.listing_id, s.price_eur, market._expected(s.listing, row, target)[0])
             for s, row, target in zip(usable, rows, targets)
-        ]
+        )
+        left = [math.log(ad.expected_eur / ad.price_eur) for ad in left_out]
         limit = OUTLIER_MISSES * statistics.pstdev(left)
         spread = statistics.pstdev([e for e in left if abs(e) <= limit])
         if not math.isfinite(spread) or not spread > 1e-9:
             return None
-        return replace(market, typical_miss=spread)
+        return replace(market, typical_miss=spread, left_out=left_out)
 
     def _expected(self, listing: Listing, row: list[float], log_price: float | None) -> tuple[float, int]:
         """The price expected in EUR, and how many ads for the same code tell."""

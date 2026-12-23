@@ -166,6 +166,16 @@ INTEL_CPUS: dict[tuple[str, int, int, str], tuple[tuple[float, str], ...]] = {
     ("pro", 16, 2019, "i7"): ((2.6, "i7-9750H"),),
     ("pro", 16, 2019, "i9"): ((2.3, "i9-9880H"), (2.4, "i9-9980HK")),
 }
+#: The Intel MacBooks every one of which has a graphics card, and the weakest it
+#: came with: (whole inches, year) -> card. Sellers tick "integrated" for them.
+INTEL_CARDS: dict[tuple[int, int], str] = {
+    (15, 2012): "NVIDIA GeForce GT 650M",
+    (15, 2016): "AMD Radeon Pro 450",
+    (15, 2017): "AMD Radeon Pro 555",
+    (15, 2018): "AMD Radeon Pro 555X",
+    (15, 2019): "AMD Radeon Pro 555X",
+    (16, 2019): "AMD Radeon Pro 5300M",
+}
 #: The tier most MacBooks of a size have, for an ad that names none.
 _USUAL_TIER = {("air", 13): "i5", ("pro", 13): "i5", ("pro", 15): "i7", ("pro", 16): "i7"}
 #: "13", "15", "16" beside "MacBook Pro" or an inch mark, as sizes are written in titles.
@@ -175,7 +185,7 @@ _LATE_RE = re.compile(r"\b(?:early|mid|late)\s+(20[12]\d)\b", re.I)
 
 _KIND_RE = re.compile(r"\bmacbook\s*(air|pro|neo)\b", re.I)
 _SIZE_RE = re.compile(r"\bmacbook\s*(?:air|pro|neo)?\s*(1[3-6])(?:[.,]\d)?(?!\d)", re.I)
-_YEAR_RE = re.compile(r"\b(20[12]\d)\b")
+_YEAR_RE = re.compile(r"\b(20[12]\d)(?=\b|\s?god)")
 
 
 def intel_macbook(
@@ -211,7 +221,8 @@ def intel_macbook(
     cpus = INTEL_CPUS[line, inches, made, tier]
     clocks = {float(f"{a}.{b}") for a, b in _CLOCK_RE.findall(f"{title} {text}")}
     chip = next((c for clock, c in cpus if clock in clocks), cpus[0][1])
-    return CatalogAnswer("apple", found=True, cpu=f"Intel Core {chip}"), f"MacBook {line.title()} ({inches}-inch, {made})"
+    card = INTEL_CARDS.get((inches, made)) if line == "pro" else None
+    return CatalogAnswer("apple", found=True, cpu=f"Intel Core {chip}", gpu=card), f"MacBook {line.title()} ({inches}-inch, {made})"
 
 
 def macbook_specs(title: str, cpu: CpuSpecs, screen_inches: float | None) -> tuple[CatalogAnswer, str] | None:

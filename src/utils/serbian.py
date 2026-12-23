@@ -374,6 +374,25 @@ TEXTS: dict[str, str] = {
     # ---- logs -----------------------------------------------------------------------------------
     "Run Logs — Laptop Deal Tracker": "Dnevnik provjera — Laptop Deal Tracker",
     "Run log": "Dnevnik provjera",
+    "Accuracy": "Tačnost",
+    "How well ads are read and prices predicted, measured once a day. A figure clearly worse than in the week before is marked, and the check warns of it.":
+        "Koliko dobro se čitaju oglasi i procjenjuju cijene, mjereno jednom dnevno. Broj koji je znatno lošiji nego prethodne sedmice je označen, a provjera na njega upozorava.",
+    "Figure": "Mjera",
+    "Worse": "Lošije",
+    "Ads whose CPU is known": "Oglasi kojima je poznat procesor",
+    "Ads whose graphics are known": "Oglasi kojima je poznata grafika",
+    "Ads whose memory is known": "Oglasi kojima je poznata memorija",
+    "Ads whose storage is known": "Oglasi kojima je poznat disk",
+    "Title, characteristics and description agree on the CPU": "Naslov, karakteristike i opis se slažu oko procesora",
+    "Title, characteristics and description agree on the memory": "Naslov, karakteristike i opis se slažu oko memorije",
+    "Title, characteristics and description agree on the storage": "Naslov, karakteristike i opis se slažu oko diska",
+    "The ad agrees with the maker's specs": "Oglas se slaže s podacima proizvođača",
+    "Typical miss of the expected price": "Uobičajeno odstupanje očekivane cijene",
+    "Furthest from the expected price": "Najdalje od očekivane cijene",
+    "Look at these first: a price far off often means that the ad was read wrong.":
+        "Prvo pogledajte ove: cijena koja mnogo odstupa često znači da je oglas pogrešno pročitan.",
+    "Asks": "Traži se",
+    "Expected": "Očekivano",
     "The most recent checks, newest first, with the warnings and errors each one reported.":
         "Zadnje provjere, prvo najnovije, s upozorenjima i greškama koje je svaka prijavila.",
     "Started": "Početak",
@@ -915,6 +934,18 @@ STORED: dict[str, str | tuple[str, str, str]] = {
     "the check was stopped before it finished": "provjera je prekinuta prije kraja",
     "no active search profiles - nothing will be scored this run":
         "nema aktivnih profila pretrage - ova provjera ne ocjenjuje ništa",
+    "accuracy got worse: {figure}: {now}%, usually {usual}%":
+        "tačnost je lošija: {figure}: {now}%, obično {usual}%",
+    "accuracy not measured: {error}": "tačnost nije izmjerena: {error}",
+    "Ads whose CPU is known": "Oglasi kojima je poznat procesor",
+    "Ads whose graphics are known": "Oglasi kojima je poznata grafika",
+    "Ads whose memory is known": "Oglasi kojima je poznata memorija",
+    "Ads whose storage is known": "Oglasi kojima je poznat disk",
+    "Title, characteristics and description agree on the CPU": "Naslov, karakteristike i opis se slažu oko procesora",
+    "Title, characteristics and description agree on the memory": "Naslov, karakteristike i opis se slažu oko memorije",
+    "Title, characteristics and description agree on the storage": "Naslov, karakteristike i opis se slažu oko diska",
+    "The ad agrees with the maker's specs": "Oglas se slaže s podacima proizvođača",
+    "Typical miss of the expected price": "Uobičajeno odstupanje očekivane cijene",
     "source '{source}' blocked the app; not asking again for {hours} h":
         "izvor „{source}” je blokirao aplikaciju; pauza {hours} h",
     "source '{source}' returned no listings": "izvor „{source}” nije vratio nijedan oglas",

@@ -650,6 +650,39 @@ class TestSizesThatAreSomethingElse:
     def test_sizes(self, text, ram, storage):
         assert (sn.normalize_ram(text), sn.normalize_storage(text).capacity_gb) == (ram, storage)
 
+    @pytest.mark.parametrize("text, ram, storage", [
+        ("U5 225U/16/512/Touch/W11P", 16, 512), ("i5/8/500/30cycle", 8, 500), ("Intel N100/8/128/UHD", 8, 128),
+        ("R7/16/512/15,6\"", 16, 512), ("A18 Pro 256/8GB", 8, 256), ("i5 120U; 512/16GB; 15,6''", 16, 512),
+        # The number before the memory is the CPU's.
+        ("Ultra 5 322/16GB/512GB/15.3\"", 16, 512), ("AI 7 350/16GB/1TB/Win11", 16, 1024),
+        ("A6 6310/4GB/120SSD", 4, 120), ("Core 5 320/16GB", 16, None),
+    ])
+    def test_sizes_between_slashes(self, text, ram, storage):
+        assert (sn.normalize_ram(text), sn.normalize_storage(text).capacity_gb) == (ram, storage)
+
+    @pytest.mark.parametrize("text, inches", [
+        ("gtx 980m 8gb,17.3\"", 17.3), ("AMD Ryzen 5 7520U,15.6\" FHD", 15.6), ("3,15.6\"", None),
+    ])
+    def test_a_screen_right_after_a_comma(self, text, inches):
+        assert sn.normalize_screen_inches(text) == inches
+
+    @pytest.mark.parametrize("text, cpu", [
+        ("HP 8540p i7-M620/8/300", "Intel Core i7-620M"), ("Core(TM) i5 CPU M 520 @ 2.4GHz", "Intel Core i5-520M"),
+        ("Alienware i7 q820, 8GB", "Intel Core i7-820QM"), ("Chromebook MediaTek Kompanio 540", "MediaTek Kompanio 540"),
+        ("i5 M.2 512GB", "Intel Core i5"), ("i5 M500GB", "Intel Core i5"),
+    ])
+    def test_the_first_core_i_chips_as_windows_shows_them(self, text, cpu):
+        assert sn.normalize_cpu(text).canonical == cpu
+
+    @pytest.mark.parametrize("text, gpu", [
+        ("Nvidia  NVS 5100 1 GB", "NVIDIA NVS 5100M"), ("ATI Fire Pro M5950", "AMD FirePro M5950"),
+        ("FirePro W5170M", "AMD FirePro W5170M"), ("Radeon Pro 560X", "AMD Radeon Pro 560X"),
+        ("RTX 2000", "NVIDIA RTX 2000 Ada"), ("RTX 3000", "NVIDIA Quadro RTX 3000"),
+        ("GTX 880 4GB", "NVIDIA GeForce GTX 880M"), ("GTX 980", "NVIDIA GeForce GTX 980 Laptop"),
+    ])
+    def test_cards_of_business_and_older_laptops(self, text, gpu):
+        assert sn.normalize_gpu(text).canonical == gpu
+
     def test_an_880m_next_to_an_intel_chip_is_a_geforce(self):
         assert sn.normalize_gpu("i7 4 Gen Intel GTC 880M 8 giga").canonical == "NVIDIA GeForce GTX 880M"
         assert sn.normalize_gpu("Ryzen AI 9 365, 880M grafika").canonical == "AMD Radeon 880M"

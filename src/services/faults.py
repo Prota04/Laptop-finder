@@ -37,6 +37,7 @@ _PATTERNS: dict[str, str] = {
         rf"\bbaterij\w*{_GAP}(?:neisprav\w+|slab[ao]?\b|oslab\w+|los[ae]\b|mrtva|crkla|ne drzi|ne radi|za zamjenu"
         r"|vrlo kratko|potrosena|istrosena)"
         r"|\b(?:slab|los|neisprav|mrtv|istrosen)\w* bater\w*|\b(?:bez|nema|nemam) bater\w*"
+        r"|\bbaterij\w*\s*[-:]+\s*nema\b"
         r"|\bbaterij\w*\W+(?:(?!najmanje|minimalno|garanc)[a-z]+\W+){0,2}?[1-5]?\d\s?min"
     ),
     "part": (

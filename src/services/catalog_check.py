@@ -90,7 +90,7 @@ def check_against_maker(
     check = _Check()
     cpu = _cpu(specs.cpu, answer, source, scores, check)
     gpu = specs.gpu
-    if cpu is not specs.cpu and gpu.is_dedicated is not True:
+    if cpu is not specs.cpu and gpu.is_dedicated is not True and not answer.gpu:
         gpu = built_in(cpu, gpu.raw) or gpu  # the graphics of the CPU now known
     gpu = _gpu(gpu, cpu, answer, source, scores, check)
     update: dict[str, Any] = {"cpu": cpu, "gpu": gpu}
