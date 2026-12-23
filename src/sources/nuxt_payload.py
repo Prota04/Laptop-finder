@@ -99,6 +99,11 @@ class AdPage:
     attributes: dict[str, str]
     #: Plain text, markup removed; "" when the seller wrote none.
     description: str
+    #: Whether the ad is still up. (The page's ``available`` says something
+    #: else: it is false on plenty of ads that are for sale.)
+    for_sale: bool = True
+    #: The price asked; None when the page states none, or takes bids.
+    price: float | None = None
 
 
 _TAG_RE = re.compile(r"<[^>]+>")
@@ -133,7 +138,22 @@ def extract_ad_page(html: str | None) -> AdPage | None:
         name, value = item.get("name"), item.get("value")
         if isinstance(name, str) and name.strip() and value not in (None, ""):
             attributes[name.strip()] = str(value).strip()
-    return AdPage(attributes, _plain_text(article.get("description")))
+    return AdPage(
+        attributes,
+        _plain_text(article.get("description")),
+        for_sale=article.get("status") in (None, "active") and article.get("visible") is not False,
+        price=_asked_price(article),
+    )
+
+
+def _asked_price(article: dict[str, Any]) -> float | None:
+    pricing = article.get("pricing")
+    if not isinstance(pricing, dict) or article.get("type") not in (None, "single"):
+        return None
+    price = pricing.get("final")
+    if pricing.get("show") is False or pricing.get("agreement") or isinstance(price, bool):
+        return None
+    return float(price) if isinstance(price, (int, float)) and price > 0 else None
 
 
 def _plain_text(markup: Any) -> str:

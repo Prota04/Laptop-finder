@@ -435,6 +435,27 @@ class ListingParser:
             listing.model_copy(update={"raw_attributes": merged, "description": description})
         )
 
+    def with_price(self, listing: Listing, price: float | None) -> Listing:
+        """``listing`` at the price its own page asks now; ``listing`` itself
+        when that is no news, or no plausible price."""
+        amount = sn.check_price(price).amount_bam if price is not None else None
+        if amount is None or listing.price is None or abs(amount - listing.price) < 0.01:
+            return listing
+        eur = self._app.exchange_rates.to_eur(amount, listing.currency)
+        total, shipping, customs, ships_to = self._cost_components(
+            {"source": listing.source}, self._sources.get(listing.source), eur,
+            self._app.exchange_rates,
+        )
+        return listing.model_copy(update={
+            "price": amount,
+            "price_raw_text": None,
+            "price_normalized": eur,
+            "shipping_cost_normalized": shipping,
+            "estimated_customs_tax": customs,
+            "total_price_normalized": total,
+            "ships_to_target_country": ships_to,
+        })
+
     def refresh_specs(self, listing: Listing) -> Listing:
         """``listing`` with its specs read again from its stored text.
 

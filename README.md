@@ -154,7 +154,10 @@ Each run then reads:
    12 pages at 5 seconds apart), newest ads first. While the app runs
    continuously, older ads' pages are read between the checks, a few every
    minute, so a check itself only searches, reads new ads' pages, scores and
-   alerts; with `--run-now` or `--web-only` a check reads them at its end. A
+   alerts. There they have the same limits to themselves: up to
+   `ad_pages_per_run` pages that fit `ad_page_seconds_per_run`, however many
+   new ads there were. With `--run-now` or `--web-only` a check reads them at
+   its end. A
    search result often leaves the processor or graphics out, or names only
    "Core 7". The ad's own page has its characteristics ("Model procesora",
    "Grafička karta") and description, which name them in most ads. A page is
@@ -162,6 +165,16 @@ Each run then reads:
    has no model number or whose GPU is unknown, and only once per ad: what
    it said is kept in the database and added to the ad on every later run.
    `0` turns it off.
+
+   **An ad's page also says whether it is still for sale.** OLX shows only the
+   newest 50 result pages, so an ad drops out of the scan within days while it
+   is still for sale. An ad not seen for 3 days has its page opened, among the
+   older ads' pages: today's deals first, then those unseen the longest. If the
+   page is gone or says the ad ended, the ad counts as gone; otherwise it counts
+   as seen, at the price the page asks, and a drop in price is alerted by the
+   next check. Only with `ad_pages_per_run` at `0` does an ad count as gone just
+   for not being seen for 7 days, leaving out breaks of more than a day between
+   checks.
 
    Ad pages are as far apart as search pages unless `ad_page_delay_seconds`
    says otherwise: at 3 seconds apart, the minute holds 20 pages instead of

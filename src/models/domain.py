@@ -312,8 +312,11 @@ class AdDetails(BaseModel):
     #: Plain text, markup removed.
     description: str | None = None
     fetched_at: datetime
-    #: False when the page no longer exists (the ad was removed).
+    #: False when the ad is no longer for sale: its page is gone, or says it ended.
     found: bool = True
+    #: The price the page showed when it was read (None: it states none). It
+    #: belongs to the listing, so it is not stored with the page.
+    price: float | None = None
 
 
 class RunLogEntry(BaseModel):

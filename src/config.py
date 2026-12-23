@@ -133,7 +133,9 @@ class SourceConfig(BaseModel):
     #: each run, one request per ad; 0 = off.
     ad_pages_per_run: int = Field(default=30, ge=0, le=200)
     #: The most seconds a check spends on ad pages: older ads' pages (read
-    #: after alerts) get what new ads' pages (read before) leave of it.
+    #: after alerts) get what new ads' pages (read before) leave of it. Read
+    #: between checks, older ads' pages have this and ``ad_pages_per_run`` to
+    #: themselves.
     ad_page_seconds_per_run: float = Field(default=60.0, ge=5, le=3600)
     #: The most seconds new ads' pages may take, past ``ad_page_seconds_per_run``
     #: when many ads are new (after the app was off): their alerts wait for them.

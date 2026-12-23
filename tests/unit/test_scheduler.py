@@ -1263,18 +1263,18 @@ async def test_listing_pushed_off_the_first_pages_stays_active(base_config_dict,
     cfg = make_app_cfg(base_config_dict)
     await sqlite_scheduler(cfg, db, two_raw()).run_once()
     today = datetime.now(timezone.utc)
-    for days, active in ((1, 2), (8, 1)):
-        sched = PipelineScheduler(
-            cfg, db, now_fn=lambda: today + timedelta(days=days),
+    # The second ad is not seen again. The app is off from day 1 to day 10,
+    # which does not count towards the week after which it is given up.
+    active = {}
+    for hours in (0, 24, *range(240, 432, 12)):
+        now = today + timedelta(hours=hours)
+        await PipelineScheduler(
+            cfg, db, now_fn=lambda: now,
             adapter_factory=adapter_map_factory({"olx_ba": FirstPages(listings=two_raw()[:1])}),
-        )
-        if days == 8:  # L1 is seen again just before
-            db._conn.execute(
-                "UPDATE listings SET last_seen_at = ? WHERE listing_id = 'L1'",
-                ((today + timedelta(days=8)).isoformat(timespec="seconds"),),
-            )
-        await sched.run_once()
-        assert db.count_active_listings() == active
+        ).run_once()
+        active[hours] = db.count_active_listings()
+    assert active[240] == active[372] == 2
+    assert active[396] == 1  # 7.5 days with checks
 
 
 class PlanRecorder(FakeAdapter):
