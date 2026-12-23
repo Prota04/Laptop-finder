@@ -44,6 +44,7 @@ __all__ = [
     "benchmark_key",
     "benchmark_score",
     "dataset",
+    "laptop_cpu_ceilings",
     "load_dataset",
     "lookup_keys",
     "name_key",
@@ -417,6 +418,42 @@ def _estimate_cpu(low: str) -> tuple[float, str] | None:
         if re.search(rf"\b{pattern}", low):
             return score, pattern
     return None
+
+
+_LAPTOP_CPU_SUFFIX = r"(?:u|y|h|hs|hx|hk|hq|hl|p|v|c|m|mq|mx|qm|xm|g[1-7])"
+_LAPTOP_CORE_I_RE = re.compile(rf"intel core i([3579])-(\d{{3,5}}){_LAPTOP_CPU_SUFFIX}")
+#: "core 5 120u", "core ultra 7 355", "ryzen 5 7535hs", "ryzen 7 250", "ryzen ai 9 hx 370".
+#: A four-digit Ryzen without a letter is a desktop part.
+_LAPTOP_TIER_RE = re.compile(
+    rf"(intel core ultra|intel core|amd ryzen)(?: ai)? ([3579]) (?:hx? )?(?:\d{{3}}|\d{{3,4}}{_LAPTOP_CPU_SUFFIX})"
+)
+
+
+def laptop_cpu_ceilings() -> dict[str, float]:
+    """The best score of any listed laptop CPU that a name without a model
+    number can stand for, by that name in lower case: "intel core i5", "intel
+    core i5 11th gen", "intel core ultra 7", "amd ryzen 5".
+
+    Ads call a Core 5 an "i5" and the other way round, so those two share a
+    ceiling unless the generation is stated.
+    """
+    best: dict[str, float] = {}
+
+    def add(name: str, score: float) -> None:
+        best[name] = max(score, best.get(name, 0.0))
+
+    for key, score in dataset().cpus.items():
+        if m := _LAPTOP_CORE_I_RE.fullmatch(key):
+            tier, gen = m.group(1), _intel_generation(m.group(2))
+            ending = {1: "st", 2: "nd", 3: "rd"}.get(gen, "th")
+            add(f"intel core i{tier} {gen}{ending} gen", score)
+            add(f"intel core i{tier}", score)
+            add(f"intel core {tier}", score)
+        elif m := _LAPTOP_TIER_RE.fullmatch(key):
+            add(f"{m.group(1)} {m.group(2)}", score)
+            if m.group(1) == "intel core":
+                add(f"intel core i{m.group(2)}", score)
+    return best
 
 
 #: GeForce RTX: the xx50-xx90 tier of the 20 series, then by generation.

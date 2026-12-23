@@ -933,7 +933,7 @@ class PipelineScheduler:
                 and (_key(l) in new_keys) == new_ads
                 and self._needs_ad_page(l, done)
             ]
-            worth = self._could_be_deals(r, unclear)
+            worth = self._could_be_deals(r, unclear, out)
             r.ad_pages_ruled_out += len(unclear) - len(worth)
             queue = sorted(worth, key=lambda l: l.posted_at or l.first_seen_at, reverse=True)
             queue.sort(key=lambda l: _key(l) not in first)
@@ -1052,9 +1052,12 @@ class PipelineScheduler:
         )
         return changed, read + failed
 
-    def _could_be_deals(self, r: RunResult, listings: Sequence[Listing]) -> list[Listing]:
+    def _could_be_deals(
+        self, r: RunResult, listings: Sequence[Listing], on_offer: Sequence[Listing]
+    ) -> list[Listing]:
         """The listings whose page could make them a deal for some active
-        profile; all of them if that cannot be worked out."""
+        profile, at the prices the ads ``on_offer`` ask; all of them if that
+        cannot be worked out."""
         if not listings:
             return []
         bars = [
@@ -1066,7 +1069,8 @@ class PipelineScheduler:
             for p in self.config.active_profiles
         ]
         try:
-            keep = could_be_a_deal(listings, bars, self.config, now=self._now_fn())
+            market = market_prices(on_offer, self._build_score_provider())
+            keep = could_be_a_deal(listings, bars, self.config, market=market, now=self._now_fn())
         except Exception as exc:  # defensive: reading too many pages beats reading none
             r.warnings.append(f"could not tell which ad pages are worth reading: {exc}")
             return list(listings)

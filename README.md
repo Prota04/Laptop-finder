@@ -137,21 +137,20 @@ Each run then reads:
    An ad whose page could not make it a deal is read last. The ad is scored
    as if the page came out as well as possible: the CPU and GPU at the top
    of the benchmark scale (an integrated GPU at most 50, Apple's uncapped),
-   unknown RAM and storage large and fast, full confidence, and its price
-   as low as can be for that hardware (the market side of the price score,
-   see [How a listing is scored](#how-a-listing-is-scored), at its best).
-   What the ad does state stays: its price, the RAM and storage it names,
-   its condition and age. If that best case still fails every active
-   profile's filters, or stays under each profile's alert score, the page
-   cannot make an alert. So it is not read before the alerts, and among
-   older ads' pages it gets only what a check leaves once every page that
-   could make a deal is read: the page still names the CPU and GPU the deals
-   page shows. On December 2026 data this put 28% of the page reads last
-   (52% before prices were compared with similar ads: an ad near the top
-   of a budget can now be a deal if its hardware turns out strong). On 17
-   December 2026, 1,127 ads waited there (782 of them with no CPU model):
-   about 56 checks of 20 pages, at 3 seconds apart. The ad is checked again
-   on every run, so a price drop can make its page worth reading sooner.
+   unknown RAM and storage large and fast, and full confidence. What the ad
+   does state stays: its price, the RAM and storage it names, its condition
+   and age, and the hardware it names. A CPU named in part is at most the
+   best laptop CPU of that name: 84 for an "i5", 49 for an "i5 11th gen".
+   The price is compared with what ads with that best hardware ask (see
+   [How a listing is scored](#how-a-listing-is-scored)). If that best case
+   still fails every active profile's filters, or stays under each profile's
+   alert score, the page cannot make an alert. So it is not read before the
+   alerts, and among older ads' pages it gets only what a check leaves once
+   every page that could make a deal is read: the page still names the CPU
+   and GPU the deals page shows. On December 2026 data this put 29% of the
+   unread pages last. Most of the rest name no CPU at all, so their page may
+   name any. The ad is checked again on every run, so a price drop can make
+   its page worth reading sooner.
 
 With the defaults, a run makes about three search requests, 5 seconds apart. OLX
 serves only the first 50 pages (2,400 ads) of a search, so the price range has
