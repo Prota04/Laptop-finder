@@ -1439,7 +1439,7 @@ async def test_adapters_are_closed(base_config_dict, db):
 
 @pytest.mark.asyncio
 async def test_loop_starts_at_once_and_follows_the_interval(base_config_dict, db):
-    from src.services.scheduler import LOOP_JOB_ID, start_loop
+    from src.services.scheduler import LOOP_JOB_ID, PAGES_JOB_ID, start_loop
 
     sched = scheduler_for(
         make_app_cfg(base_config_dict), db,
@@ -1455,6 +1455,7 @@ async def test_loop_starts_at_once_and_follows_the_interval(base_config_dict, db
 
         sched.update_config(make_app_cfg({**base_config_dict, "check_interval_minutes": 45}))
         assert loop.get_job(LOOP_JOB_ID).trigger.interval == timedelta(minutes=45)
+        assert loop.get_job(PAGES_JOB_ID).trigger.interval == timedelta(minutes=1)
     finally:
         loop.shutdown(wait=False)
 

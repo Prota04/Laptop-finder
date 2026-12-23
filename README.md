@@ -130,7 +130,10 @@ Each run then reads:
    (default 180): a check usually has only a few, but after the app was off
    many ads are new, and their alerts wait for their pages. Older ads' pages
    get what is left of `ad_page_seconds_per_run` seconds (default 60, about
-   12 pages at 5 seconds apart), newest ads first. A
+   12 pages at 5 seconds apart), newest ads first. While the app runs
+   continuously, older ads' pages are read between the checks, a few every
+   minute, so a check itself only searches, reads new ads' pages, scores and
+   alerts; with `--run-now` or `--web-only` a check reads them at its end. A
    search result often leaves the processor or graphics out, or names only
    "Core 7". The ad's own page has its characteristics ("Model procesora",
    "Grafička karta") and description, which name them in most ads. A page is
@@ -179,13 +182,14 @@ alerts with what its page says. So if the app is closed during a check, or a
 check runs out of time or is blocked before an ad's page, the next check reads
 that ad's page first, before those of the ads it sees for the first time, and
 alerts the ad as new. (An ad whose page was asked for but could not be read is
-no longer new; its page is tried again among the older ads'.) A check sends
-its alerts, and only then spends what is left of the time on the pages of ads
-stored earlier. Those cannot make an alert in this check, so they no longer
-hold the alerts up. Their specs are saved, and the next check scores them.
-Until every in-budget ad stored earlier has been read, a check spends up to a
-minute on ad pages (when many ads are new, up to 30 pages, about two and a
-half minutes); after that it reads only the pages of new ads. The CPU and
+no longer new; its page is tried again among the older ads'.) What is left of
+the time goes to the pages of ads stored earlier, after the alerts, as those
+pages cannot make an alert in this check. While the app runs continuously they
+are spread over the minutes until the next check, at the same pace as every
+other request to OLX. A check that starts meanwhile (**Run Check** included)
+waits only for the page being read. If OLX blocks the app between checks, the
+next check's run log says so. The specs are saved, and the next check scores
+them. The CPU and
 GPU are taken from the most specific place that names them: the title, then
 the characteristic, then the description. A card the description names counts
 even when the ad ticks only "Integrisana" (integrated): in December 2026 every
@@ -679,7 +683,8 @@ While a check runs, a progress bar under the status strip shows its step
 benchmarks, scoring, sending alerts, reading older ads' pages), how far that
 step is (for example "7 of 30" ad
 pages), the share of the whole check done and the time taken. The bar is
-weighted by time: steps that make paced requests count for the requests they
+weighted by time (reading older ads' pages is a step only when no further
+checks follow on their own): steps that make paced requests count for the requests they
 can make times the delay between them, so reading ad pages fills most of it.
 Scheduled checks show it too, when the dashboard runs in the same process
 (`--with-web`). When the check ends, the bar says how it went and offers a

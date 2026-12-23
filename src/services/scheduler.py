@@ -140,8 +140,9 @@ BLOCK_PAUSE = timedelta(hours=6)
 CATALOG_LOOKUPS_PER_RUN = 10
 CATALOG_RETRY = timedelta(days=30)
 
-#: Job id used by :func:`start_loop`.
+#: Job ids used by :func:`start_loop`: the checks, and the reading of ad pages between them.
 LOOP_JOB_ID = "pipeline"
+PAGES_JOB_ID = "ad_pages"
 #: Meta key of the spec-reading version stored ads were last read with.
 PARSER_VERSION_KEY = "parser_version"
 
@@ -403,6 +404,16 @@ class PipelineScheduler:
         self._adapters: dict[str, Any] = {}
         self._page_budgets: dict[str, _PageBudget] = {}
         self._catalog_asked = 0
+        #: Each source's rate limiter, so that the next adapter keeps its pace.
+        self._limiters: dict[str, Any] = {}
+        #: Older ads whose pages the last check left to be read before the
+        #: next one (:meth:`read_waiting_pages`), by source.
+        self._waiting_pages: dict[str, list[Listing]] = {}
+        #: Held while they are read; a check waits for it before it starts.
+        self._pages_lock = asyncio.Lock()
+        self._pages_task: asyncio.Task[Any] | None = None
+        #: What went wrong meanwhile, for the next check's run log.
+        self._between_checks: list[str] = []
 
     # -- public API ---------------------------------------------------------- #
 
@@ -437,20 +448,88 @@ class PipelineScheduler:
             return self._skipped(run_id, dry_run, "another pipeline run is already in progress")
 
         async with self._run_lock:
-            with _process_lock(self._lock_path) as held:
-                if not held:
-                    return self._skipped(run_id, dry_run, "another process is running a check")
-                return await self._run_guarded(dry_run=dry_run, run_id=run_id)
+            self._check_task = asyncio.current_task()
+            try:
+                async with self._pages_lock:
+                    pass  # ad pages being read between checks: their reader stops at the next one
+                with _process_lock(self._lock_path) as held:
+                    if not held:
+                        return self._skipped(run_id, dry_run, "another process is running a check")
+                    return await self._run_guarded(dry_run=dry_run, run_id=run_id)
+            finally:
+                self._check_task = None
 
     async def stop(self) -> None:
-        """Stop the check in progress in this process, if any, and wait until
-        it has recorded how far it got. Call it before closing the storage:
-        a check stopped later cannot write its run log."""
-        task = self._check_task
-        if task is None or task.done() or task is asyncio.current_task():
-            return
-        task.cancel()
-        await asyncio.wait({task})
+        """Stop the check in progress in this process, if any, and the reading
+        of ad pages between checks, and wait until the check has recorded how
+        far it got. Call it before closing the storage: a check stopped later
+        cannot write its run log."""
+        tasks = {
+            task for task in (self._check_task, self._pages_task)
+            if task is not None and not task.done() and task is not asyncio.current_task()
+        }
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.wait(tasks)
+
+    async def read_waiting_pages(self) -> int:
+        """Read a few of the older ads' pages the last check left to be read
+        between checks; returns how many were asked for.
+
+        Called every minute (see :func:`start_loop`): each time, as many as it
+        takes to be through them when the next check is due, within the
+        budget that check would have had for them. It gives way to a check,
+        here or in another process, after the page it is reading.
+        """
+        if self._run_lock.locked() or self._pages_lock.locked() or not self._waiting_pages:
+            return 0
+
+        def go_on() -> bool:
+            if self._run_lock.locked():
+                return False
+            with _process_lock(self._lock_path) as free:  # only asked, not kept
+                return free
+
+        r = RunResult(run_id=self._new_run_id(), started_at=self._now_fn())
+        asked = 0
+        async with self._pages_lock:
+            self._pages_task = asyncio.current_task()
+            try:
+                minutes = self._minutes_to_next_check()
+                for sc in map(self._source, self.config.sources):
+                    waiting = self._waiting_pages.pop(sc.name, [])
+                    usable = waiting and sc.enabled and not self._paused(sc.name)
+                    adapter = self._page_reader(r, sc) if usable else None
+                    if adapter is None:
+                        continue
+                    few = waiting[:math.ceil(len(waiting) / minutes)]
+                    read_before = r.ad_pages_read
+                    _, tried = await self._read_pages(r, sc, adapter, few, new_ads=False, go_on=go_on)
+                    asked += tried
+                    unreadable = tried > 0 and r.ad_pages_read == read_before
+                    if not unreadable and not self._paused(sc.name):
+                        self._waiting_pages[sc.name] = waiting[tried:]
+            finally:
+                self._pages_task = None
+                await self._close_adapters()
+        for warning in r.warnings:
+            log.warning("between checks: %s", warning)
+            self._between_checks.append(f"between checks: {warning}")
+        self._waiting_pages = {name: ads for name, ads in self._waiting_pages.items() if ads}
+        return asked
+
+    def _paused(self, source: str) -> bool:
+        """Whether ``source`` is left alone since it blocked the app."""
+        until = self._paused_until.get(source)
+        return until is not None and self._now_fn() < until
+
+    def _minutes_to_next_check(self) -> int:
+        """Whole minutes until the loop's next check, at least one."""
+        job = self.loop.get_job(LOOP_JOB_ID) if self.loop is not None else None
+        if job is None or job.next_run_time is None:
+            return 1
+        return max(1, int((job.next_run_time - self._now_fn()) / timedelta(minutes=1)))
 
     def _skipped(self, run_id: str | None, dry_run: bool, reason: str) -> RunResult:
         result = RunResult(
@@ -501,7 +580,8 @@ class PipelineScheduler:
         self.active_run_id = result.run_id
         self.progress = RunProgress(result.run_id, result.started_at, self._progress_plan())
         self._adapters, self._page_budgets, self._catalog_asked = {}, {}, 0
-        self._check_task = asyncio.current_task()
+        self._waiting_pages = {}
+        result.warnings, self._between_checks = self._between_checks, []
         log.info("run %s started (dry_run=%s)", result.run_id, dry_run)
         try:
             await self._run_phases(result)
@@ -514,7 +594,7 @@ class PipelineScheduler:
             result.errors.append(f"fatal: {exc}")
             result.status = "failed"
         finally:
-            self._check_task = None
+            self._check_task = None  # past stopping: only the run log is left
             await self._close_adapters()
             result.finished_at = self._now_fn()
             self.active_run_id = None
@@ -529,8 +609,9 @@ class PipelineScheduler:
 
     # -- progress ----------------------------------------------------------------- #
 
-    def _progress_plan(self) -> dict[str, tuple[float, int]]:
-        """The most each paced step can take: (seconds, requests)."""
+    def _progress_plan(self) -> dict[str, tuple[float, int] | None]:
+        """The most each paced step can take: (seconds, requests); None: the
+        step is not part of the check."""
         sources = [self._source(sc) for sc in self.config.sources if sc.enabled]
 
         def paced(
@@ -554,7 +635,7 @@ class PipelineScheduler:
             ),
             "ad_pages": ad_pages(True),
             # Shares the budget: shrinks once new ads' pages are read.
-            "older_ad_pages": ad_pages(False),
+            "older_ad_pages": ad_pages(False) if self.loop is None else None,
         }
 
     def _step(self, key: str, total: int | None = None, *, total_is_bound: bool = False) -> None:
@@ -614,8 +695,9 @@ class PipelineScheduler:
         self._digest_phase(r)
 
         # 12) Older ads' pages, with what is left of the budget: they cannot
-        # make an alert now, so they do not hold the alerts up. Their specs are
-        # saved; the next check scores them.
+        # make an alert now, so they do not hold the alerts up. When checks run
+        # on their own the pages are only picked here and read between checks.
+        # Their specs are saved; the next check scores them.
         await self._ad_page_phase(r, listings, new_keys, new_ads=False)
         await self._catalog_phase(r, listings, lambda l: _key(l) not in new_keys)
 
@@ -630,10 +712,9 @@ class PipelineScheduler:
                 log.info("source %s disabled; skipping", sc.name)
                 continue
             r.enabled_sources.append(sc.name)
-            paused_until = self._paused_until.get(sc.name)
-            if paused_until is not None and self._now_fn() < paused_until:
+            if self._paused(sc.name):
                 r.failed_sources.append(sc.name)
-                hours = (paused_until - self._now_fn()) / timedelta(hours=1)
+                hours = (self._paused_until[sc.name] - self._now_fn()) / timedelta(hours=1)
                 r.errors.append(
                     f"source '{sc.name}' blocked the app; not asking again for {hours:.1f} h"
                 )
@@ -771,6 +852,11 @@ class PipelineScheduler:
         adapter = self._adapters.get(sc.name)
         if adapter is None:
             adapter = self._adapters[sc.name] = self.adapter_factory(self._source(sc))
+            limiter, previous = getattr(adapter, "rate_limiter", None), self._limiters.get(sc.name)
+            if limiter is not None:
+                if previous is not None:
+                    limiter.continue_from(previous)
+                self._limiters[sc.name] = limiter
         return adapter
 
     def _source(self, sc: SourceConfig) -> SourceConfig:
@@ -920,7 +1006,9 @@ class PipelineScheduler:
         ads' pages after them, with what is left; the ads in ``first`` before
         the rest, then newest ads first. An ad whose page could not make it a
         deal for any active profile (see :mod:`src.services.best_case`) is
-        left out of new ads' pages and comes last among older ads'.
+        left out of new ads' pages and comes last among older ads'. While
+        checks run on their own, older ads' pages are not read here but left
+        for :meth:`read_waiting_pages`.
 
         Returns the listings with what their pages said, and the new ads whose
         page is worth reading but waits for a later check: out of budget, or
@@ -934,8 +1022,7 @@ class PipelineScheduler:
             pages = self._page_budget(sc).pages_left(sc, new_ads=new_ads)
             if not sc.enabled or pages == 0:
                 continue
-            paused = self._paused_until.get(sc.name, self._now_fn()) > self._now_fn()
-            if sc.name in r.failed_sources or paused:
+            if sc.name in r.failed_sources or self._paused(sc.name):
                 if not new_ads:
                     continue
                 pages = 0  # new ads wait for their source to come back
@@ -963,6 +1050,9 @@ class PipelineScheduler:
                     reverse=True,
                 )
             plans.append((sc, adapter, queue, pages))
+        if not new_ads and self.loop is not None:
+            self._waiting_pages = {sc.name: queue[:pages] for sc, _, queue, pages in plans if queue}
+            return out, set()
         self._step(
             "ad_pages" if new_ads else "older_ad_pages",
             sum(min(len(queue), pages) for _, _, queue, pages in plans),
@@ -1006,8 +1096,10 @@ class PipelineScheduler:
         wanted: Sequence[Listing],
         *,
         new_ads: bool,
+        go_on: Callable[[], bool] = lambda: True,
     ) -> tuple[list[Listing], int]:
-        """Read each ad's page in turn until the budget or the source says stop.
+        """Read each ad's page in turn until the budget, the source or ``go_on``
+        says stop.
 
         Returns the listings whose specs a page changed, and how many of
         ``wanted``, from the first, had their page read or failed to; the
@@ -1017,7 +1109,7 @@ class PipelineScheduler:
         failed = in_a_row = read = asked = 0
         budget = self._page_budget(sc)
         for listing in wanted:
-            if budget.pages_left(sc, new_ads=new_ads) == 0:
+            if budget.pages_left(sc, new_ads=new_ads) == 0 or not go_on():
                 break  # out of time for this check: the rest wait for the next one
             asked += 1
             self._step_done()
@@ -1831,7 +1923,8 @@ def start_loop(  # pragma: no cover - wiring helper
     *,
     interval_minutes: int | None = None,
 ):
-    """Return a started APScheduler running ``scheduler.run_once`` on interval.
+    """Return a started APScheduler running ``scheduler.run_once`` on interval
+    and ``scheduler.read_waiting_pages`` every minute between the runs.
 
     The first run starts right away; a run that is still going when the next
     one is due delays it instead of overlapping (PRD §4).
@@ -1848,6 +1941,10 @@ def start_loop(  # pragma: no cover - wiring helper
             # it. Without this the scheduler logs it as a failed job.
             log.info("check stopped: the app is closing")
 
+    async def _pages_job() -> None:
+        with contextlib.suppress(asyncio.CancelledError):  # likewise
+            await scheduler.read_waiting_pages()
+
     sched = AsyncIOScheduler()
     sched.add_job(
         _job,
@@ -1858,6 +1955,10 @@ def start_loop(  # pragma: no cover - wiring helper
         max_instances=1,
         coalesce=True,
         misfire_grace_time=None,
+    )
+    sched.add_job(
+        _pages_job, "interval", minutes=1, id=PAGES_JOB_ID,
+        max_instances=1, coalesce=True, misfire_grace_time=None,
     )
     sched.start()
     scheduler.loop = sched

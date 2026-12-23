@@ -160,6 +160,12 @@ class RateLimiter:
             self._last_slot = None
             self._calls_used = 0
 
+    def continue_from(self, previous: "RateLimiter") -> None:
+        """Keep the gap after ``previous``'s last request too: it paced the
+        same target before."""
+        with self._sync_lock:
+            self._last_slot = previous._last_slot
+
     # -- budget --------------------------------------------------------------
     def _consume_budget_locked(self) -> None:
         if self.max_calls is not None and self._calls_used >= self.max_calls:

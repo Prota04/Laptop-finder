@@ -70,21 +70,21 @@ class RunProgress:
 
     ``plan`` maps a step key to ``(seconds, units)``: the most the step can
     take and how many requests that is. Steps not in ``plan`` weigh
-    :data:`QUICK_STEP_SECONDS`.
+    :data:`QUICK_STEP_SECONDS`; one mapped to None is not part of the check.
     """
 
     def __init__(
         self,
         run_id: str,
         started_at: datetime,
-        plan: Mapping[str, tuple[float, int]] | None = None,
+        plan: Mapping[str, tuple[float, int] | None] | None = None,
     ) -> None:
         self.run_id = run_id
         self.started_at = started_at
         plan = plan or {}
         self._steps = [
-            _Step(key, label, *(plan[key] if key in plan else (QUICK_STEP_SECONDS, None)))
-            for key, label in STEPS
+            _Step(key, label, *(plan.get(key) or (QUICK_STEP_SECONDS, None)))
+            for key, label in STEPS if key not in plan or plan[key] is not None
         ]
         self._current = -1
 
