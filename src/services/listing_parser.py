@@ -646,6 +646,26 @@ def _pick_gpu(named_by: list[str | None], description: str | None, fallback: str
     return sn.normalize_gpu(fallback)
 
 
+def _gaming_card(title: str, text: str, gpu: sn.GpuNorm, cpu: sn.CpuNorm) -> tuple[sn.GpuNorm, str | None]:
+    """``gpu``, or the card of a gaming laptop whose ad names none, and where
+    that was read from when the ad does not say it.
+
+    A gaming line's card that nothing tells stays unknown, whatever the ad
+    ticks: in December 2026, shops ticked "Integrisana" for 90 of them.
+    """
+    if gpu.canonical and gpu.is_dedicated:
+        return gpu, None
+    gaming = sn.is_gaming_line(title) and "Ryzen AI Max" not in (cpu.canonical or "")
+    if gaming and (card := sn.card_by_number(title)) is not None:
+        return dataclasses.replace(card, vram_gb=gpu.vram_gb), None
+    if (coded := sn.card_by_model_code(text)) is not None:
+        card, code = coded
+        return dataclasses.replace(card, vram_gb=gpu.vram_gb), f"its model code {code}"
+    if gaming:
+        return sn.GpuNorm(None, True, True, None, gpu.vram_gb), None
+    return gpu, None
+
+
 def parse_specs(title: str, description: str | None, params: dict[str, str]) -> ParsedSpecs:
     """Hardware specs read from an ad's title, description and characteristics.
 
@@ -665,6 +685,7 @@ def parse_specs(title: str, description: str | None, params: dict[str, str]) -> 
         description,
         " | ".join(x for x in (title, param_text) if x),
     )
+    gpu, gpu_source = _gaming_card(title, f"{title} {description or ''}", gpu, cpu)
     if gpu.is_dedicated and gpu.vram_gb is None:
         vram = _NUMBER_RE.match(str(params.get(_VRAM_KEY) or ""))
         if vram and 1 <= float(vram.group().replace(",", ".")) <= 48:
@@ -688,13 +709,14 @@ def parse_specs(title: str, description: str | None, params: dict[str, str]) -> 
             model=cpu.model,
         ),
         gpu=GpuSpecs(
-            raw=None if from_cpu else gpu.canonical,
+            raw=None if from_cpu or gpu_source else gpu.canonical,
             normalized_name=gpu.canonical,
             brand=_gpu_brand(gpu.canonical),
             gpu_type=gpu_type,
             vram_gb=gpu.vram_gb,
             is_dedicated=gpu.is_dedicated,
             from_cpu=from_cpu,
+            inferred_from=gpu_source,
         ),
         ram_gb=sn.normalize_ram(text),
         ram_type=ram_type.type,

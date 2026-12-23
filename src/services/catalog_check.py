@@ -87,7 +87,7 @@ def check_against_maker(
     check = _Check()
     cpu = _cpu(specs.cpu, answer, source, scores, check)
     gpu = specs.gpu
-    if cpu is not specs.cpu and gpu_unnamed_in(gpu):
+    if cpu is not specs.cpu and gpu_unnamed_in(gpu) and gpu.is_dedicated is not True:
         gpu = built_in(cpu) or gpu  # the graphics of the CPU now known
     gpu = _gpu(gpu, cpu, answer, source, scores, check)
     update: dict[str, Any] = {"cpu": cpu, "gpu": gpu}
@@ -178,7 +178,7 @@ def _gpu(stated: GpuSpecs, cpu: CpuSpecs, answer: CatalogAnswer, source: str, sc
     else:
         return stated  # nothing said, or a dedicated GPU it does not name
     check.checked.append("gpu")
-    if answer.gpu and (gpu_unnamed_in(stated) or (stated.is_dedicated and not stated.normalized_name)):
+    if answer.gpu and gpu_unnamed_in(stated):
         # Unnamed, or only said to be dedicated ("gaming", "graphics card").
         check.taken.append("gpu")
         return theirs

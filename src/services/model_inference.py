@@ -11,7 +11,8 @@ its CPU borrows it from ads for the same laptop that do name one:
 
 An ad whose GPU is not named borrows a dedicated GPU from ads for the same
 exact code, when they all name the same one. Otherwise a borrowed CPU brings
-its built-in graphics, as a named CPU does.
+its built-in graphics, as a named CPU does, unless the ad is for a laptop
+with a graphics card.
 
 A part the maker's specs speak to (:mod:`src.services.catalog_check`, which
 runs first) is not taken from other ads.
@@ -94,7 +95,7 @@ def borrow_hardware(listing: Listing, evidence: ModelEvidence) -> Listing:
     new_cpu = None if cpu.model or "cpu" in maker else _borrow_cpu(cpu, models, evidence)
     gpu_unnamed = "gpu" not in maker and gpu_unnamed_in(gpu)
     new_gpu = _borrow_gpu(models, evidence) if gpu_unnamed else None
-    if new_gpu is None and new_cpu is not None and gpu_unnamed:
+    if new_gpu is None and new_cpu is not None and gpu_unnamed and gpu.is_dedicated is not True:
         new_gpu = built_in(new_cpu) or gpu
     if new_cpu is None and new_gpu is None:
         return listing
@@ -108,9 +109,10 @@ def borrow_hardware(listing: Listing, evidence: ModelEvidence) -> Listing:
 
 
 def gpu_unnamed_in(gpu: GpuSpecs) -> bool:
-    """Whether the ad leaves its graphics unnamed: none, generic, or the CPU's."""
-    return gpu.is_dedicated is not True and (
-        gpu.from_cpu or not gpu.normalized_name or gpu.normalized_name in sn.GENERIC_IGPU_NAMES
+    """Whether the ad leaves its graphics unnamed: none, generic, the CPU's,
+    or a card it does not name (or that only its model code tells)."""
+    return bool(
+        gpu.from_cpu or gpu.inferred_from or not gpu.normalized_name or gpu.normalized_name in sn.GENERIC_IGPU_NAMES
     )
 
 

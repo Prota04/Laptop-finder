@@ -69,7 +69,7 @@ class GpuSpecs(BaseModel):
     #: The ad did not name the GPU: this is the graphics built into its CPU.
     from_cpu: bool = False
     #: The ad did not name this GPU: it was taken from other ads for the same
-    #: configuration, as this says.
+    #: configuration or told by the laptop's model code, as this says.
     inferred_from: str | None = None
 
 

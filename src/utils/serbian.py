@@ -812,6 +812,7 @@ STORED: dict[str, str | tuple[str, str, str]] = {
     "Storage": "Disk",
     "otherwise": "drugačije",
     "another ad for the {model}": "drugi oglas za {model}",
+    "its model code {model}": "oznaka modela {model}",
     "{n} of {total} other ads for the {model}": "{n} od {total} drugih oglasa za {model}",
     "{n} other ads for the {model}": (
         "{n} drugi oglas za {model}", "{n} druga oglasa za {model}", "{n} drugih oglasa za {model}",

@@ -442,6 +442,36 @@ class TestGraphicsAndMemory:
         assert gpu.from_cpu is True
 
 
+class TestGamingLaptops:
+    """Gaming lines are only sold with a graphics card, whatever the ad ticks."""
+
+    def test_an_unnamed_card_is_unknown_not_the_processors_graphics(self):
+        gpu = parse_specs("Lenovo LOQ 15IRX10 i7-13700HX 16GB", None, {"Vrsta grafičke": "Integrisana"}).gpu
+        assert (gpu.normalized_name, gpu.is_dedicated, gpu.gpu_type, gpu.from_cpu) == (None, True, "dedicated", False)
+
+    def test_the_model_code_tells_the_card(self):
+        gpu = parse_specs("ASUS ROG Strix G614PR-RV036 R9 8940HX", None, {"Vrsta grafičke": "Integrisana"}).gpu
+        assert gpu.normalized_name == "NVIDIA GeForce RTX 5070 Ti Laptop"
+        assert (gpu.raw, gpu.inferred_from) == (None, "its model code G614PR")
+
+    def test_a_card_the_ad_names_counts_before_the_code(self):
+        gpu = parse_specs("ASUS ROG Strix G614PR RTX 5070", None, {}).gpu
+        assert (gpu.normalized_name, gpu.inferred_from) == ("NVIDIA GeForce RTX 5070 Laptop", None)
+
+    def test_a_number_in_the_title(self):
+        specs = parse_specs("Laptop Lenovo LOQ 15IRX9 83DV00TVSC i7 4050 24G", None, {})
+        assert (specs.gpu.normalized_name, specs.gpu.inferred_from) == ("NVIDIA GeForce RTX 4050 Laptop", None)
+        assert specs.cpu.normalized_name == "Intel Core i7"  # not an i7-4050
+
+    def test_strix_halo_has_no_card(self):
+        gpu = parse_specs("ASUS TUF Gaming A14 Ryzen AI Max+ 392 32GB", None, {}).gpu
+        assert gpu.is_dedicated is not True
+
+    def test_other_laptops_keep_their_built_in_graphics(self):
+        gpu = parse_specs("Lenovo IdeaPad Slim 3 i7-13620H", None, {}).gpu
+        assert (gpu.normalized_name, gpu.from_cpu) == ("Intel UHD Graphics", True)
+
+
 class TestRefreshSpecs:
     def test_stored_specs_are_read_again(self, parser, olx_source):
         listing = parser.parse([raw(title="Acer Aspire Core 7 150U 16GB DDR5 512GB")], olx_source).listings[0]

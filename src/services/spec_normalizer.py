@@ -404,8 +404,8 @@ def _build_core_i(m: re.Match[str]) -> CpuNorm | None:
     suffix = (m.group(3) or m.group(4) or m.group(6) or "").upper()
     if suffix in ("GB", "TB", "IN", "TH", "SD", "RA") or (num == "1080" and suffix == "P"):
         return None
-    if not suffix and _CAPACITY_CODE_RE.fullmatch(num):
-        return None
+    if not suffix and (_CAPACITY_CODE_RE.fullmatch(num) or _RTX_NUMBER_RE.fullmatch(num)):
+        return None  # "i7 4050 24G": the graphics card's number
     gen = _intel_gen(num)
     if gen is None or (len(num) == 5 and not 10 <= gen <= 14):
         return None
@@ -597,6 +597,14 @@ _GTX_RE = re.compile(r"\bgtx[\s\-]*(\d{3,4})[\s\-]*(ti|super|m|mx)?(?![a-z0-9])"
 _GEFORCE_M_RE = re.compile(
     r"\b(?:(?:geforce|nvidia)[\s\-]+(?:gt[\s\-]*)?|gt[\s\-]*)(\d{3})[\s\-]?(mx?|m)\b", re.IGNORECASE
 )
+#: A card named by its number alone: "Nvidia GF. 3050-4GB", "GFX 3070",
+#: "NVIDIA 1050", or "5050 8GB" with its memory.
+_NVIDIA_NUMBER_RE = re.compile(
+    r"\b(?:nvidia|geforce|gfx|gf\.?)[\s\-]+([2-5]0[5-9]0|10[5-8]0|16[56]0)[\s\-]*(ti|super)?(?![a-z0-9])", re.IGNORECASE
+)
+_NUMBER_AND_VRAM_RE = re.compile(
+    r"(?<![\w./\-])(?<!\d,)([2-5]0[5-9]0)[\s\-]*(ti)?[\s\-]+([4-8])\s?gb\b", re.IGNORECASE
+)
 _MX_RE = re.compile(r"\bmx[\s\-]*([1-5][1-9]0)\b", re.IGNORECASE)
 _QUADRO_RE = re.compile(r"\bquadro[\s\-]+(rtx[\s\-]*)?([tpmk]?[\s\-]?\d{3,4}m?)\b", re.IGNORECASE)
 _NVIDIA_T_RE = re.compile(r"\bt(400|500|550|600|1000|1200|2000)\b", re.IGNORECASE)
@@ -690,10 +698,12 @@ def _normalize_gpu_inner(text: str | None) -> GpuNorm:
         model, variant = m.group(1), (m.group(2) or "").title()
         if not _RTX_NUMBER_RE.fullmatch(model):  # RTX 3000/4000… are workstation parts
             return dedicated(f"NVIDIA Quadro RTX {model}", "Quadro")
-        return dedicated(
-            f"NVIDIA GeForce RTX {model}{' ' + variant if variant else ''} Laptop",
-            f"RTX {model[:2]}",
-        )
+        return dedicated(*_geforce(model, variant))
+    m = _NVIDIA_NUMBER_RE.search(t) or _NUMBER_AND_VRAM_RE.search(t)
+    if m:
+        if vram is None and m.re is _NUMBER_AND_VRAM_RE:
+            vram = int(m.group(3))
+        return dedicated(*_geforce(m.group(1), m.group(2) or ""))
     m = _GTX_RE.search(t)
     if m:
         model, variant = m.group(1), (m.group(2) or "").lower()
@@ -783,6 +793,87 @@ def _normalize_gpu_inner(text: str | None) -> GpuNorm:
         return GpuNorm(None, True, False)
 
     return GpuNorm(None, False, None)
+
+
+def _geforce(number: str, variant: str = "") -> tuple[str, str]:
+    """A GeForce card's name and family: "4060" -> ("NVIDIA GeForce RTX 4060 Laptop", "RTX 40")."""
+    line = "RTX" if _RTX_NUMBER_RE.fullmatch(number) else "GTX"
+    return f"NVIDIA GeForce {line} {number}{' ' + variant.title() if variant else ''} Laptop", f"{line} {number[:2]}"
+
+
+# --------------------------------------------------------------------------- #
+# Graphics cards of gaming laptops
+#
+# Gaming lines are only sold with a graphics card, which many ads don't name:
+# they give its number alone, or a model code whose letters stand for it, or
+# tick "Integrisana" (integrated).
+# --------------------------------------------------------------------------- #
+
+_GAMING_LINE_RE = re.compile(
+    r"\b(?:rog(?!\s+(?:(?:xbox\s+)?ally|flow))|tuf|legion(?!\s+go)|loq|nitro|predator|omen|victus|alienware|aorus"
+    r"|(?:ideapad|pavilion)\s+gaming|gigabyte\s+(?:nb\s+)?(?:gaming|eagle|g[567])"
+    r"|msi\s+(?:\w+\s+)?(?:katana|cyborg|raider|vector|stealth|sword|crosshair|pulse|titan|thin))\b",
+    re.IGNORECASE,
+)
+_CARD_NUMBER_RE = re.compile(r"(?<![\w./\-])(?<!\d,)([2-5]0[5-9]0)[\s\-]*(ti)?(?![\w/]|\s*x\b)", re.IGNORECASE)
+
+#: "G614PR", "FX607VJR", "FA506NCG": the size, then a letter for the platform
+#: and one for the graphics card.
+_ASUS_CARD_CODE_RE = re.compile(r"\b((?:G|FX|FA|GU|GA|GV|GX|GZ)([4-8])\d{2}([A-Z])([A-Z])[A-Z]{0,2}\d?)\b", re.IGNORECASE)
+#: What the card letter means changes with the generation, which the platform
+#: letter and the size tell. From ASUS's own lists of the 2022, 2023 and 2024
+#: models; for 2021 and 2025, from the ads that name both. (platform letters,
+#: size digits, cards); a letter in none of them says nothing.
+_ASUS_CARDS: tuple[tuple[str, str, dict[str, str]], ...] = (
+    ("QH", "45678", {"C": "3050", "E": "3050 Ti", "M": "3060", "R": "3070", "S": "3080"}),
+    ("RZ", "45678", {"C": "3050", "E": "3050 Ti", "M": "3060", "S": "3080", "W": "3070 Ti", "X": "3080 Ti"}),
+    ("Z", "45678", {"U": "4050", "V": "4060", "I": "4070"}),
+    ("N", "45678", {"C": "3050"}),
+    ("NPVX", "57", {"F": "2050", "J": "3050", "U": "4050", "V": "4060", "I": "4070"}),
+    ("JMNPUVX", "468", {"F": "2050", "J": "3050", "U": "4050", "V": "4060", "I": "4070", "Z": "4080", "Y": "4090"}),
+    ("ADGJLPSU", "468", {"H": "5050", "M": "5060", "P": "5070", "R": "5070 Ti", "W": "5080", "X": "5090"}),
+)
+#: MSI's codes work alike: "B13VEK" is a 13th gen with an RTX 4050. From the
+#: December 2026 ads that name both; the letters no ad settles are left out.
+_MSI_CARD_CODE_RE = re.compile(r"\b([A-E]\d{1,2}[A-Z]?([UVW][C-G])[A-Z]{0,3})\b", re.IGNORECASE)
+_MSI_CARDS = {"UC": "3050", "UD": "3050", "VE": "4050", "WE": "5050", "WF": "5060", "WG": "5070"}
+
+
+def is_gaming_line(title: str | None) -> bool:
+    """Whether ``title`` names a laptop line only sold with a graphics card."""
+    return bool(_GAMING_LINE_RE.search(clean_text(title)))
+
+
+def card_by_number(title: str | None) -> GpuNorm | None:
+    """The card a gaming laptop's title gives by number alone ("... 512GB 3050")."""
+    m = _CARD_NUMBER_RE.search(clean_text(title))
+    if m is None:
+        return None
+    name, family = _geforce(m.group(1), m.group(2) or "")
+    return GpuNorm(name, True, True, family)
+
+
+def card_by_model_code(text: str | None) -> tuple[GpuNorm, str] | None:
+    """The card that the letters of an ASUS or MSI gaming model code stand for,
+    and the code: "G614PR" -> RTX 5070 Ti."""
+    t = clean_text(text)
+    if re.search(r"\b(?:asus|rog|tuf)\b", t, re.IGNORECASE):
+        for m in _ASUS_CARD_CODE_RE.finditer(t):
+            platform, card = m.group(3).upper(), m.group(4).upper()
+            for platforms, sizes, cards in _ASUS_CARDS:
+                if platform in platforms and m.group(2) in sizes and card in cards:
+                    return _card(cards[card]), m.group(1).upper()
+    if re.search(r"\bmsi\b", t, re.IGNORECASE):
+        for m in _MSI_CARD_CODE_RE.finditer(t):
+            number = _MSI_CARDS.get(m.group(2).upper())
+            if number:
+                return _card(number), m.group(1).upper()
+    return None
+
+
+def _card(number: str) -> GpuNorm:
+    name, family = _geforce(*number.split())
+    return GpuNorm(name, True, True, family)
 
 
 # --------------------------------------------------------------------------- #

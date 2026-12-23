@@ -532,6 +532,75 @@ class TestNamesReadAsAnotherCpu:
         assert sn.normalize_cpu(text).family == family
 
 
+class TestGamingCards:
+    """The card of a gaming laptop whose ad does not write "RTX"."""
+
+    @pytest.mark.parametrize(
+        ("text", "expected", "vram"),
+        [
+            ("Core 5 205H/16GB 512 GB SSD Nvidia GF. 3050-4GB Purple", "NVIDIA GeForce RTX 3050 Laptop", None),
+            ("Alienware gaming laptop, GFX 3070, 15.6\"", "NVIDIA GeForce RTX 3070 Laptop", None),
+            ("i7 10850H / 32GB RAM / NVIDIA 1050/15.6\" FHD", "NVIDIA GeForce GTX 1050 Laptop", None),
+            ("Gigabyte NB Gaming A16 Ryzen 7 260, 5050 8GB, 165Hz", "NVIDIA GeForce RTX 5050 Laptop", 8),
+            ("32GB DDR5, 512GB,3050 4GB", "NVIDIA GeForce RTX 3050 Laptop", 4),
+        ],
+    )
+    def test_named_by_number(self, text, expected, vram):
+        gpu = sn.normalize_gpu(text)
+        assert (gpu.canonical, gpu.is_dedicated, gpu.vram_gb) == (expected, True, vram)
+
+    @pytest.mark.parametrize("text", ["HP Victus 15-fa2050nw 16GB", "Lenovo i5-4050 8GB", "ekran 1920 x 1080", "cijena 3,050 8GB"])
+    def test_other_numbers_are_no_card(self, text):
+        assert sn.normalize_gpu(text).canonical is None
+        assert sn.card_by_number(text) is None
+
+    @pytest.mark.parametrize(
+        ("title", "card"),
+        [
+            # the lists ASUS published for its 2022, 2023 and 2024 models
+            ("ASUS TUF FX507ZC4-HN081", "RTX 3050"), ("ASUS ROG G513RM", "RTX 3060"),
+            ("ASUS ROG GU603ZX", "RTX 3080 Ti"), ("ASUS TUF FX607VU-RL048", "RTX 4050"),
+            ("ASUS ROG G614JVR", "RTX 4060"), ("ASUS ROG G713PI", "RTX 4070"),
+            ("ASUS ROG G634JZR", "RTX 4080"), ("ASUS TUF FA506NF", "RTX 2050"),
+            ("ASUS TUF FX507ZV4", "RTX 4060"),
+            # 2021 and 2025, where the same letter is another card
+            ("ASUS ROG G513QM", "RTX 3060"), ("ASUS ROG G614PM-RV248W", "RTX 5060"),
+            ("ASUS ROG Strix G614PR-RV036", "RTX 5070 Ti"), ("ASUS ROG G815LW", "RTX 5080"),
+            ("ASUS TUF FA608UHI-LT293", "RTX 5050"),
+            ("MSI Thin B13UC", "RTX 3050"), ("MSI Cyborg 15 A13VEK-2005", "RTX 4050"),
+            ("MSI Crosshair 18 HX AI A2XWGXKG-083", "RTX 5070"),
+        ],
+    )
+    def test_told_by_the_model_code(self, title, card):
+        gpu, code = sn.card_by_model_code(title)
+        assert gpu.canonical == f"NVIDIA GeForce {card} Laptop" and gpu.is_dedicated
+        assert code in title
+
+    @pytest.mark.parametrize(
+        "title",
+        [
+            "ASUS TUF FX517ZR",  # a 3070 Ti here, a 3070 in the FX507ZR
+            "ASUS ROG G750JZ", "ASUS ROG G512LW", "ASUS ROG GA402RJ", "ASUS TUF FA617NS",  # other years, or Radeon
+            "ASUS ROG GZ302EA",  # no card at all
+            "MSI Raider B2WH-232", "HP G614PR", "Lenovo B13VE",
+        ],
+    )
+    def test_codes_that_settle_nothing(self, title):
+        assert sn.card_by_model_code(title) is None
+
+    @pytest.mark.parametrize(
+        ("title", "gaming"),
+        [
+            ("LENOVO LOQ 15IRX10 83JE01JRHV", True), ("Laptop HP Victus 15", True), ("Lenovo Legion 5 Pro", True),
+            ("MSI Cyborg 15", True), ("Gigabyte NB Gaming A16", True), ("Lenovo IdeaPad Gaming 3", True),
+            ("Lenovo Legion Go S", False), ("ASUS ROG Ally X", False), ("ASUS ROG Flow Z13", False),
+            ("MSI Modern 15", False), ("Lenovo IdeaPad Slim 3", False), ("HP laptop za gaming", False),
+        ],
+    )
+    def test_lines_only_sold_with_a_card(self, title, gaming):
+        assert sn.is_gaming_line(title) is gaming
+
+
 class TestShorthandAndNSeries:
     """Names in December 2026 ads that were read as no CPU, or a family only:
     Intel's N-series without "Intel", and Core numbers after "IC5", "C5", "i5"
