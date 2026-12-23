@@ -32,6 +32,12 @@ class TestExactCodes:
                                        - spec_confidence(target.parsed_specs, 1000.0), 2)
         assert got.confidence > target.confidence
 
+    def test_the_cpu_brings_its_own_graphics(self):
+        # What the ad calls them does not matter: the code tells the CPU for sure.
+        got = borrow(ad("HP ProBook 4 G1i 14 B9YX6ET 16GB Intel Arc"),
+                     ad("HP ProBook 4 G1i 14 B9YX6ET Core Ultra 5 225U", "a")).parsed_specs.gpu
+        assert (got.normalized_name, got.raw, got.from_cpu) == ("Intel Graphics", "Intel Arc Graphics", True)
+
     def test_a_part_the_makers_specs_speak_to_is_not_taken_from_other_ads(self):
         target = ad("HP ProBook 4 G1i 14 B9YX6ET 16GB 512GB")
         evidence = ModelEvidence.gather([target, ad("HP ProBook 4 G1i 14 B9YX6ET Core Ultra 5 225U RTX 4050", "a")])
@@ -45,7 +51,7 @@ class TestExactCodes:
         })})
         got = borrow_hardware(gpu_only, evidence).parsed_specs
         assert got.cpu.normalized_name == "Intel Core Ultra 5 225U"
-        assert not got.gpu.is_dedicated
+        assert (got.gpu.normalized_name, got.gpu.is_dedicated) == ("Intel Graphics", False)
 
     def test_a_part_the_makers_specs_contradict_is_no_evidence(self):
         said = ad("HP ProBook 4 G1i 14 B9YX6ET Core Ultra 5 225U", "a")

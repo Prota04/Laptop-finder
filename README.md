@@ -401,6 +401,10 @@ A profile = filters + scoring weights. Weights must sum to a positive value
 }
 ```
 
+A drive of the same class meets `storage_min_gb`: 480 and 500 GB count for a
+minimum of 512, 240 and 250 GB for 256. Makers sell the same drives under all
+these sizes, and Windows shows them smaller still.
+
 `distance` only counts while a location is set (see below); without one it is
 ignored and the other weights share the 100%.
 `screen` and `battery` can be weighed too; see
@@ -479,9 +483,8 @@ travel or display-focused profile.
   about can't top the list or reach the alert threshold. The two numbers are
   `scoring.full_trust_confidence` (0.6) and
   `scoring.zero_confidence_score_factor` (0.5).
-- **Integrated graphics** are named from the CPU model when the ad doesn't
-  name them (i5-1235U → Iris Xe, Ryzen 7 8845HS → Radeon 780M) and scored as
-  that GPU, not as one "integrated" class.
+- **Integrated graphics** are looked up for the CPU and scored as that GPU,
+  not as one "integrated" class (see *Built-in graphics* below).
 - **RAM**: size first, then type (DDR5/LPDDR5 +6, DDR3 −10; an unstated type
   counts as DDR4), then speed against that type's usual speed (±2.5 at most).
 - **Screen** and **Battery** (`screen`, `battery` weights; 0 unless a profile
@@ -557,6 +560,15 @@ replaced only when both lists were read in full: an HTTP error, a blocked
 request, or fewer than 1,000 CPUs or 500 GPUs leaves it as it was. Commit
 the new file. Without it the app still runs, with every score estimated (the
 log says so).
+
+**Built-in graphics.** Every Core Ultra 5 225H has an Arc 130T, whatever its
+ad calls it. So the graphics of a laptop without a card come from one table of
+about 1,050 laptop CPUs, `src/services/integrated_graphics.py`, which also names
+its sources. It counts above what the ad says ("Intel Arc", or "Iris Xe" for a
+chip with UHD), and the deal page shows both. An "i5-1235" or "i7-7700QH" gets
+the graphics of the chip its CPU score comes from. If the CPU's model is not
+known ("Core i5 11th gen"), what the ad says counts. After the benchmark file is
+refreshed, a test names the new laptop CPUs the table still lacks.
 
 ### Notifications
 
@@ -874,6 +886,7 @@ storage uses `tmp_path` SQLite databases, and schedulers use fake clocks.
 │   │   ├── catalog_check.py    # The ad compared with the maker's specs for its laptop
 │   │   ├── macbooks.py         # The specs of every Apple-silicon MacBook
 │   │   ├── hardware_benchmarks.py        # CPU/GPU scores: hand-set figures, benchmarks.json, estimates
+│   │   ├── integrated_graphics.py        # The graphics built into each laptop CPU
 │   │   ├── scoring_engine.py   # Pure weighted scoring + explanations
 │   │   ├── market_price.py     # What ads with the same hardware ask (the price score's market side)
 │   │   ├── profile_presets.py  # Premade profiles + the "help me choose" survey

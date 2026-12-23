@@ -379,6 +379,18 @@ def test_graphics_memory_is_not_mistaken_for_ram(title, ram):
         ("Ryzen 7 250", "AMD Radeon 780M"),
         ("Ryzen AI 9 HX 370", "AMD Radeon 890M"),
         ("Ryzen AI 5 340", "AMD Radeon 840M"),
+        ("Ryzen AI 7 445", "AMD Radeon 840M"),
+        ("Ryzen AI Max+ 395", "AMD Radeon 8060S"),
+        ("Core 3 N355", "Intel UHD Graphics"),
+        ("Snapdragon X X1-26-100", "Qualcomm Adreno X1-45"),
+        # Chips whose names say otherwise.
+        ("i7-5650U", "Intel HD Graphics 6000"),  # an i7-5500U has HD 5500
+        ("i5-5257U", "Intel Iris Graphics 6100"),
+        ("i5-4302Y", "Intel HD Graphics 4200"),
+        ("i5-11300H", "Intel Iris Xe Graphics"),  # an i5-11400H has UHD
+        ("Core 5 220H", "Intel Iris Xe Graphics"),  # a Core 5 210H has UHD
+        ("Ryzen 3 7335U", "AMD Radeon 660M"),
+        ("Ryzen 9 8940HX", "AMD Radeon 610M"),  # a Ryzen 9 8945HS has a 780M
         ("MacBook Air M2", "Apple M2 GPU"),
         ("M3 Pro", "Apple M3 Pro GPU"),
         ("MacBook Pro 14 M6", "Apple M6 GPU"),
@@ -388,7 +400,7 @@ def test_graphics_memory_is_not_mistaken_for_ram(title, ram):
         ("Ryzen 7 7435HS", None),
         ("Ryzen 5 5600X", None),
         ("i7-8705G", None),
-        ("Ryzen AI 7 445", None),
+        ("Core 5 205H", None),
     ],
 )
 def test_integrated_graphics_are_named_by_the_cpu_model(cpu, gpu):

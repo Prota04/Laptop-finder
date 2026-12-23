@@ -159,7 +159,24 @@ class TestMandatoryFilters:
         assert res.excluded_count == 1
         assert any("RAM unknown" in r for r in res.excluded_listings[0].reasons)
 
-    # c) Storage type -------------------------------------------------------- #
+    # c) Storage ------------------------------------------------------------- #
+
+    @pytest.mark.parametrize(
+        ("minimum", "passes", "fails"),
+        [
+            (512, (447, 465, 477, 480, 500, 512, 1000), (320, 256)),
+            (500, (465, 480, 512), (320, 256)),
+            (1024, (931, 954, 960, 1000), (750, 512)),
+            (256, (223, 238, 240, 250), (180, 128)),
+            (128, (119, 120), (100, 64)),
+        ],
+    )
+    def test_a_drive_of_the_same_class_meets_the_minimum(self, minimum, passes, fails) -> None:
+        profile = make_profile(filters=ProfileFilters(storage_min_gb=minimum))
+        res = score([make_listing(str(gb), storage_gb=gb) for gb in passes + fails], profile)
+        assert {int(s.listing.listing_id) for s in res.scored_listings} == set(passes)
+        assert all("Storage below minimum" in e.reasons[0] for e in res.excluded_listings)
+
 
     def test_hdd_excluded_when_ssd_required(self) -> None:
         profile = make_profile(filters=ProfileFilters(storage_type_required="SSD"))

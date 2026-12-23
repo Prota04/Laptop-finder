@@ -31,7 +31,7 @@ from typing import Iterable
 from src.models.domain import CpuSpecs, GpuSpecs, Listing
 from src.services import spec_normalizer as sn
 from src.services.laptop_models import LaptopModel, laptop_models
-from src.services.listing_parser import cpu_brand, gpu_brand, spec_confidence
+from src.services.listing_parser import cpu_brand, gpu_brand, own_graphics, spec_confidence
 
 __all__ = ["LINE_CONFIDENCE_COST", "ModelEvidence", "borrow_hardware", "built_in", "fits", "gpu_unnamed_in",
            "taken_cpu", "taken_gpu"]
@@ -93,10 +93,12 @@ def borrow_hardware(listing: Listing, evidence: ModelEvidence) -> Listing:
     cpu, gpu = specs.cpu, specs.gpu
     maker = specs.catalog.checked if specs.catalog else []
     new_cpu = None if cpu.model or "cpu" in maker else _borrow_cpu(cpu, models, evidence)
-    gpu_unnamed = "gpu" not in maker and gpu_unnamed_in(gpu)
-    new_gpu = _borrow_gpu(models, evidence) if gpu_unnamed else None
-    if new_gpu is None and new_cpu is not None and gpu_unnamed and gpu.is_dedicated is not True:
-        new_gpu = built_in(new_cpu) or gpu
+    unnamed = gpu_unnamed_in(gpu)
+    new_gpu = _borrow_gpu(models, evidence) if unnamed and "gpu" not in maker else None
+    if new_gpu is None and new_cpu is not None and gpu.is_dedicated is not True:
+        # What the ad calls its graphics counts more than a CPU only assumed.
+        if unnamed or new_cpu.inferred_exact:
+            new_gpu = built_in(new_cpu, gpu.raw)
     if new_cpu is None and new_gpu is None:
         return listing
 
@@ -109,11 +111,11 @@ def borrow_hardware(listing: Listing, evidence: ModelEvidence) -> Listing:
 
 
 def gpu_unnamed_in(gpu: GpuSpecs) -> bool:
-    """Whether the ad leaves its graphics unnamed: none, generic, the CPU's,
-    or a card it does not name (or that only its model code tells)."""
-    return bool(
-        gpu.from_cpu or gpu.inferred_from or not gpu.normalized_name or gpu.normalized_name in sn.GENERIC_IGPU_NAMES
-    )
+    """Whether the ad leaves its graphics unnamed: none, generic, or a card it
+    does not name (or that only its model code tells). Graphics it names are
+    named, also where the CPU's own took their place."""
+    said = gpu.raw if gpu.from_cpu else gpu.normalized_name
+    return bool(gpu.inferred_from or not said or said in sn.GENERIC_IGPU_NAMES)
 
 
 def _borrow_cpu(stated: CpuSpecs, models: list[LaptopModel], evidence: ModelEvidence) -> CpuSpecs | None:
@@ -214,15 +216,17 @@ def taken_gpu(name: str, source: str | None) -> GpuSpecs:
     )
 
 
-def built_in(cpu: CpuSpecs) -> GpuSpecs | None:
-    """The graphics built into a borrowed CPU, as for a named one."""
-    igpu = sn.integrated_gpu(sn.normalize_cpu(cpu.normalized_name))
+def built_in(cpu: CpuSpecs, said: str | None = None) -> GpuSpecs | None:
+    """The graphics built into a borrowed CPU, as for a named one. ``said`` is
+    what the ad calls them."""
+    igpu = own_graphics(sn.normalize_cpu(cpu.normalized_name), said)
     if igpu is None:
         return None
     return GpuSpecs(
+        raw=said,
         normalized_name=igpu.canonical,
         brand=gpu_brand(igpu.canonical),
         gpu_type="integrated",
         is_dedicated=False,
-        from_cpu=True,
+        from_cpu=igpu.canonical != said,
     )

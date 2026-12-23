@@ -285,6 +285,7 @@ TEXTS: dict[str, str] = {
     "Not stated in the ad": "Nije navedeno u oglasu",
     "not named in the ad: taken from {origin}": "nije navedena u oglasu; izvor: {origin}",
     "built into the CPU; the ad does not name it": "ugrađena u procesor; oglas je ne navodi",
+    "built into the CPU; the ad says “{said}”": "ugrađena u procesor; u oglasu piše „{said}”",
     "model not stated": "model nije naveden",
     "Screen": "Ekran",
     "Battery": "Baterija",

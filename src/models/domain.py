@@ -66,7 +66,8 @@ class GpuSpecs(BaseModel):
     gpu_type: Literal["integrated", "dedicated", "unknown"] = "unknown"
     vram_gb: int | None = Field(default=None, ge=0)
     is_dedicated: bool | None = None             # filled by the Spec Normalizer (§9)
-    #: The ad did not name the GPU: this is the graphics built into its CPU.
+    #: This is the graphics built into the ad's CPU: the ad names none, or
+    #: (``raw``) calls them something else.
     from_cpu: bool = False
     #: The ad did not name this GPU: it was taken from other ads for the same
     #: configuration or told by the laptop's model code, as this says.
