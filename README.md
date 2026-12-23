@@ -307,13 +307,15 @@ An ad that names an exact code is looked up in the maker's catalog
 - **MacBooks**: the specs of every Apple-silicon MacBook are kept in
   `src/services/macbooks.py`, as no catalog covers Apple. The model is told
   from Air, Pro or Neo, the chip, the size and the year; what all the models
-  that fit share is used (the chip, the memory type, the screen...). Intel
-  MacBooks are left out: one model came with several CPUs.
+  that fit share is used (the chip, the memory type, the screen...). An Intel
+  MacBook's ad says "i7" and the year at most, so its CPU comes from a table by
+  size, year and tier: the one with the clock speed the ad gives ("2,6 GHz"),
+  else the standard one. That named 60 MacBooks' CPUs in December 2026.
 
 Each check looks up at most 10 codes, 1.5 seconds apart, those of ads that do
 not name their CPU first, and HP's before the others (its own list knows 97%
-of the codes asked, Icecat a third): new ads' codes before scoring, the others after the
-alerts. Every answer is kept: a code is never asked again, or only after 30
+of the codes asked, Icecat a third): new ads' codes before scoring, the others
+after the alerts. Every answer is kept: a code is never asked again, or only after 30
 days if the catalog did not know it.
 
 The ad is then compared with the maker's specs part by part
@@ -355,13 +357,25 @@ memory type never, on the memory size in 11 of 84 and the storage in 10 of
 of the 11 and 9 of the 10 the ad said more, mostly shops that upgraded the
 laptop and say so: hence the ad's counts there.
 
+#### Other characteristics on an ad's page
+
+These are read on their own and shown on the deal page: the year made, the
+warranty, the weight, how long the battery lasts ("do 3h"), and the day the ad
+was first posted, as a renewed ad looks new in the search results. The battery
+life counts in the Battery score when the battery's capacity is not known, the
+resolution when the ad's text names none, and the clock speed and year help to
+tell an Intel MacBook's CPU. The number of cores is not read: it says "1" as
+often as the real number.
+
 #### Placeholder characteristics
 
 Some characteristics are placeholders that many shop ads carry whatever the
 laptop has, and are ignored: a drive of exactly 100 GB ("SSD kapacitet: 100
 gb"), a drive under 32 GB (RAM typed into the wrong field), an HDD no larger
 than the SSD (the same drive given twice) and the screen-size ranges "više od
-19" and "manje od 10.1". So is a size no drive is sold in ("2470 gb"). The ad
+19" and "manje od 10.1". So is a size no drive is sold in ("2470 gb"), the
+resolutions 1024 × 768 and 2560 × 1440 (ticked for Full HD laptops), and every
+number of a page that fills them all in as 100. The ad
 still shows them; the specs come from the title and description instead, or
 stay unknown.
 

@@ -753,7 +753,8 @@ class TestScreenAndBattery:
     @pytest.mark.parametrize(
         "text",
         ["Laptop Dell Latitude 7410 x360 i5", "HP 250 G9 FHD kamera Intel UHD Graphics", "Laptop 2k KM hitno",
-         "Intel HD Graphics 620", "HDMI 4K izlaz", None],
+         "Intel HD Graphics 620", "HDMI 4K izlaz", "GRAFIKA: INTEL UHD\nEKRAN: 17\"",
+         "HP Probook 650 G4 i5-8250U/16/256/ UHD", None],
     )
     def test_not_a_screen(self, text):
         assert sn.normalize_screen(text) is None

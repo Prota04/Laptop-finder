@@ -721,9 +721,9 @@ _BATTERY_HEALTH_WORDS = {"slaba": 0.5, "slabo": 0.5, "loša": 0.5, "loše": 0.5,
 def battery_hours(specs: ParsedSpecs) -> float | None:
     """Rough hours of light use: the battery's capacity, times its health when
     the ad gives it ("85%", "slaba"), times how long the CPU and GPU make each
-    watt-hour last."""
+    watt-hour last. Without a capacity, what the seller says ("do 3h")."""
     if specs.battery_wh is None:
-        return None
+        return specs.battery_hours
     health = specs.battery_health or ""
     share = int(health[:-1]) / 100 if health.endswith("%") else _BATTERY_HEALTH_WORDS.get(health, 1.0)
     cpu, model = specs.cpu.normalized_name or "", (specs.cpu.model or "").upper()
@@ -1166,10 +1166,13 @@ class ScoringEngine:
             why.append(f"Screen: {describe_screen(specs.screen)} ({screen:.0f}/100).")
         battery = comps.get("battery")
         if battery is not None and "battery" in self.weights:
-            why.append(
-                f"Battery: {specs.battery_wh:g} Wh, about {battery_hours(specs):.0f} hours of light use "
-                f"({battery:.0f}/100)."
-            )
+            if specs.battery_wh is None:
+                why.append(f"Battery: up to {specs.battery_hours:g} hours, the seller says ({battery:.0f}/100).")
+            else:
+                why.append(
+                    f"Battery: {specs.battery_wh:g} Wh, about {battery_hours(specs):.0f} hours of light use "
+                    f"({battery:.0f}/100)."
+                )
 
         if comps.get("freshness") is not None and comps["freshness"] >= 70:
             why.append("Listing is recent.")

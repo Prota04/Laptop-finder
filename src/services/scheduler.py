@@ -1491,7 +1491,7 @@ class PipelineScheduler:
         """Active listings from earlier runs, to be scored again (PRD §15).
 
         After an update to spec reading, their specs are read again from their
-        stored text, so the better reading reaches them too, and changed specs
+        stored text and page, so the better reading reaches them too, and changed specs
         are saved; with ``borrow``, hardware is then taken from other ads
         again (a check does that for all its ads later). Otherwise their
         stored specs are already what reading and borrowing would give, and
@@ -1511,9 +1511,11 @@ class PipelineScheduler:
             return stored
         out: list[Listing] = []
         failed = 0
+        pages = self._read_ad_pages(r, {l.source for l in stored})
         for listing in stored:
             try:
-                fresh = self.parser.refresh_specs(listing)
+                page = pages[listing.source].get(listing.listing_id)
+                fresh = self.parser.refresh_specs(self.parser.with_details(listing, page))
                 if fresh is not listing:
                     self.storage.update_specs(fresh)
                 listing = fresh

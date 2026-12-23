@@ -710,6 +710,13 @@ class TestScreenAndBattery:
                             battery_wh=52.6, battery_health=health)
         assert battery_hours(specs) == pytest.approx(hours, abs=0.1)
 
+    def test_the_hours_the_seller_gives_count_without_a_capacity(self) -> None:
+        said = with_extras(make_listing("S"), battery_hours=3.0)
+        profile = make_profile(weights={"battery": 50, "ram": 50})
+        deal = score([said], profile).scored_listings[0]
+        assert deal.component_scores["battery"] == 20.0
+        assert "Battery: up to 3 hours, the seller says (20/100)." in deal.reasons
+
     def test_unknown_screen_or_battery_costs_no_confidence(self) -> None:
         profile = make_profile(weights={**DEFAULT_WEIGHTS, "screen": 10, "battery": 10})
         plain = score([make_listing("A")], profile).scored_listings[0]

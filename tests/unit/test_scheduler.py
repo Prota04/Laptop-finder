@@ -1505,6 +1505,18 @@ async def test_earlier_listings_get_their_specs_read_again(base_config_dict, db)
 
 
 @pytest.mark.asyncio
+async def test_a_stored_ad_page_is_read_again_too(base_config_dict, db):
+    """An update may read more from pages that are kept."""
+    cfg = make_app_cfg(base_config_dict)
+    await sqlite_scheduler(cfg, db, two_raw()).run_once()
+    db.save_ad_details(AdDetails(
+        source="olx_ba", listing_id="L2", attributes={"Garancija (mjeseci)": "24"}, fetched_at=NOW))
+    db.set_meta("parser_version", "older")
+    await sqlite_scheduler(cfg, db, two_raw()[:1], errors=["page 2 lost"], now=NOW + timedelta(hours=1)).run_once()
+    assert json.loads(db.get_listing("L2", "olx_ba")["parsed_specs_json"])["warranty_months"] == 24
+
+
+@pytest.mark.asyncio
 async def test_a_listing_whose_specs_cannot_be_reread_is_still_scored(base_config_dict, db):
     class BrokenParser(ListingParser):
         def refresh_specs(self, listing):

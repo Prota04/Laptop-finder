@@ -321,6 +321,10 @@ TEXTS: dict[str, str] = {
     "for {profile}": "za {profile}",
     "Open the ad on OLX ↗": "Otvori oglas na OLX-u ↗",
     "Posted": "Objavljeno",
+    "For sale since": "U prodaji od",
+    "Warranty": "Garancija",
+    "Year made": "Godina proizvodnje",
+    "Lasts up to {hours} h, the seller says": "Traje do {hours} h, kaže prodavac",
     "First seen": "Prvi put viđeno",
     "Last seen": "Zadnji put viđeno",
     "In EUR": "U EUR",
@@ -742,6 +746,7 @@ TEXTS: dict[str, str] = {
 }
 
 PLURALS: dict[str, tuple[str, str, str]] = {
+    "{n} months": ("{n} mjesec", "{n} mjeseca", "{n} mjeseci"),
     "{n} price drops": ("{n} pad cijene", "{n} pada cijene", "{n} padova cijene"),
     "{n} ad pages read": (
         "pročitana {n} stranica oglasa", "pročitane {n} stranice oglasa", "pročitano {n} stranica oglasa",
@@ -836,6 +841,8 @@ STORED: dict[str, str | tuple[str, str, str]] = {
     "Screen: {screen} ({points}/100).": "Ekran: {screen} ({points}/100).",
     "{screen}, {share}% of DCI-P3": "{screen}, {share}% DCI-P3",
     "{share}% of DCI-P3": "{share}% DCI-P3",
+    "Battery: up to {hours} hours, the seller says ({points}/100).":
+        "Baterija: do {hours} h, kaže prodavac ({points}/100).",
     "Battery: {wh} Wh, about {hours} hours of light use ({points}/100).":
         "Baterija: {wh} Wh, oko {hours} h laganog rada ({points}/100).",
     "Listing is recent.": "Oglas je nov.",

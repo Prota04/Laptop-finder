@@ -24,6 +24,7 @@ from src.models.domain import AdDetails
 from src.services.listing_parser import ListingParser, ad_page_attributes, parse_specs
 from src.services.run_progress import RunProgress
 from src.services.scheduler import PipelineScheduler, _process_lock
+from src.models.domain import AD_CREATED_KEY
 from src.sources.nuxt_payload import PayloadError, extract_ad_page
 from src.sources.olx_adapter import OlxAdapter
 from src.storage.database import Storage
@@ -99,6 +100,11 @@ class TestExtractAdPage:
         page = extract_ad_page(ad_page_html({"Procesor": "Intel", "Model procesora": ""}))
         assert page.attributes == {"Procesor": "Intel"}
         assert page.description == ""
+
+    def test_the_day_the_ad_was_first_posted(self):
+        """A renewed ad has a newer date in the search results."""
+        page = extract_ad_page(ad_page_html({"Procesor": "Intel"}, createdAt=1792059337, updatedAt=1798029167))
+        assert page.attributes == {"Procesor": "Intel", AD_CREATED_KEY: "2026-10-15"}
 
     @pytest.mark.parametrize("more, for_sale", [
         ({}, True),
@@ -298,6 +304,36 @@ class TestAdPageAttributes:
         assert ad_page_attributes(
             {"Proizvođač graf. kartice": "Ostalo", "SSD kapacitet (GB)": "puno", "Display (incha)": "više od 19"}
         ) == {}
+
+
+class TestFacts:
+    """Characteristics that stand on their own, not read as part of the text."""
+
+    PAGE = {"Rezolucija": "1920 x 1080", "Godina proizvodnje": "2023", "Baterija (trajanje)": "do 2h 30min",
+            "Garancija (mjeseci)": "24", "Masa (kg)": "1.59", "Brzina procesora (GHz)": "2.6"}
+
+    def specs(self, page, title="Lenovo ThinkPad T14 i5-1235U 16GB 512GB", description=None):
+        return parse_specs(title, description, ad_page_attributes(page))
+
+    def test_are_kept_and_change_nothing_else(self):
+        specs = self.specs(self.PAGE)
+        assert (specs.year, specs.battery_hours, specs.warranty_months, specs.weight_kg) == (2023, 2.5, 24, 1.59)
+        assert (specs.screen.width_px, specs.screen.height_px) == (1920, 1080)
+        plain = self.specs({})
+        assert (specs.cpu, specs.gpu, specs.ram_gb, specs.storage_gb) == (
+            plain.cpu, plain.gpu, plain.ram_gb, plain.storage_gb)
+
+    def test_the_text_counts_above_the_resolution_ticked(self):
+        specs = self.specs(self.PAGE, description="Ekran 16\" 2560x1600 IPS")
+        assert (specs.screen.width_px, specs.screen.panel) == (2560, "IPS")
+
+    @pytest.mark.parametrize("page", [
+        {"Rezolucija": "1024 x 768"}, {"Rezolucija": "2560 x 1440"},  # ticked whatever the screen
+        {"Baterija (trajanje)": "0"}, {"Garancija (mjeseci)": "Nema"}, {"Masa (kg)": "0"},
+        {"Godina proizvodnje": "2008", "Masa (kg)": "100", "Garancija (mjeseci)": "24"},  # one shop's template
+    ])
+    def test_placeholders_say_nothing(self, page):
+        assert self.specs(page) == self.specs({})
 
 
 class TestSpecPriority:

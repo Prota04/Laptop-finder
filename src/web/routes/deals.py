@@ -13,6 +13,7 @@ from fastapi import APIRouter, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from src.config import LocationConfig
+from src.models.domain import AD_CREATED_KEY
 from src.utils.i18n import _
 from src.web.catalog import AGES, CatalogQuery, build_catalog
 from src.web.deal_queries import fetch_profile_names, humanize_age, parse_specs, storage_size
@@ -240,12 +241,18 @@ def _current_scores(storage: Any, source: str, listing_id: str) -> list[dict]:
     return scores
 
 
+def _attribute(listing: dict, name: str) -> Any:
+    try:
+        return (json.loads(listing.get("listing_json") or "{}").get("raw_attributes") or {}).get(name)
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
 def _promoted(listing: dict) -> int:
     """OLX's paid placement of the ad: 0 none, 1 in the category, 2 also on the home page."""
     try:
-        attributes = json.loads(listing.get("listing_json") or "{}").get("raw_attributes") or {}
-        return int(attributes.get("sponsored_level") or 0)
-    except (ValueError, TypeError, AttributeError):
+        return int(_attribute(listing, "sponsored_level") or 0)
+    except (ValueError, TypeError):
         return 0
 
 
@@ -389,6 +396,7 @@ async def deal_detail_page(request: Request, source: str, listing_id: str):
             "scores": _current_scores(storage, source, listing_id),
             "copies": _copies(storage, listing),
             "promoted": _promoted(listing),
+            "for_sale_since": _attribute(listing, AD_CREATED_KEY),
             "price_history": price_history,
             "chart": price_chart(price_history),
             "price_drop": (highest - price) if highest and price is not None and price < highest else None,

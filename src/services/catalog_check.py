@@ -35,8 +35,8 @@ from typing import Any, Callable, Mapping
 from src.models.domain import CatalogCheck, CpuSpecs, GpuSpecs, Listing, ParsedSpecs
 from src.services import spec_normalizer as sn
 from src.services.laptop_models import laptop_models
-from src.services.listing_parser import spec_confidence
-from src.services.macbooks import macbook_specs
+from src.services.listing_parser import CPU_CLOCK_KEY, spec_confidence
+from src.services.macbooks import intel_macbook, macbook_specs
 from src.services.model_inference import built_in, fits, gpu_unnamed_in, taken_cpu, taken_gpu
 from src.sources.spec_catalog import CatalogAnswer
 
@@ -61,7 +61,10 @@ def maker_specs(listing: Listing, answers: Mapping[str, CatalogAnswer]) -> tuple
         if answer is not None and answer.found:
             return answer, f"{CATALOG_NAMES.get(answer.source, answer.source)} for the {model.name}"
     specs = listing.parsed_specs
-    mac = macbook_specs(listing.title, specs.cpu, specs.screen_size_inches)
+    mac = macbook_specs(listing.title, specs.cpu, specs.screen_size_inches) or intel_macbook(
+        listing.title, specs.cpu, specs.screen_size_inches,
+        f"{listing.description or ''} {listing.raw_attributes.get(CPU_CLOCK_KEY) or ''} GHz", specs.year,
+    )
     if mac is not None:
         return mac[0], f"{CATALOG_NAMES['apple']} for the {mac[1]}"
     return None

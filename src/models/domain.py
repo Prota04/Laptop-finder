@@ -141,6 +141,11 @@ class ParsedSpecs(BaseModel):
     #: The battery's capacity when new, in watt-hours.
     battery_wh: float | None = None
     battery_health: str | None = None
+    #: What the seller says: hours a charge lasts, year made, warranty, weight.
+    battery_hours: float | None = None
+    year: int | None = None
+    warranty_months: int | None = None
+    weight_kg: float | None = None
     operating_system: str | None = None
     #: "ram" / "storage" -> another figure the ad gives for it, when its title,
     #: characteristics and description don't settle which is right.
@@ -301,6 +306,11 @@ class PricePoint(BaseModel):
     listing_id: str
     price_bam: float
     observed_at: datetime
+
+
+#: The entry in :attr:`AdDetails.attributes` for the day the ad was first
+#: posted ("2026-10-15"): a renewed ad shows a newer date in the search results.
+AD_CREATED_KEY = "Oglas postavljen"
 
 
 class AdDetails(BaseModel):

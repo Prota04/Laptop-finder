@@ -1440,7 +1440,8 @@ _PIXELS_RE = re.compile(r"(?<![\d.,])(\d{4})\s?[x×*]\s?(\d{3,4})(?!\d|[.,]\d)")
 _RESOLUTION_NAMES: tuple[tuple[re.Pattern[str], tuple[int, int]], ...] = tuple(
     (re.compile(r"(?<![a-z0-9.,])(?:" + rx + r")(?![a-z0-9])", re.IGNORECASE), size)
     for rx, size in (
-        (r"4k\+?|uhd\+?|2160p|wquxga", (3840, 2160)),
+        # A bare "UHD" is Intel's graphics, in nearly every ad that has one.
+        (r"4k\+?|uhd\+|ultra\s?hd|(?<!intel\s)uhd(?=\s+(?:ekran|displ|panel|rezolu|oled|ips|touch|3840))|2160p|wquxga", (3840, 2160)),
         (r"3[.,]2k", (3200, 2000)),
         (r"3k|2[.,]8k", (2880, 1800)),
         (r"2[.,]5k|wqxga|qhd\+", (2560, 1600)),

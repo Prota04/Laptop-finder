@@ -106,15 +106,17 @@
           </tr>
           <tr>
             <td class="slot-name micro">{{ _("Battery") }}</td>
-            <td>{% if specs.battery_health %}<span class="part">{{ specs.battery_health }}</span>{% else %}<span class="missing">{{ _("Condition not stated") }}</span>{% endif %}
+            <td>{% if specs.battery_health %}<span class="part">{{ specs.battery_health }}</span>{% elif not specs.battery_hours %}<span class="missing">{{ _("Condition not stated") }}</span>{% endif %}
+                {% if specs.battery_hours %}<div class="meta">{{ _('Lasts up to {hours} h, the seller says', hours='%g'|format(specs.battery_hours)) }}</div>{% endif %}
                 {% if facts.battery %}<div class="meta">{{ _('{battery} when new ({source})', battery=facts.battery, source=stored_text(maker.source)) }}</div>{% endif %}</td>
             <td class="slot-score"></td>
           </tr>
-          {% if facts.build or facts.weight %}
+          {% if facts.build or facts.weight or specs.weight_kg %}
           <tr>
             <td class="slot-name micro">{{ _("Build") }}</td>
-            <td><span class="part">{{ facts.build or facts.weight }}</span>
-                <div class="meta">{% if facts.build and facts.weight %}{{ facts.weight }} · {% endif %}{{ stored_text(maker.source) }}</div></td>
+            <td>{% if facts.build or facts.weight %}<span class="part">{{ facts.build or facts.weight }}</span>
+                <div class="meta">{% if facts.build and facts.weight %}{{ facts.weight }} · {% endif %}{{ stored_text(maker.source) }}</div>
+                {%- else %}<span class="part">{{ '%g'|format(specs.weight_kg) }} kg</span>{% endif %}</td>
             <td class="slot-score"></td>
           </tr>
           {% endif %}
@@ -259,6 +261,9 @@
         <tbody>
           <tr><th>{{ _("Location") }}</th><td>{{ listing.location or '—' }}</td></tr>
           <tr><th>{{ _("Posted") }}</th><td>{{ listing.posted_at|local_time if listing.posted_at else '—' }}</td></tr>
+          {% if for_sale_since %}<tr><th>{{ _("For sale since") }}</th><td>{{ for_sale_since }}</td></tr>{% endif %}
+          {% if specs.warranty_months %}<tr><th>{{ _("Warranty") }}</th><td>{{ plural(specs.warranty_months, '{n} month', '{n} months') }}</td></tr>{% endif %}
+          {% if specs.year %}<tr><th>{{ _("Year made") }}</th><td>{{ specs.year }}</td></tr>{% endif %}
           <tr><th>{{ _("First seen") }}</th><td>{{ listing.first_seen_at|local_time }}</td></tr>
           <tr><th>{{ _("Last seen") }}</th><td>{{ listing.last_seen_at|local_time }}</td></tr>
           <tr><th>{{ _("In EUR") }}</th><td class="num" style="text-align:left">{{ '%.0f EUR'|format(listing.total_price_normalized) if listing.total_price_normalized is not none else '—' }}</td></tr>

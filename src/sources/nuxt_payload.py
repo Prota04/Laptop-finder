@@ -28,7 +28,10 @@ import json
 import logging
 import re
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any
+
+from src.models.domain import AD_CREATED_KEY
 
 logger = logging.getLogger(__name__)
 
@@ -138,6 +141,9 @@ def extract_ad_page(html: str | None) -> AdPage | None:
         name, value = item.get("name"), item.get("value")
         if isinstance(name, str) and name.strip() and value not in (None, ""):
             attributes[name.strip()] = str(value).strip()
+    created = article.get("createdAt")
+    if isinstance(created, (int, float)) and not isinstance(created, bool) and created > 0:
+        attributes[AD_CREATED_KEY] = datetime.fromtimestamp(created, timezone.utc).date().isoformat()
     return AdPage(
         attributes,
         _plain_text(article.get("description")),
