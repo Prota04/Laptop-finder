@@ -8,7 +8,7 @@ Synthetic HTML fixtures live in tests/fixtures/olx/.
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -637,6 +637,14 @@ class Market:
             for ad_id, _ in self.ads[(page - 1) * PER_PAGE: page * PER_PAGE]
         }
 
+    def dates(self, *pages: int) -> dict[str, datetime]:
+        """The ads of ``pages`` as stored by a run that read them as they are now."""
+        return {
+            str(ad_id): datetime.fromtimestamp(ts, tz=timezone.utc)
+            for page in pages
+            for ad_id, ts in self.ads[(page - 1) * PER_PAGE: page * PER_PAGE]
+        }
+
     def posted(self, position: int) -> datetime:
         return datetime.fromtimestamp(self.ads[position][1], tz=timezone.utc)
 
@@ -653,10 +661,10 @@ def saved_at(adapter: OlxAdapter, next_page: int, plan: FetchPlan | None = None)
 
 class TestNewestThenOlderPages:
     @pytest.mark.asyncio
-    async def test_stops_at_a_stored_ad_and_continues_the_scan(self, olx_source_config):
+    async def test_stops_at_an_unchanged_stored_ad_and_continues_the_scan(self, olx_source_config):
         market = Market()
         adapter = walker(olx_source_config, market)
-        plan = FetchPlan(known_ids=frozenset(market.ids(2, 3)) | {"1003"},
+        plan = FetchPlan(known_ads=market.dates(2, 3) | {"1003": market.posted(3)},
                          resume=saved_at(adapter, 6))
         result = await adapter.fetch_raw_listings(plan=plan)
         assert market.pages == [1, 6, 7]
@@ -664,6 +672,28 @@ class TestNewestThenOlderPages:
         assert result.resume == saved_at(adapter, 8)
         assert result.completed is True
         assert result.exhausted is False
+
+    @pytest.mark.asyncio
+    async def test_a_renewed_ad_does_not_stop_the_run(self, olx_source_config):
+        # Renewing moved stored ad 1003 up to the end of page 1; page 2 is unread.
+        market = Market()
+        adapter = walker(olx_source_config, market)
+        before = market.posted(3) - timedelta(days=5)
+        plan = FetchPlan(known_ads=market.dates(3, 4) | {"1003": before},
+                         resume=saved_at(adapter, 6))
+        result = await adapter.fetch_raw_listings(plan=plan)
+        assert market.pages == [1, 2, 3, 6, 7]  # page 3 ends with an unchanged ad
+        assert result.resume == saved_at(adapter, 8)
+
+    @pytest.mark.asyncio
+    async def test_only_renewed_ads_on_the_newest_pages(self, olx_source_config):
+        market = Market()
+        adapter = walker(olx_source_config, market, max_pages=2)
+        renewed = {ad: at - timedelta(days=5) for ad, at in market.dates(1, 2).items()}
+        plan = FetchPlan(known_ads=renewed, resume=saved_at(adapter, 7))
+        result = await adapter.fetch_raw_listings(plan=plan)
+        assert market.pages == [1, 2, 3, 4]  # the unread ads continue right after them
+        assert result.resume == saved_at(adapter, 5)
 
     @pytest.mark.asyncio
     async def test_unread_ads_right_after_the_newest_pages_come_first(self, olx_source_config):
@@ -681,7 +711,7 @@ class TestNewestThenOlderPages:
         adapter = walker(olx_source_config, market)
         plan = FetchPlan(
             price_max_bam=2500,
-            known_ids=frozenset(market.ids(1)),
+            known_ads=market.dates(1),
             resume=saved_at(adapter, 6),  # saved before the budget narrowed the search
         )
         result = await adapter.fetch_raw_listings(plan=plan)
@@ -692,7 +722,7 @@ class TestNewestThenOlderPages:
     async def test_position_past_the_last_page_starts_over(self, olx_source_config):
         market = Market()
         adapter = walker(olx_source_config, market)
-        plan = FetchPlan(known_ids=frozenset(market.ids(1)), resume=saved_at(adapter, 15))
+        plan = FetchPlan(known_ads=market.dates(1), resume=saved_at(adapter, 15))
         await adapter.fetch_raw_listings(plan=plan)
         assert market.pages == [1, 2, 3]
 
@@ -700,7 +730,7 @@ class TestNewestThenOlderPages:
     async def test_scan_starts_over_after_the_last_page(self, olx_source_config):
         market = Market()  # 10 pages
         adapter = walker(olx_source_config, market, older=3)
-        plan = FetchPlan(known_ids=frozenset(market.ids(1)), resume=saved_at(adapter, 9))
+        plan = FetchPlan(known_ads=market.dates(1), resume=saved_at(adapter, 9))
         result = await adapter.fetch_raw_listings(plan=plan)
         assert market.pages == [1, 9, 10]
         assert result.resume == saved_at(adapter, 2)
@@ -709,7 +739,7 @@ class TestNewestThenOlderPages:
     async def test_scan_starts_over_after_the_last_page_olx_serves(self, olx_source_config):
         market = Market(serves_up_to=6)  # 10 pages exist, OLX shows 6
         adapter = walker(olx_source_config, market, older=3)
-        plan = FetchPlan(known_ids=frozenset(market.ids(1)), resume=saved_at(adapter, 6))
+        plan = FetchPlan(known_ads=market.dates(1), resume=saved_at(adapter, 6))
         result = await adapter.fetch_raw_listings(plan=plan)
         assert market.pages == [1, 6, 7]
         assert {r.listing_id for r in result.listings} == market.ids(1, 6)
@@ -731,7 +761,7 @@ class TestNewestThenOlderPages:
         market = Market()
         adapter = walker(olx_source_config, market, older=3)
         plan = FetchPlan(
-            known_ids=frozenset(market.ids(1)),
+            known_ads=market.dates(1),
             posted_after=market.posted(18),  # page 5 ends with older ads
             resume=saved_at(adapter, 4),
         )
@@ -753,7 +783,7 @@ class TestNewestThenOlderPages:
     async def test_block_in_the_scan_keeps_its_place(self, olx_source_config):
         market = Market(block_page=7)
         adapter = walker(olx_source_config, market)
-        plan = FetchPlan(known_ids=frozenset(market.ids(1)), resume=saved_at(adapter, 6))
+        plan = FetchPlan(known_ads=market.dates(1), resume=saved_at(adapter, 6))
         result = await adapter.fetch_raw_listings(plan=plan)
         assert result.blocked is True
         assert 8 not in market.pages
@@ -772,7 +802,7 @@ class TestNewestThenOlderPages:
     async def test_no_older_pages_when_the_scan_is_off(self, olx_source_config):
         market = Market()
         adapter = walker(olx_source_config, market, older=0)
-        result = await adapter.fetch_raw_listings(plan=FetchPlan(known_ids=frozenset(market.ids(1))))
+        result = await adapter.fetch_raw_listings(plan=FetchPlan(known_ads=market.dates(1)))
         assert market.pages == [1]
         assert result.resume is None
 
@@ -824,7 +854,7 @@ class TestScanLimitedToPlaces:
     async def test_only_the_scan_asks_for_the_places(self, olx_source_config):
         country, places, asked, answer = self.markets()
         adapter = walker(olx_source_config, answer)
-        plan = FetchPlan(price_max_bam=2500, city_ids=self.PLACES, known_ids=frozenset(country.ids(1)))
+        plan = FetchPlan(price_max_bam=2500, city_ids=self.PLACES, known_ads=country.dates(1))
         result = await adapter.fetch_raw_listings(plan=plan)
         assert (country.pages, places.pages) == ([1], [1, 2])
         assert asked == [None, "37,95", "37,95"]
@@ -840,7 +870,7 @@ class TestScanLimitedToPlaces:
         # Nothing else reads the places' first page, so the scan has to.
         country, places, _, answer = self.markets()  # the places have 3 pages
         adapter = walker(olx_source_config, answer)
-        plan = FetchPlan(city_ids=self.PLACES, known_ids=frozenset(country.ids(1)))
+        plan = FetchPlan(city_ids=self.PLACES, known_ads=country.dates(1))
         plan = replace(plan, resume=self.at(adapter, plan, 3))
         result = await adapter.fetch_raw_listings(plan=plan)
         assert (country.pages, places.pages) == ([1], [3])
@@ -852,7 +882,7 @@ class TestScanLimitedToPlaces:
         country, places, _, answer = self.markets()
         adapter = walker(olx_source_config, answer)
         other = FetchPlan(city_ids=saved_for)
-        plan = FetchPlan(city_ids=self.PLACES, known_ids=frozenset(country.ids(1)),
+        plan = FetchPlan(city_ids=self.PLACES, known_ads=country.dates(1),
                          resume=self.at(adapter, other, 3))
         await adapter.fetch_raw_listings(plan=plan)
         assert places.pages == [1, 2]
@@ -879,7 +909,7 @@ class TestScanLimitedToPlaces:
     async def test_places_with_no_laptops_for_sale(self, olx_source_config):
         country, places, _, answer = self.markets(local=0)
         adapter = walker(olx_source_config, answer)
-        plan = FetchPlan(city_ids=self.PLACES, known_ids=frozenset(country.ids(1)))
+        plan = FetchPlan(city_ids=self.PLACES, known_ads=country.dates(1))
         result = await adapter.fetch_raw_listings(plan=plan)
         assert places.pages == [1]
         assert {r.listing_id for r in result.listings} == country.ids(1)

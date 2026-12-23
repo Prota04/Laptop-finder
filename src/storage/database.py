@@ -745,14 +745,14 @@ class Storage:
                 "SELECT COUNT(*) FROM listings WHERE is_active = 1"
             ).fetchone()[0]
 
-    def listing_ids(self, source: str) -> set[str]:
-        """Ids of every listing ever stored from ``source``, active or not."""
+    def listing_dates(self, source: str) -> dict[str, datetime | None]:
+        """Id → ``posted_at`` of every listing ever stored from ``source``, active or not."""
         conn = self._require_conn()
         with self._lock:
             return {
-                row[0]
+                row[0]: datetime.fromisoformat(row[1]) if row[1] else None
                 for row in conn.execute(
-                    "SELECT listing_id FROM listings WHERE source = ?", (source,)
+                    "SELECT listing_id, posted_at FROM listings WHERE source = ?", (source,)
                 )
             }
 

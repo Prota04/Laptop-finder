@@ -697,8 +697,8 @@ class PipelineScheduler:
 
         The active profiles' combined budget and age limit (a limit applies
         only if every active profile has one), the only cities ads may be
-        from, the ids already stored and where the previous run's scan of
-        older pages stopped.
+        from, the ads already stored with their dates and where the previous
+        run's scan of older pages stopped.
         """
         filters = [p.filters for p in self.config.active_profiles]
 
@@ -714,17 +714,17 @@ class PipelineScheduler:
                 None if oldest_hours is None
                 else self._now_fn() - timedelta(hours=oldest_hours)
             ),
-            known_ids=frozenset(self._stored_ids(sc.name)),
+            known_ads=self._stored_ads(sc.name),
             resume=self._scan_position(sc.name),
             on_page=self._step_done,
         )
 
-    def _stored_ids(self, source: str) -> set[str]:
+    def _stored_ads(self, source: str) -> dict[str, datetime | None]:
         try:
-            return {str(i) for i in self.storage.listing_ids(source)}
+            return self.storage.listing_dates(source)
         except Exception as exc:  # the fetch can do without
-            log.warning("stored listing ids for %s unavailable: %s", source, exc)
-            return set()
+            log.warning("stored listing dates for %s unavailable: %s", source, exc)
+            return {}
 
     def _scan_position(self, source: str) -> dict[str, Any] | None:
         try:
