@@ -206,8 +206,8 @@ a search, so the price range has to keep the search small enough. In December 20
 240 hours old around page 36, and page 50 was about three weeks back. So the
 scan reads all of a 240-hour window again about every 3 hours. That keeps
 prices and "still listed" up to date. Ads outside every active profile's price
-range or age limit, or outside your places in `strict` mode, are no longer read
-again, so they are marked expired a week after they were last seen. The scan
+range or age limit, or outside your places in `strict` mode, are no longer in the
+scan, so their own page is asked instead (see **Ad pages** above). The scan
 position is kept in the database, so `--run-now` runs continue it too.
 
 A check reads the pages of new ads before scoring, since an ad is alerted as

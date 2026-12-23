@@ -474,6 +474,64 @@ class TestNewerCpuNames:
         assert sn.integrated_gpu(sn.normalize_cpu("A18 Pro")).canonical == "Apple A18 Pro GPU"
 
 
+class TestNamesReadAsAnotherCpu:
+    """Names in December 2026 ads that were read as a different processor, or
+    as a family only although the ad gives the number."""
+
+    @pytest.mark.parametrize(
+        ("text", "expected", "model"),
+        [
+            # the plain Core 5 205H, whose number does not end in 0
+            ("Lenovo LOQ 15IRH11E Core 5 205H/16GB", "Intel Core 5 205H", "205H"),
+            ("Model procesora: Intel Core 5-205H", "Intel Core 5 205H", "205H"),
+            # a shop's code (i5, 12 GB, 256 GB) behind the ASUS model number
+            ("Laptop ASUS VivoBook 14 X1404VA-I512256", "Intel Core i5 13th Gen", None),
+            ("ASUS VivoBook 15 X1504ZA-I38128", "Intel Core i3 12th Gen", None),
+            ("ASUS VivoBook X1404VA-I38128 14\" 1920x1080 , Core i3-1315U 8GB", "Intel Core i3-1315U", "1315U"),
+            # Intel's Core m, not Apple's M5
+            ("HP X2 1012-G1 Core m5-6y54, bolji od Apple tableta", "Intel Core m5-6Y54", "6Y54"),
+            ("MacBook 12 Core m3-7Y32 8GB", "Intel Core m3-7Y32", "7Y32"),
+            ("Apple MacBook 12\" Core m3 8GB", "Intel Core m3", None),
+            ("Apple MacBook Air 8-core M3 16GB", "Apple M3", "M3"),
+            ("Apple MacBook Air 10 core M5 16GB", "Apple M5", "M5"),
+            # the number of the graphics card
+            ("Laptop ASUS TUF Gaming A17 Ryzen 7 4060", "AMD Ryzen 7", None),
+            ("ASUS TUF Ryzen 7 4060 AMD Ryzen 7 7735HS", "AMD Ryzen 7 7735HS", "7735HS"),
+            # names without a letter, or with the words swapped or left out
+            ("HP OmniBook 3 16 AMD Ryzen 3 30 2.4 GHz 8GB", "AMD Ryzen 3 30", "30"),
+            ("Lenovo IdeaPad Slim 3 15.6\" Ryzen 5 40 82XQ01RFHV", "AMD Ryzen 5 40", "40"),
+            ("ASUS Vivobook S14 M3407KA R5 AI 330 4C/8T 16GB", "AMD Ryzen AI 5 330", "330"),
+            ("Laptop Asus Vivobook S14 14 OLED R5 330 16GB 1TB", "AMD Ryzen AI 5 330", "330"),
+            ("ASUS VivoBook S M3407KA 14\"/AI 7 350/16GB/1TB", "AMD Ryzen AI 7 350", "350"),
+            ("HP ProBook Ryzen 5 AI 340 16GB", "AMD Ryzen AI 5 340", "340"),
+            ("Ryzen AI 9 370 32GB", "AMD Ryzen AI 9 HX 370", "HX 370"),
+            ("Acer Nitro V16 AI R9-365 2.0/5.0GHz 16GB", "AMD Ryzen AI 9 365", "365"),
+            ("HP EliteBook 6G1ah16 R5-220, C17VETC#BED", "AMD Ryzen 5 220", "220"),
+            ("HP 200 G2a 16GB512GB Ryzen 5 220,16GB RAM", "AMD Ryzen 5 220", "220"),
+            ("HP OmniBook 5 16\", AMD Ryzen AI 7 16GB DDR5", "AMD Ryzen AI 7", None),
+            ("ASUS Vivobook 15 15 6 FHD 60Hz IC5 320 6C 6T 8GB", "Intel Core 5 320", "320"),
+            ("NOT HP PB4G1iR 16 7 150U C87TFET", "Intel Core 7 150U", "150U"),
+            ("Microsoft Surface 7 Snapdragon Elite", "Qualcomm Snapdragon X Elite", None),
+            ("HP OmniBook 3 16-ct0225ngx Snapdragon C1 8GB", "Qualcomm Snapdragon C1", None),
+        ],
+    )
+    def test_names(self, text, expected, model):
+        cpu = sn.normalize_cpu(text)
+        assert (cpu.canonical, cpu.model) == (expected, model)
+
+    @pytest.mark.parametrize(
+        ("text", "family"),
+        [
+            ("Dell Latitude i5 R5 330 2GB", "Intel Core i5"),  # a Radeon R5 beside an Intel
+            ("Dell Latitude E5570, i5 6300u, amd r7 360 2gb", "Intel Core i5"),
+            ("AMD Radeon R7 350 2GB", None),
+            ("Ryzen 5 40 W punjač", "AMD Ryzen 5"),
+        ],
+    )
+    def test_radeon_cards_are_not_processors(self, text, family):
+        assert sn.normalize_cpu(text).family == family
+
+
 class TestShorthandAndNSeries:
     """Names in December 2026 ads that were read as no CPU, or a family only:
     Intel's N-series without "Intel", and Core numbers after "IC5", "C5", "i5"
