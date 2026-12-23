@@ -413,6 +413,13 @@ async def test_settings_general_save(tmp_path, storage, base_config_dict, write_
         assert r.status_code == 303
         assert app.state.config.check_interval_minutes == 25
         assert app.state.config.notification.minimum_score == 80.0
+        assert app.state.config.notification.alert_best_percent == 5.0  # not in the form sent: kept
+        for sent, kept in (("8", 8.0), ("", 0.0)):
+            form_data["alert_best_percent"] = sent
+            r = await c.post("/settings/general", data=form_data, follow_redirects=False)
+            assert r.status_code == 303
+            assert app.state.config.notification.alert_best_percent == kept
+        assert "Announce the Best" in (await c.get("/settings/general")).text
 
 
 # --------------------------------------------------------------------------- #
@@ -1158,7 +1165,18 @@ async def test_dashboard_counts_deals_at_alert_level(client, storage):
     _second_deal(storage, score=60.0)
     r = await client.get("/")
     assert "At alert level" in r.text
-    assert "Recent runs" in r.text and "Score ≥ 75" in r.text
+    assert "Recent runs" in r.text and "The best 5% of each profile" in r.text
+
+
+@pytest.mark.asyncio
+async def test_a_deal_is_marked_by_its_own_profiles_alert_score(client, app, storage, config):
+    (best,) = storage.current_final_scores(PROFILE)
+    for own, marked in ((best + 1, False), (best, True)):
+        profile = config.profiles[0].model_copy(update={"notify_min_score": own})
+        app.state.config = config.model_copy(update={"profiles": [profile, *config.profiles[1:]]})
+        pages = [(await client.get(path)).text for path in ("/", "/deals", "/deals/olx_ba/L1")]
+        assert ["score-deal" in page for page in pages] == [marked] * 3
+        assert f"{own:.4g}" in (await client.get("/profiles")).text
 
 
 # --------------------------------------------------------------------------- #

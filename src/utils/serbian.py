@@ -108,6 +108,11 @@ TEXTS: dict[str, str] = {
     "Active listings": "Aktivni oglasi",
     "At alert level": "Za obavještenje",
     "Score ≥ {score}": "Ocjena ≥ {score}",
+    "The best {percent}% of each profile": "Najboljih {percent}% svakog profila",
+    "Announce the best": "Javlja najboljih",
+    "Announce the Best (% of a profile's ads)": "Javi najboljih (% oglasa profila)",
+    "Each profile announces its own best ads, so an alert means as much in one as in another. The minimum score counts for profiles with fewer than {n} scored ads, or for all when the share is 0. A profile's own alert score comes first.":
+        "Svaki profil javlja svoje najbolje oglase, pa obavještenje u svakom znači isto. Minimalna ocjena važi za profile s manje od {n} ocijenjenih oglasa, ili za sve kad je udio 0. Prednost ima ocjena postavljena u samom profilu.",
     "Search profiles": "Profili pretrage",
     "Active: {names}": "Aktivni: {names}",
     "Last successful run": "Zadnja uspješna provjera",

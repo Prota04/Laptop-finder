@@ -32,7 +32,7 @@
     <table class="kv">
       <tbody>
         <tr><th>{{ _("Best deal means") }}</th><td>{{ _(mode_labels.get(p.mode, p.mode)) if p.mode else '—' }}</td></tr>
-        <tr><th>{{ _("Alert from score") }}</th><td class="num" style="text-align:left">{{ '%g'|format(p.notify_min_score) if p.notify_min_score is not none else _('As in general settings') }}</td></tr>
+        <tr><th>{{ _("Alert from score") }}</th><td class="num" style="text-align:left">{{ '%.4g'|format(p.alert_score) }}{% if not p.own_alert_score %} <span class="meta">{{ _('As in general settings') }}</span>{% endif %}</td></tr>
         <tr><th>{{ _("Must have") }}</th><td>
           {% set parts = filter_summary(p.filters) %}
           {% if parts %}<div class="chips">{% for x in parts %}<span class="chip">{{ x }}</span>{% endfor %}</div>{% else %}<span class="muted">{{ _("No filters") }}</span>{% endif %}

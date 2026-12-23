@@ -41,6 +41,7 @@ async def settings_page(request: Request):
             "location": location_text(config.location) or _("All of Bosnia and Herzegovina (location ignored)"),
             "notification": {
                 "enabled": n.enabled,
+                "alert_best_percent": n.alert_best_percent,
                 "minimum_score": n.minimum_score,
                 "minimum_cpu_score": n.minimum_cpu_score,
                 "minimum_gpu_score": n.minimum_gpu_score,

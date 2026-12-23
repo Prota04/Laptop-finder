@@ -32,7 +32,7 @@
   <div class="kpi">
     <div class="micro">{{ _("At alert level") }}</div>
     <div class="value">{{ alert_level }}</div>
-    <div class="meta">{{ _("Score ≥ {score}", score='%g'|format(alert_score)) }}</div>
+    <div class="meta">{% if best_percent %}{{ _("The best {percent}% of each profile", percent='%g'|format(best_percent)) }}{% else %}{{ _("Score ≥ {score}", score='%g'|format(minimum_score)) }}{% endif %}</div>
   </div>
   <div class="kpi">
     <div class="micro">{{ _("Search profiles") }}</div>
@@ -66,7 +66,7 @@
         </tr>
       </thead>
       <tbody>
-        {% for d in top_deals %}{{ deal_row(d, full_trust, alert_score, explain=true) }}{% endfor %}
+        {% for d in top_deals %}{{ deal_row(d, full_trust, alert_scores.get(d.profile_name, minimum_score), explain=true) }}{% endfor %}
       </tbody>
     </table>
   </div>

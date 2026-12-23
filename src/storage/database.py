@@ -959,6 +959,17 @@ class Storage:
         except sqlite3.Error as exc:
             raise StorageError(f"save_score({result.listing_id}) failed: {exc}") from exc
 
+    def current_final_scores(self, profile_name: str) -> list[float]:
+        """The scores of a profile's ads still for sale, best first."""
+        conn = self._require_conn()
+        with self._lock:
+            return [row[0] for row in conn.execute(
+                "SELECT s.final_score FROM scores s "
+                "JOIN listings l ON l.source = s.source AND l.listing_id = s.listing_id "
+                "WHERE s.profile_name = ? AND s.is_current = 1 AND l.is_active = 1 "
+                "ORDER BY s.final_score DESC", (profile_name,)
+            )]
+
     def retire_scores(self, profile_name: str, keys: Iterable[tuple[str, str]]) -> None:
         """Keep the scores of these (source, listing_id) as history only.
 

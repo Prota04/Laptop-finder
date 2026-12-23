@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Request
 
+from src.services.alert_threshold import alert_scores
 from src.web.deal_queries import count_held_alerts, count_notifications_recent, fetch_deals
-from src.web.presenters import alert_score, full_trust, last_runs, monitor_status
+from src.web.presenters import full_trust, last_runs, minimum_score, monitor_status
 
 router = APIRouter()
 
@@ -26,8 +27,12 @@ async def dashboard_home(request: Request):
     recent_notifications = count_notifications_recent(storage)
     held_alerts = count_held_alerts(storage)
     top_deals = fetch_deals(storage, sort_by="score", order="desc", limit=8)
-    threshold = alert_score(config)
-    alert_level = len(fetch_deals(storage, min_score=threshold, limit=None))
+    thresholds = alert_scores(config, storage)
+    at_alert_level = {
+        (d["source"], d["listing_id"])
+        for name, score in thresholds.items()
+        for d in fetch_deals(storage, profile_name=name, min_score=score, limit=None)
+    }
     try:
         recent_runs = storage.recent_runs(limit=5)
     except Exception:
@@ -48,9 +53,11 @@ async def dashboard_home(request: Request):
             "recent_notifications": recent_notifications,
             "held_alerts": held_alerts,
             "top_deals": top_deals,
-            "alert_level": alert_level,
+            "alert_level": len(at_alert_level),
             "recent_runs": recent_runs,
-            "alert_score": threshold,
+            "best_percent": config.notification.alert_best_percent if config is not None else 0,
+            "alert_scores": thresholds,
+            "minimum_score": minimum_score(config),
             "full_trust": full_trust(config),
             "format_price": request.app.state.format_price,
         },

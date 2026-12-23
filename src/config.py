@@ -395,6 +395,9 @@ class NotificationConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     enabled: bool = True
+    #: Each profile announces this share (%) of its ads, the best ones; 0
+    #: announces every ad from ``minimum_score``, whatever the profile.
+    alert_best_percent: float = Field(default=5.0, ge=0, le=100)
     minimum_score: float = Field(default=75.0, ge=0, le=100)
     minimum_cpu_score: float | None = Field(default=None, ge=0)
     minimum_gpu_score: float | None = Field(default=None, ge=0)

@@ -14,13 +14,14 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 
 from src.config import LocationConfig
 from src.models.domain import AD_CREATED_KEY
+from src.services.alert_threshold import alert_scores
 from src.utils.i18n import _
 from src.web.catalog import AGES, CatalogQuery, build_catalog
 from src.web.deal_queries import fetch_profile_names, humanize_age, parse_specs, shown_condition, storage_size
 from src.web.presenters import (
-    alert_score,
     check_running,
     full_trust,
+    minimum_score,
     hardware_score,
     location_text,
     price_chart,
@@ -147,7 +148,8 @@ def _deals_response(
             "chips": _chips(q, params, catalog["facets"]),
             "more_url": query_url("/deals", params, limit=min(limit + 100, 500)) if catalog["total"] > limit and limit < 500 else None,
             "full_trust": trust,
-            "alert_score": alert_score(config),
+            "alert_scores": alert_scores(config, storage),
+            "minimum_score": minimum_score(config),
             "format_price": request.app.state.format_price,
             "location": location_picker_form(location_form or {}, config),
             "location_errors": location_errors or [],
@@ -405,7 +407,8 @@ async def deal_detail_page(request: Request, source: str, listing_id: str):
             "highest_price": highest,
             "age_display": humanize_age(listing.get("posted_at") or listing.get("first_seen_at")),
             "full_trust": full_trust(config),
-            "alert_score": alert_score(config),
+            "alert_scores": alert_scores(config, storage),
+            "minimum_score": minimum_score(config),
             "format_price": request.app.state.format_price,
         },
     )

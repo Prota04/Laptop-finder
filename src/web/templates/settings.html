@@ -33,6 +33,7 @@
     <div class="panel-head"><h2 id="notify-h">{{ _("Notification thresholds") }}</h2><a href="/settings/general" class="meta">{{ _("Edit") }}</a></div>
     <table class="kv"><tbody>
       <tr><th>{{ _("Enabled") }}</th><td>{{ yes_no(summary.notification.enabled) }}</td></tr>
+      <tr><th>{{ _("Announce the best") }}</th><td class="num" style="text-align:left">{{ '%g%%'|format(summary.notification.alert_best_percent) if summary.notification.alert_best_percent else '—' }}</td></tr>
       <tr><th>{{ _("Minimum score") }}</th><td class="num" style="text-align:left">{{ summary.notification.minimum_score }}</td></tr>
       <tr><th>{{ _("Min CPU / GPU benchmark") }}</th><td class="num" style="text-align:left">{{ summary.notification.minimum_cpu_score if summary.notification.minimum_cpu_score is not none else '—' }} / {{ summary.notification.minimum_gpu_score if summary.notification.minimum_gpu_score is not none else '—' }}</td></tr>
       <tr><th>{{ _("Only new listings") }}</th><td>{{ yes_no(summary.notification.notify_only_new_listings) }}</td></tr>

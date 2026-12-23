@@ -26,6 +26,7 @@ from src.config import (
     save_config,
 )
 from src.services import digest
+from src.services.alert_threshold import MIN_ADS
 from src.services.profile_presets import get_preset, tailored, unique_name
 from src.utils import i18n
 from src.utils.i18n import _
@@ -515,6 +516,7 @@ async def general_settings_form(request: Request):
         form_data = {
             "language": config.language,
             "check_interval_minutes": config.check_interval_minutes,
+            "alert_best_percent": config.notification.alert_best_percent,
             "minimum_score": config.notification.minimum_score,
             "max_notifications_per_run": config.notification.max_notifications_per_run,
             "min_price_drop_percent": config.notification.min_price_drop_percent,
@@ -542,6 +544,7 @@ def _general_page(
         "settings_general.html",
         {
             "form_data": form_data,
+            "min_ads": MIN_ADS,
             "errors": errors or [],
             "flash": flash,
             "languages": i18n.LANGUAGES,
@@ -592,6 +595,8 @@ async def general_settings_save(request: Request):
             val = _parse_number(form, fld, cast, errors)
             if val is not None:
                 notif_updates[fld] = val
+    if "alert_best_percent" in form:  # empty: the minimum score for every profile
+        notif_updates["alert_best_percent"] = _parse_number(form, "alert_best_percent", float, errors) or 0.0
     if "digest_frequency" in form:
         notif_updates["digest"] = {
             **config.notification.digest.model_dump(),

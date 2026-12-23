@@ -145,7 +145,7 @@
     <section class="panel" aria-labelledby="score-h-{{ loop.index }}">
       <div class="panel-head">
         <h2 id="score-h-{{ loop.index }}">{{ _('Score for {profile}', profile=s.profile_name) }}</h2>
-        <span><span class="score{{ ' score-deal' if s.final_score >= alert_score else '' }}">{{ '%.1f'|format(s.final_score) }}</span>
+        <span><span class="score{{ ' score-deal' if s.final_score >= alert_scores.get(s.profile_name, minimum_score) else '' }}">{{ '%.1f'|format(s.final_score) }}</span>
           <span class="meta">/ 100</span> {{ score_range(s) }}</span>
       </div>
       {% if s.notes %}
@@ -258,7 +258,7 @@
       {% endif %}
       {% if best %}
       <div class="meta" style="margin-top:6px">
-        {{ _("Score") }} <span class="score{{ ' score-deal' if best.final_score >= alert_score else '' }}">{{ '%.1f'|format(best.final_score) }}</span> {{ score_range(best) }}
+        {{ _("Score") }} <span class="score{{ ' score-deal' if best.final_score >= alert_scores.get(best.profile_name, minimum_score) else '' }}">{{ '%.1f'|format(best.final_score) }}</span> {{ score_range(best) }}
         {{ _('for {profile}', profile=best.profile_name) }}
       </div>
       {% endif %}

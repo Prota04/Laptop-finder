@@ -493,6 +493,17 @@ def _price_reasons(result) -> dict[str, str]:
 
 
 @pytest.mark.asyncio
+async def test_only_a_profiles_best_ads_are_announced(base_config_dict, db):
+    """A share of its ads, so the bar is as high in every profile."""
+    cfg = make_app_cfg(base_config_dict, notification={
+        "minimum_score": 0.0, "alert_best_percent": 5.0, "max_notifications_per_run": 100})
+    notifier = RecordingNotifier()
+    ads = [make_raw_listing(f"L{i}", f"ThinkPad T480 i5-8250U 16GB broj {i}", 600 + i) for i in range(60)]
+    await sqlite_scheduler(cfg, db, ads, notifier=notifier).run_once()
+    assert [c.listing.listing_id for c in notifier.sent] == ["L0", "L1", "L2"]
+
+
+@pytest.mark.asyncio
 async def test_a_check_judges_prices_against_its_own_ads(base_config_dict, monkeypatch, db):
     from tests.unit.test_market_price import FixedMarket
 

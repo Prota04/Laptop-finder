@@ -69,6 +69,7 @@ from ..utils.formatters import format_deal_digest
 from ..utils.rate_limit import BlockedError, RateLimitExceeded
 from . import digest
 from .listing_parser import ListingParser, ParseError, ParseResult, parser_version
+from .alert_threshold import alert_score
 from .catalog_check import check_against_maker, maker_specs
 from .laptop_models import laptop_models
 from .model_inference import ModelEvidence, borrow_hardware
@@ -430,6 +431,9 @@ class PipelineScheduler:
         # their own (see :meth:`_page_budget`).
         self._page_budgets: dict[tuple[str, bool], _PageBudget] = {}
         self._catalog_asked = 0
+        #: Each profile's alert score, worked out once per check and again once
+        #: its ads are scored.
+        self._thresholds: dict[str, float] = {}
         #: Each source's rate limiter, so that the next adapter keeps its pace.
         self._limiters: dict[str, Any] = {}
         #: Older ads whose pages the last check left to be read before the
@@ -459,6 +463,7 @@ class PipelineScheduler:
         i18n.use(config.language)
         interval_changed = config.check_interval_minutes != self.config.check_interval_minutes
         self.config = config
+        self._thresholds.clear()
         self.parser = ListingParser(config)
         apply = getattr(self.notifier, "update_config", None)
         if callable(apply):
@@ -609,6 +614,7 @@ class PipelineScheduler:
         self.progress = RunProgress(result.run_id, result.started_at, self._progress_plan())
         self._adapters, self._page_budgets, self._catalog_asked = {}, {}, 0
         self._waiting_pages = {}
+        self._thresholds.clear()
         result.warnings, self._between_checks = self._between_checks, []
         log.info("run %s started (dry_run=%s)", result.run_id, dry_run)
         try:
@@ -1609,6 +1615,7 @@ class PipelineScheduler:
             r.scored_count += sr.scored_count
             r.excluded_count += sr.excluded_count
             self._save_score_history(r, sr, profile, provider)
+        self._thresholds.clear()
 
     def _market_prices(
         self, r: RunResult, listings: Sequence[Listing], provider: Any
@@ -1741,7 +1748,7 @@ class PipelineScheduler:
                 event = "price_drop"
                 reason = (
                     f"price dropped {pct:.1f}% (was ~{old_eur:.0f} EUR); score "
-                    f"{sl.final_score:.1f} >= {threshold:.0f}"
+                    f"{sl.final_score:.1f} >= {threshold:.1f}"
                 )
             elif key in new_keys or key in owed_new or not cfg.notify_only_new_listings:
                 if self._already_notified(sl.listing):
@@ -1751,7 +1758,7 @@ class PipelineScheduler:
                 is_new = key in new_keys or key in owed_new
                 reason = (
                     f"{'new listing' if is_new else 'listing'} above score threshold "
-                    f"({sl.final_score:.1f} >= {threshold:.0f})"
+                    f"({sl.final_score:.1f} >= {threshold:.1f})"
                 )
             else:
                 continue
@@ -1977,9 +1984,9 @@ class PipelineScheduler:
     # -- notification rules (PRD §13, §16) ------------------------------------ #
 
     def _notify_threshold(self, profile_name: str) -> float:
-        profile = self.config.get_profile(profile_name)
-        own = profile.notify_min_score if profile is not None else None
-        return own if own is not None else self.config.notification.minimum_score
+        if profile_name not in self._thresholds:
+            self._thresholds[profile_name] = alert_score(self.config, self.storage, profile_name)
+        return self._thresholds[profile_name]
 
     def _hardware_is_fast_enough(self, sl: ScoredListing) -> bool:
         cfg = self.config.notification

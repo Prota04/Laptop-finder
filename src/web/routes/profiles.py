@@ -11,6 +11,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse
 from pydantic import ValidationError
 
+from src.services.alert_threshold import alert_scores
 from src.utils.i18n import _
 from src.web.routes.settings_editor import (
     _extract_form_data,
@@ -28,6 +29,7 @@ _PAGE = "/profiles"
 @router.get("/profiles")
 async def profiles_page(request: Request):
     config = request.app.state.config
+    thresholds = alert_scores(config, request.app.state.storage)
     profiles = []
     if config is not None:
         for p in config.profiles:
@@ -37,7 +39,8 @@ async def profiles_page(request: Request):
                     "name": p.name,
                     "active": p.active,
                     "description": p.description,
-                    "notify_min_score": p.notify_min_score,
+                    "alert_score": thresholds[p.name],
+                    "own_alert_score": p.notify_min_score is not None,
                     "mode": p.mode,
                     "weights": {k: round(v, 1) for k, v in p.weights.items()},
                     "filters": filters,

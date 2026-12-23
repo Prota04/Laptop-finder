@@ -19,7 +19,7 @@ from src.utils.i18n import _, number, plural, sentences, stored_text
 from src.utils.places import CITIES, find_place, location_tree, selection_label
 
 __all__ = [
-    "alert_score",
+    "minimum_score",
     "check_status",
     "component_label",
     "full_trust",
@@ -244,8 +244,8 @@ def full_trust(config: Any) -> float:
     return float(getattr(getattr(config, "scoring", None), "full_trust_confidence", 0.6))
 
 
-def alert_score(config: Any) -> float:
-    """The score from which a listing is worth an alert (notification.minimum_score)."""
+def minimum_score(config: Any) -> float:
+    """The alert score of a profile the settings no longer have."""
     return float(getattr(getattr(config, "notification", None), "minimum_score", 75.0))
 
 

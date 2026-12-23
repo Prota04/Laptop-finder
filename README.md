@@ -668,6 +668,7 @@ refreshed, a test names the new laptop CPUs the table still lacks.
 {
   "notification": {
     "enabled": true,
+    "alert_best_percent": 5,
     "minimum_score": 75,
     "notify_only_new_listings": true,
     "notify_price_drops": true,
@@ -687,8 +688,14 @@ refreshed, a test names the new laptop CPUs the table still lacks.
 Alerts and the digest go to the console: the terminal the app runs in, and
 the log file (`logs/app.log`).
 
-Each profile can set its own `notify_min_score`; otherwise `minimum_score`
-applies. `batch_notifications: true` sends one summary per run instead of one
+**Which ads are announced.** Each profile announces its best
+`alert_best_percent` of ads (5 by default): its alert score is the one they
+reach, worked out from its current scores (`src/services/alert_threshold.py`).
+One fixed score does not mean the same everywhere: in December 2026, 70 let
+through 394 of Programming's 901 ads and none of Student Basic's 189; the best 5%
+are 46 and 10, from 85.2 and 64.9. A profile's own `notify_min_score` counts
+above that. `minimum_score` applies to profiles with fewer than 40 scored ads,
+or to all of them with `alert_best_percent` at 0. `batch_notifications: true` sends one summary per run instead of one
 message per deal.
 
 An ad is announced once, under the profile it suits best. It is not announced
