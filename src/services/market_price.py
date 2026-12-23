@@ -43,6 +43,7 @@ from dataclasses import dataclass
 from typing import Iterable, NamedTuple
 
 from src.models.domain import Listing
+from src.services.family_cpu import CpuGuess, FamilyCpus
 
 __all__ = [
     "MIN_ADS",
@@ -175,6 +176,12 @@ class MarketPrices:
     gpu_default: float
     ram_default_gb: float
     storage_default_gb: float
+    #: Which CPUs the ads name in full, to score the ones named only by family.
+    families: FamilyCpus | None = None
+
+    def guess_cpu(self, listing: Listing, price_eur: float | None) -> CpuGuess | None:
+        """The score of a CPU the ad names only by family, from similar ads."""
+        return self.families.guess(listing, price_eur) if self.families is not None else None
 
     @classmethod
     def fit(cls, samples: Iterable[Sample]) -> MarketPrices | None:

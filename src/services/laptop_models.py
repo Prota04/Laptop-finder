@@ -21,7 +21,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-__all__ = ["LaptopModel", "laptop_models"]
+__all__ = ["LaptopModel", "brand_of", "laptop_models"]
 
 
 @dataclass(frozen=True)
@@ -200,6 +200,11 @@ def _apple(title: str, text: str) -> list[LaptopModel]:
 
 
 _BY_BRAND = {"hp": _hp, "lenovo": _lenovo, "asus": _asus, "acer": _acer, "dell": _dell, "apple": _apple}
+
+
+def brand_of(title: str) -> str | None:
+    """The laptop's maker as the title names it, by name or by series."""
+    return next((brand for brand, pattern in _BRANDS.items() if pattern.search(title)), None)
 
 
 def laptop_models(title: str, description: str | None = None) -> list[LaptopModel]:

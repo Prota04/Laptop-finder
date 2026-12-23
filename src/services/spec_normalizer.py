@@ -120,7 +120,7 @@ _YEAR = r"(?!(?:19[89]|20[012])\d(?![a-z0-9]))"
 
 _CORE_I_RE = re.compile(
     r"(?<![a-z0-9])(?:core[\s\-]*)?i\s?-?([3579])[\s\-]*(?:procesor[\s\-]*)?" + _YEAR +
-    r"(?:(\d{4,5})(?:\s?(g[1-7])(?![a-z0-9])|\s?([a-z]{1,2}\d?)(?![a-z0-9]))?|(\d{3})\s?(u?m|lm|qm|xm|e)(?![a-z]))"
+    r"(?:(\d{4,5})(?:\s?(g[1-7])(?![a-z0-9])|\s?(?!i[3579])([a-z]{1,2}\d?)(?![a-z0-9]))?|(\d{3})\s?(u?m|lm|qm|xm|e)(?![a-z]))"
     r"(?![a-z0-9])" + _NOT_A_MODEL,
 )
 #: "X1404VA-I512256": a shop's own code for an i5 with 12 GB and a 256 GB drive.

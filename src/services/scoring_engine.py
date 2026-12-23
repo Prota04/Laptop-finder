@@ -18,8 +18,10 @@ Pipeline per listing:
 2. **Component scores** (§11.2), each 0–100 or ``None`` when unknown:
    price_value, cpu_score, gpu_score, ram, storage,
    condition, freshness, and distance when a location is configured.
-   CPU/GPU come from the injected *provider* only (in a check, the built-in
-   benchmark table, :mod:`src.services.hardware_benchmarks`).
+   CPU/GPU come from the injected *provider* (in a check, the built-in
+   benchmark table, :mod:`src.services.hardware_benchmarks`), except that a
+   CPU named only by its family ("i5") is scored from similar ads that name
+   theirs (:mod:`src.services.family_cpu`), when *market* has enough of them.
    price_value asks two things. Two thirds of it (:data:`MARKET_SHARE`):
    is the price low for what the ad has, against what ads with the same
    hardware ask (:mod:`src.services.market_price`, fitted on the stored ads
@@ -70,7 +72,7 @@ Integration notes (reported minimal deviations from the task text):
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, Mapping, Protocol, Sequence
 
@@ -78,6 +80,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from src.config import ExchangeRatesConfig, LocationConfig, ProfileFilters, SearchProfile
 from src.models.domain import Listing, ParsedSpecs, ScreenSpecs
+from src.services.family_cpu import FamilyCpus, names_only_a_family
 from src.services.market_price import MarketPrices, PriceJudgement, Sample
 from src.services.spec_normalizer import ram_generation
 from src.utils.places import Place, find_place, place_distance_km, selection_label
@@ -222,6 +225,16 @@ def _extract_score(value: Any) -> tuple[float | None, str | None]:
 #: Confidence lost per hardware score from the benchmark table, by its tier
 #: (PRD §6.6): a listed model, or an estimate from its family.
 _ESTIMATE_PENALTY = {"exact": 0.05, "family": 0.10}
+#: The same when the ad names only the CPU's family: any of its models may be meant.
+_FAMILY_ONLY_PENALTY = 0.20
+
+
+#: What the explanation says a hardware score comes from, by its tier; any
+#: other is a figure from the benchmark table.
+_SCORE_SOURCES = {
+    "family": "an estimate from similar models",
+    "similar ads": "an estimate from similar ads at this price, as the ad names only the CPU's family",
+}
 
 
 def _estimate_penalty(reply: Any) -> float:
@@ -929,11 +942,18 @@ class ScoringEngine:
         specs = listing.parsed_specs
         cpu_s, cpu_penalty, cpu_tier = _lookup_hardware(self.provider, "cpu", specs.cpu.normalized_name)
         gpu_s, gpu_penalty, gpu_tier = _lookup_hardware(self.provider, "gpu", specs.gpu.normalized_name)
+        cpu_for_price = cpu_s
+        if cpu_tier == "family" and names_only_a_family(specs.cpu):
+            cpu_penalty = _FAMILY_ONLY_PENALTY
+            guess_cpu = getattr(self.market, "guess_cpu", None)
+            guess = guess_cpu(listing, price_eur) if guess_cpu is not None else None
+            if guess is not None:
+                cpu_s, cpu_for_price, cpu_tier = guess.score, guess.whatever_the_price, "similar ads"
         fresh_raw = _freshness_raw(listing.posted_at, now)
         budget_points = _price_score(price_eur, lo, hi)
         judgement: PriceJudgement | None = None
         if self.market is not None and price_eur is not None:
-            judgement = self.market.judge(listing, price_eur, cpu_s, gpu_s)
+            judgement = self.market.judge(listing, price_eur, cpu_for_price, gpu_s)
         comps: dict[str, float | None] = {
             "price_value": self._price_value(budget_points, judgement),
             "cpu_score": cpu_s,
@@ -1070,8 +1090,8 @@ class ScoringEngine:
         else:
             why.append("No numeric price; kept as price-on-request (price score 0).")
 
-        cpu_source = "an estimate from similar models" if flags.get("cpu_tier") == "family" else "the benchmark table"
-        gpu_source = "an estimate from similar models" if flags.get("gpu_tier") == "family" else "the benchmark table"
+        cpu_source = _SCORE_SOURCES.get(flags.get("cpu_tier"), "the benchmark table")
+        gpu_source = _SCORE_SOURCES.get(flags.get("gpu_tier"), "the benchmark table")
 
         cpu_specs = listing.parsed_specs.cpu
         if cpu_specs.inferred_from and cpu_specs.normalized_name:
@@ -1235,13 +1255,23 @@ def score_listings(
 def market_prices(listings: Sequence[Listing], hardware_provider: Any | None) -> MarketPrices | None:
     """What ads with the same hardware ask, learnt from ``listings`` (the
     active ads); None with too few priced ads with a known CPU. Hardware
-    scores come from ``hardware_provider``, as when scoring."""
-    return MarketPrices.fit(
-        Sample(
+    scores come from ``hardware_provider``, as when scoring; that of a CPU
+    named only by its family comes from the ads that name theirs."""
+    rows = [
+        (
             listing,
             _listing_effective_eur(listing),
             _lookup_hardware(hardware_provider, "cpu", listing.parsed_specs.cpu.normalized_name)[0],
-            _lookup_hardware(hardware_provider, "gpu", listing.parsed_specs.gpu.normalized_name)[0],
         )
         for listing in listings
-    )
+    ]
+    families = FamilyCpus(rows)
+    samples = []
+    for listing, price_eur, cpu in rows:
+        guess = families.guess(listing, price_eur)
+        samples.append(Sample(
+            listing, price_eur, cpu if guess is None else guess.whatever_the_price,
+            _lookup_hardware(hardware_provider, "gpu", listing.parsed_specs.gpu.normalized_name)[0],
+        ))
+    market = MarketPrices.fit(samples)
+    return None if market is None else replace(market, families=families)

@@ -14,9 +14,11 @@ Three sources per kind (cpu/gpu), tried in order:
   2. ``data/benchmarks.json`` — thousands of PassMark figures, read once per
      process (tier ``exact``). Without the file, scoring carries on with the
      other two sources.
-  3. an estimate from the family, generation and power class ("core i5", 11th
-     gen, H-series …), so unseen-but-recognizable chips still get a sane figure
-     (tier ``family``). An old i7 must come out below a newer i5 (PRD §3.2, §10).
+  3. an estimate (tier ``family``). A CPU's is the figure of the listed chip
+     its name most likely means, or else of the closest one (see
+     :func:`_closest_cpu`); without one, and for a GPU, it comes from the
+     family, generation and power class ("core i5", 11th gen, H-series …).
+     An old i7 must come out below a newer i5 (PRD §3.2, §10).
 
 Both lists use one spelling of a part's name, :func:`benchmark_key`, for
 PassMark's names and the app's alike. No network, no scoring logic.
@@ -47,6 +49,7 @@ __all__ = [
     "laptop_cpu_ceilings",
     "load_dataset",
     "lookup_keys",
+    "misnamed_keys",
     "name_key",
     "use_dataset",
 ]
@@ -177,7 +180,9 @@ def benchmark_key(kind: HardwareKind, name: str | None) -> str | None:
     return found.key if found else None
 
 
-_NO_ENDING_RE = re.compile(r"intel core i[3579]-\d{4,5}|intel core [3579] [12]\d0|amd ryzen [3579] \d{4}")
+_NO_ENDING_RE = re.compile(
+    r"intel core i[3579]-\d{4,5}|intel core [3579] [12]\d0|amd ryzen [3579] \d{4}|intel (?:celeron|pentium) \d{4}"
+)
 _LAPTOP_ENDINGS = ("u", "m", "g7", "g4", "g1", "h", "hs", "hq", "mq", "hx", "p", "y")
 
 
@@ -205,6 +210,27 @@ def lookup_keys(kind: HardwareKind, key: str) -> tuple[str, ...]:
     if m:
         bases.append(m.group(1))
     return tuple(k for b in bases for k in (f"{b} {LAPTOP_GPU}", b, f"{b} {MAX_Q}"))
+
+
+_ENDING_RE = re.compile(r"(?<=\d)[a-z]+\d?$")
+_TIER_RE = re.compile(r"(intel core (?:ultra )?i?|amd ryzen (?:ai )?)[3579]([ -].+)")
+#: Numbers that name a desktop chip when they stand alone.
+_DESKTOP_RE = re.compile(r"intel core i\d-\d+|intel core (?:ultra )?\d [12]\d\d|amd ryzen \d \d{4}")
+
+
+def misnamed_keys(key: str) -> tuple[list[str], list[str]]:
+    """Keys of the laptop chips a CPU name in no list may stand for, best
+    first: those of its number with another ending ("i7-7700QH", "Ultra 7
+    355U"), and those of its number in another tier ("i7-7200U" for the
+    i5-7200U)."""
+    number = [
+        k for k in lookup_keys("cpu", _ENDING_RE.sub("", key)) if k != key and not _DESKTOP_RE.fullmatch(k)
+    ]
+    tiers = [
+        f"{m.group(1)}{tier}{m.group(2)}"
+        for m in map(_TIER_RE.fullmatch, (key, *number)) if m for tier in "5739"
+    ]
+    return number, [k for k in tiers if k != key and k not in number]
 
 
 # --------------------------------------------------------------------------- #
@@ -346,18 +372,23 @@ _INTEL_TIER = {"3": 0.70, "5": 1.0, "7": 1.10, "9": 1.30}
 #: H parts add more cores than AMD's.
 _INTEL_POWER = {"hx": 2.0, "h": 1.5, "p": 1.4, "y": 0.7}
 _RYZEN_5_U_BY_SERIES = {1: 20.0, 2: 24.0, 3: 26.0, 4: 40.0, 5: 46.0, 6: 52.0, 7: 51.0, 8: 60.0, 9: 62.0}
-_RYZEN_TIER = {"3": 0.70, "5": 1.0, "7": 1.20, "9": 1.40}
+_RYZEN_TIER = {"3": 0.70, "5": 1.0, "7": 1.20, "9": 1.30}
 _RYZEN_POWER = {"hx": 1.5, "h": 1.1}
+#: Up to the 6000 series an HX is an H; from the 7045HX on, a desktop chip.
+_RYZEN_DESKTOP_HX_FROM = 7
 #: Generation assumed when the ad names only the family ("Intel Core i5").
 _ASSUMED_INTEL_GEN = 8
 _ASSUMED_RYZEN_SERIES = 4
-#: Core Ultra: the series 1 H part of each tier, then by series and power class.
+#: Core Ultra: the series 1 H part of each tier, then by series and power
+#: class. From series 3 on, the U-class parts have no letter ("Ultra 5 325").
 _ULTRA = {"5": 64.0, "7": 75.0, "9": 85.0}
 _ULTRA_SERIES = {1: 1.0, 2: 1.25, 3: 1.30}
 _ULTRA_SUFFIX = {"u": 0.69, "v": 0.65, "hx": 1.20}
+_ULTRA_NO_SUFFIX = 0.66
 #: Plain Core 3/5/7/9 (100U, 120U, 210H): the U-class part.
 _CORE_SERIES = {"3": 41.0, "5": 45.0, "7": 47.0, "9": 53.5}
-_RYZEN_AI = {"5": 59.0, "7": 68.0, "9": 88.0}
+_RYZEN_AI = {"5": 59.0, "7": 68.0, "9": 97.0}
+_RYZEN_AI_MAX = 97.0
 
 _CPU_WORDS: tuple[tuple[str, float], ...] = (
     (r"core 2 (?:duo|quad)", 4.0),
@@ -383,6 +414,55 @@ _CPU_WORDS: tuple[tuple[str, float], ...] = (
 )
 
 
+#: A CPU name apart: its family and tier, its number, its ending.
+_CPU_PARTS_RE = re.compile(
+    r"(intel core (?:ultra x?|i?)[3579][ -]|intel core m\d?-|intel (?:celeron |pentium |n)"
+    r"|amd ryzen (?:ai )?[3579] (?:hx )?|amd (?:a\d+|e\d)-)(\d{3,5})([a-z]*(?:(?<=g)\d)?)"
+)
+
+
+def _closest_cpu(key: str, listed: Mapping[str, float]) -> str | None:
+    """The listed laptop chip closest to CPU ``key``, which is in no list: the
+    one its name is a slip for (:func:`misnamed_keys`), or the one of its
+    family, tier, generation and power class with the nearest number. A
+    different ending counts first when the ad's is none laptop chips have,
+    and last when it is a real one: a "250H" is not a slow 250U.
+
+    Tried on the listed laptop chips, each left out in turn, it halves the
+    median miss of :func:`_estimate_cpu`'s formula.
+    """
+    number, tiers = misnamed_keys(key)
+    m = _CPU_PARTS_RE.fullmatch(key)
+    near = _nearest_number(*m.groups(), listed) if m else []
+    real_ending = m is not None and bool(m.group(3)) and bool(_LAPTOP_ENDING_RE.fullmatch(m.group(3)))
+    order = (*tiers, *near, *number) if real_ending else (*number, *tiers, *near)
+    return next((k for k in order if k in listed), None)
+
+
+def _nearest_number(start: str, digits: str, ending: str, listed: Mapping[str, float]) -> list[str]:
+    """The keys in ``listed`` of one kind with this CPU, the nearest number first."""
+
+    def series(number: str) -> tuple[int, Any]:
+        return len(number), _intel_generation(number) if start.startswith("intel core i") else number[0]
+
+    def power(letters: str) -> str:
+        return next((p for p in ("hx", "h") if letters.startswith(p)), letters[:1])
+
+    # "i7-8566": a laptop chip that lost its ending, most likely a low-power one.
+    any_ending = not ending and bool(_DESKTOP_RE.fullmatch(start + digits))
+    found = []
+    for k in listed:
+        if not k.startswith(start) or _DESKTOP_RE.fullmatch(k):
+            continue
+        o = _CPU_PARTS_RE.fullmatch(k)
+        if o is None or o.group(1) != start or not _LAPTOP_ENDING_RE.fullmatch(o.group(3)):
+            continue
+        theirs = power(o.group(3))
+        if series(o.group(2)) == series(digits) and (theirs not in ("h", "hx") if any_ending else theirs == power(ending)):
+            found.append((abs(int(o.group(2)) - int(digits)), k))
+    return [k for _, k in sorted(found)]
+
+
 def _power_factor(suffix: str, table: Mapping[str, float]) -> float:
     s = suffix.lower()
     return next((factor for prefix, factor in table.items() if s.startswith(prefix)), 1.0)
@@ -401,8 +481,9 @@ def _estimate_cpu(low: str) -> tuple[float, str] | None:
     if m:
         score = _ULTRA[m.group(1)]
         if m.group(2):
-            score *= _ULTRA_SERIES.get(int(m.group(2)), _ULTRA_SERIES[3])
-            score *= _ULTRA_SUFFIX.get(m.group(3), 1.0)
+            series, suffix = int(m.group(2)), m.group(3)
+            score *= _ULTRA_SERIES.get(series, _ULTRA_SERIES[3])
+            score *= _ULTRA_NO_SUFFIX if series >= 3 and not suffix else _ULTRA_SUFFIX.get(suffix, 1.0)
         return score, f"core ultra {m.group(1)}"
     m = re.search(r"\bcore i([3579])(?:[\s-](\d{3,5})([a-z]*)\w*| (\d{1,2})(?:st|nd|rd|th) gen)?", low)
     if m:
@@ -417,7 +498,9 @@ def _estimate_cpu(low: str) -> tuple[float, str] | None:
     m = re.search(r"\bintel core ([357])$", low)
     if m:  # no model number: assume the common low-power U part
         return _CORE_SERIES[m.group(1)], f"core {m.group(1)}"
-    m = re.search(r"\bryzen ai(?: max)?(?: ([579]))?", low)
+    if "ryzen ai max" in low:
+        return _RYZEN_AI_MAX, "ryzen ai max"
+    m = re.search(r"\bryzen ai(?: ([579]))?", low)
     if m:
         return _RYZEN_AI[m.group(1) or "7"], "ryzen ai"
     m = re.search(r"\bryzen(?: ([3579]))?(?: (\d)(\d{2,3})([a-z]*))?", low)
@@ -427,7 +510,10 @@ def _estimate_cpu(low: str) -> tuple[float, str] | None:
         if m.group(3) and len(m.group(3)) == 2:  # "Ryzen 7 250": 2025 names for the 8000 series
             series = 8
         base = _RYZEN_5_U_BY_SERIES[max(1, min(series, 9))]
-        return (base * _RYZEN_TIER[tier] * _power_factor(m.group(4) or "", _RYZEN_POWER),
+        suffix = m.group(4) or ""
+        if suffix.startswith("hx") and series < _RYZEN_DESKTOP_HX_FROM:
+            suffix = "h"
+        return (base * _RYZEN_TIER[tier] * _power_factor(suffix, _RYZEN_POWER),
                 f"ryzen {tier} series {series}")
     for pattern, score in _CPU_WORDS:
         if re.search(rf"\b{pattern}", low):
@@ -436,6 +522,7 @@ def _estimate_cpu(low: str) -> tuple[float, str] | None:
 
 
 _LAPTOP_CPU_SUFFIX = r"(?:u|y|h|hs|hx|hk|hq|hl|p|v|c|m|mq|mx|qm|xm|g[1-7])"
+_LAPTOP_ENDING_RE = re.compile(rf"{_LAPTOP_CPU_SUFFIX}?")
 _LAPTOP_CORE_I_RE = re.compile(rf"intel core i([3579])-(\d{{3,5}}){_LAPTOP_CPU_SUFFIX}")
 #: "core 5 120u", "core ultra 7 355", "ryzen 5 7535hs", "ryzen 7 250", "ryzen ai 9 hx 370".
 #: A four-digit Ryzen without a letter is a desktop part.
@@ -533,8 +620,8 @@ def benchmark_score(kind: HardwareKind, name: str | None) -> BenchmarkMatch | No
     recognized (the scoring engine then treats the part as unknown).
 
     Tier "exact": the model is listed, by hand or in the PassMark dataset.
-    Tier "family": estimated from its family, generation and power class.
-    Never raises.
+    Tier "family": estimated, from the closest listed CPU or from its family,
+    generation and power class. Never raises.
     """
     if not name or not name.strip():
         return None
@@ -546,6 +633,9 @@ def benchmark_score(kind: HardwareKind, name: str | None) -> BenchmarkMatch | No
             hit = next((k for k in keys if k in table), None)
             if hit is not None:
                 return BenchmarkMatch(score=float(table[hit]), matched_key=hit, tier="exact")
+        closest = _closest_cpu(key, dataset().cpus) if kind == "cpu" else None
+        if closest is not None:
+            return BenchmarkMatch(score=float(dataset().cpus[closest]), matched_key=closest, tier="family")
 
     low = re.sub(r"\s+", " ", re.sub(r"[()]", " ", _clean(name))).strip()
     estimate = _estimate_cpu(low) if kind == "cpu" else _estimate_gpu(low)

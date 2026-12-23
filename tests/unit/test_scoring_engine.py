@@ -66,7 +66,7 @@ def make_listing(
 ) -> Listing:
     price_norm = round(bam_to_eur(price_bam), 2) if price_bam is not None else None
     specs = ParsedSpecs(
-        cpu=CpuSpecs(normalized_name=cpu_name),
+        cpu=CpuSpecs(normalized_name=cpu_name, model=cpu_name and cpu_name.split()[-1]),
         gpu=GpuSpecs(normalized_name=gpu_name),
         ram_gb=ram_gb,
         storage_gb=storage_gb,

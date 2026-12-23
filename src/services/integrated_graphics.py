@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import re
 
-from src.services.hardware_benchmarks import benchmark_key, lookup_keys
+from src.services.hardware_benchmarks import benchmark_key, lookup_keys, misnamed_keys
 
 __all__ = ["GRAPHICS_OF", "NO_GRAPHICS", "built_in_graphics"]
 
@@ -570,7 +570,6 @@ _BY_KEY = {benchmark_key("cpu", cpu): graphics for cpu, graphics in GRAPHICS_OF.
 
 #: Endings that say a chip has no graphics: "Ryzen 5 5600X", "i7-9700F".
 _WITHOUT_RE = re.compile(r"\dxt?$|f$")
-_TIER_RE = re.compile(r"(intel core (?:ultra )?i?|amd ryzen (?:ai )?)[3579]([ -].+)")
 
 
 def built_in_graphics(cpu: str) -> str | None:
@@ -582,15 +581,9 @@ def built_in_graphics(cpu: str) -> str | None:
     is the chip of that number, if they all have the same graphics.
     """
     key = benchmark_key("cpu", cpu) or ""
-    keys = [*lookup_keys("cpu", key)]
-    if not _WITHOUT_RE.search(key):
-        keys += lookup_keys("cpu", re.sub(r"(?<=\d)[a-z]+\d?$", "", key))
-    for k in keys:
+    number, tiers = ([], []) if _WITHOUT_RE.search(key) else misnamed_keys(key)
+    for k in (*lookup_keys("cpu", key), *number):
         if k in _BY_KEY:
             return _BY_KEY[k] or None
-    other_tiers = {
-        _BY_KEY[other]
-        for m in map(_TIER_RE.fullmatch, keys) if m
-        for tier in "3579" if (other := f"{m.group(1)}{tier}{m.group(2)}") in _BY_KEY
-    }
+    other_tiers = {_BY_KEY[k] for k in tiers if k in _BY_KEY}
     return (other_tiers.pop() or None) if len(other_tiers) == 1 else None

@@ -499,6 +499,7 @@ class TestNamesReadAsAnotherCpu:
             # a shop's code (i5, 12 GB, 256 GB) behind the ASUS model number
             ("Laptop ASUS VivoBook 14 X1404VA-I512256", "Intel Core i5 13th Gen", None),
             ("ASUS VivoBook 15 X1504ZA-I38128", "Intel Core i3 12th Gen", None),
+            ("ASUS VivoBook 14 X1404VA-I38128 i3-1315U 8GB 128GB Win11", "Intel Core i3-1315U", "1315U"),
             ("ASUS VivoBook X1404VA-I38128 14\" 1920x1080 , Core i3-1315U 8GB", "Intel Core i3-1315U", "1315U"),
             # Intel's Core m, not Apple's M5
             ("HP X2 1012-G1 Core m5-6y54, bolji od Apple tableta", "Intel Core m5-6Y54", "6Y54"),

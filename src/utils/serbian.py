@@ -804,6 +804,8 @@ STORED: dict[str, str | tuple[str, str, str]] = {
     "GPU score is weak according to {source}.": "Ocjena grafike je niska prema {source}.",
     "the benchmark table": "tabeli benchmarka",
     "an estimate from similar models": "procjeni na osnovu sličnih modela",
+    "an estimate from similar ads at this price, as the ad names only the CPU's family":
+        "procjeni na osnovu sličnih oglasa po ovoj cijeni, jer oglas navodi samo porodicu procesora",
     # ---- the ad against the maker's specs, and where hardware was taken from ------------
     "{part}: the ad says {said}, {source} says {theirs}.": "{part}: u oglasu {said}, {source}: {theirs}.",
     "An upgrade, as shops often make: the ad's counts, and confidence is slightly lower.":

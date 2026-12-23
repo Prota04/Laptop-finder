@@ -14,7 +14,7 @@ dashboard** for browsing deals and run logs and editing profiles and settings.
 Key features:
 
 - **Multi-source monitoring** — pluggable adapter pattern (`BaseSourceAdapter`); OLX.ba live today, more sources scaffolded.
-- **Hardware benchmarks** — CPU and GPU scores from PassMark's lists, saved in `data/benchmarks.json` and scaled for laptops, with estimates from the family, generation and power class for the rest. No lookups on other sites during a check.
+- **Hardware benchmarks** — CPU and GPU scores from PassMark's lists, saved in `data/benchmarks.json` and scaled for laptops, with estimates from the closest listed chip, or from similar ads, for the rest. No lookups on other sites during a check.
 - **Weighted scoring engine** — pure-function scoring with per-profile weights (price value, CPU/GPU scores, RAM, storage, condition, freshness, distance, screen, battery) plus confidence penalties for missing specs.
 - **Location** — pick where you are like on OLX (the whole country, a canton or region, or some places in one); keep only ads from there or also from a radius around it, and score nearer ads higher.
 - **SQLite persistence** — listings, parsed specs, scores, price history, notification history and run logs with versioned schema migrations.
@@ -444,9 +444,20 @@ travel or display-focused profile.
 - **CPU and GPU scores** (0–100) come from PassMark's CPU Mark and G3D Mark,
   saved in `data/benchmarks.json` (about 5,800 CPUs and 2,800 GPUs; see
   [Benchmark data](#benchmark-data)). A part that isn't listed gets an
-  estimate from its family, generation and power class (an i5 of a given
-  generation, ×1.1 for an i7, ×1.5 for an Intel H part …). A part it doesn't
-  recognise counts as unknown. The app used to ask
+  estimate. For a CPU that is the figure of the closest listed laptop chip:
+  the one the name is a slip for ("i7-7700QH", "i7-7200U"), else the one of
+  its family, generation and power class with the nearest number. Without
+  one, and for a graphics card, it comes from the family, generation and
+  power class (an i5 of a given generation, ×1.1 for an i7, ×1.5 for an
+  Intel H part …). A part it doesn't recognise counts as unknown.
+- **A CPU named only by its family** ("i5", "Ryzen 7") is scored from the
+  other ads: the median of the nine nearest in price that name their CPU in
+  full, among laptops of the same brand and condition, with or without a
+  dedicated card (`src/services/family_cpu.py`). With the name hidden from
+  3,575 ads that give it, that was 0.4 points off in the median, against 9.2
+  for one fixed figure per family. The price itself is judged without this
+  guess, by the median of all those ads.
+- The app used to ask
   NanoReview first, but its site refuses automated requests, so that was
   removed; the `nanoreview` section of an older config is ignored, and its
   `nanoreview_cpu_score` / `nanoreview_gpu_score` weights and
@@ -478,9 +489,9 @@ travel or display-focused profile.
   than 200 priced ads with a known CPU to learn from, the budget alone
   decides. The `cheapest_acceptable` mode still sorts by price.
 - **Confidence** drops for every unknown part (CPU or GPU −30 points, other
-  specs −15, a benchmark score −5 for a listed model, −10 for an estimate). Below 60% the
-  score shrinks with it, down to half at 0%, so a listing nothing is known
-  about can't top the list or reach the alert threshold. The two numbers are
+  specs −15, a benchmark score −5 for a listed model, −10 for an estimate,
+  −20 for a CPU named only by its family). Below 60% the score shrinks with
+  it, down to half at 0%, so a listing nothing is known about can't top the list or reach the alert threshold. The two numbers are
   `scoring.full_trust_confidence` (0.6) and
   `scoring.zero_confidence_score_factor` (0.5).
 - **Integrated graphics** are looked up for the CPU and scored as that GPU,
@@ -530,7 +541,9 @@ A score is looked up in this order:
 2. `data/benchmarks.json`. A GPU in a laptop ad is matched to PassMark's
    laptop entry ("RTX 4060 Laptop GPU", "GTX 1650 (Mobile)") before the
    desktop card, and to the low-power Max-Q build last.
-3. The estimate above.
+3. The estimate above. Tried on 982 listed laptop chips, each left out in
+   turn, the closest chip's figure is 1.1 points off in the median, the
+   formula's 2.1.
 
 Both 1 and 2 count as listed models (−5 confidence). On December 2026 data,
 86% of the active ads that name a CPU got a listed one and nearly all the
@@ -886,6 +899,7 @@ storage uses `tmp_path` SQLite databases, and schedulers use fake clocks.
 │   │   ├── catalog_check.py    # The ad compared with the maker's specs for its laptop
 │   │   ├── macbooks.py         # The specs of every Apple-silicon MacBook
 │   │   ├── hardware_benchmarks.py        # CPU/GPU scores: hand-set figures, benchmarks.json, estimates
+│   │   ├── family_cpu.py                 # scores a CPU named only by its family from other ads
 │   │   ├── integrated_graphics.py        # The graphics built into each laptop CPU
 │   │   ├── scoring_engine.py   # Pure weighted scoring + explanations
 │   │   ├── market_price.py     # What ads with the same hardware ask (the price score's market side)
