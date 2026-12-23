@@ -135,6 +135,11 @@ _USE_CASE_WORDS = {
 
 MODES = ("best_value", "cheapest_acceptable", "performance_per_price")
 
+#: A drive this close under a profile's minimum still meets it. Makers sell one
+#: class of drive as 480, 500 or 512 GB, and Windows shows them as 447 to 477:
+#: 447 / 512 = 0.873. The next class down (320, 750 GB) is under 0.75 of it.
+_DRIVE_CLASS = 0.865
+
 #: Confidence penalties (task §3/§4); overridden by app_config.scoring.
 _MISSING_SPEC_PENALTY_DEFAULT = 0.15
 _UNKNOWN_HW_PENALTY_DEFAULT = 0.30
@@ -390,7 +395,7 @@ def _apply_mandatory_filters(
             reasons.append(
                 f"Storage unknown; profile requires at least {filters.storage_min_gb} GB."
             )
-        elif specs.storage_gb < filters.storage_min_gb:
+        elif specs.storage_gb < filters.storage_min_gb * _DRIVE_CLASS:
             reasons.append(
                 f"Storage below minimum ({specs.storage_gb} GB < {filters.storage_min_gb} GB)."
             )

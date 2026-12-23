@@ -401,6 +401,10 @@ A profile = filters + scoring weights. Weights must sum to a positive value
 }
 ```
 
+A drive of the same class meets `storage_min_gb`: 480 and 500 GB count for a
+minimum of 512, 240 and 250 GB for 256. Makers sell the same drives under all
+these sizes, and Windows shows them smaller still.
+
 `distance` only counts while a location is set (see below); without one it is
 ignored and the other weights share the 100%.
 `screen` and `battery` can be weighed too; see
