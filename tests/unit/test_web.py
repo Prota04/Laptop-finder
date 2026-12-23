@@ -9,6 +9,7 @@ inactive listing and one run log.
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -29,6 +30,7 @@ from src.models.domain import (
 from src.services.scheduler import RunResult
 from src.storage.database import Storage
 from src.web.app import create_app
+from src.web.presenters import scans
 
 PROFILE = "Test Profile"
 TITLE = "Lenovo ThinkPad T480 i5-8350U 16GB 512GB SSD"
@@ -189,6 +191,45 @@ async def test_logs_page(client):
     r = await client.get("/logs")
     assert r.status_code == 200
     assert "success" in r.text
+
+
+def scan_position(next_page, started, scanned=None, **kwargs):
+    return {"next_page": next_page, "started_at": started, "scanned_at": scanned,
+            "price_min": None, "price_max": None, "places": False, **kwargs}
+
+
+@pytest.mark.asyncio
+async def test_logs_page_shows_where_the_scans_are(app, client, storage, base_config_dict):
+    app.state.config = AppConfig.model_validate(base_config_dict)
+    source = app.state.config.enabled_sources[0]
+    r = await client.get("/logs")
+    assert f"Scan of older pages: {source.name}" in r.text and "Not noted yet" in r.text
+
+    storage.set_meta(f"fetch_resume:{source.name}", json.dumps({"searches": {
+        "dear": scan_position(8, "2026-12-17T17:02:00+00:00", "2026-12-17T18:20:00+00:00",
+                              price_min=1500, price_max=2500, places=True, pages=36),
+        "cheap": scan_position(2, None, price_max=400),
+    }}))
+    text = " ".join((await client.get("/logs")).text.split())
+    rows = text[text.index("Scan of older pages"):].split("<tr>")[2:]
+    assert "Up to 400 KM" in rows[0] and "Not known yet" in rows[0]
+    for shown in ("1,500–2,500 KM", "your places only", "of about 36", "2026-12-17 18:02", "2026-12-17 19:20"):
+        assert shown in rows[1], shown
+    assert "of one search, in turn" in text
+
+
+@pytest.mark.asyncio
+async def test_logs_page_says_when_the_scan_is_off(app, client, base_config_dict):
+    base_config_dict["sources"][0]["older_pages_per_run"] = 0
+    app.state.config = AppConfig.model_validate(base_config_dict)
+    assert "Off: checks read only the newest pages." in (await client.get("/logs")).text
+
+
+@pytest.mark.parametrize("saved", ["not json", "[]", '{"searches": [1]}', '{"search": "x", "next_page": 4}'])
+def test_unreadable_scan_positions_are_left_out(storage, base_config_dict, saved):
+    config = AppConfig.model_validate(base_config_dict)
+    storage.set_meta(f"fetch_resume:{config.enabled_sources[0].name}", saved)
+    assert [s["searches"] for s in scans(storage, config)] == [[] for _ in config.enabled_sources]
 
 
 @pytest.mark.asyncio

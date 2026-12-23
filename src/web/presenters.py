@@ -7,13 +7,14 @@ history chart. No I/O except the read calls ``system_status`` makes.
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping
 from urllib.parse import urlencode
 
-from src.services.scheduler import LOOP_JOB_ID
+from src.services.scheduler import LOOP_JOB_ID, SCAN_POSITION_KEY
 from src.utils.places import CITIES, find_place, location_tree, selection_label
 
 __all__ = [
@@ -31,6 +32,7 @@ __all__ = [
     "query_url",
     "price_chart",
     "run_level",
+    "scans",
     "score_notes",
     "status_strip",
     "system_status",
@@ -60,6 +62,46 @@ def last_runs(storage: Any) -> tuple[dict | None, dict | None]:
         (r for r in runs if str(r.get("status", "")).lower() not in ("success", "running")), None
     )
     return last_success, last_failure
+
+
+def _price_range(lowest: Any, highest: Any) -> str:
+    if lowest is None and highest is None:
+        return "Any price"
+    if lowest is None:
+        return f"Up to {highest:,} KM"
+    return f"From {lowest:,} KM" if highest is None else f"{lowest:,}–{highest:,} KM"
+
+
+def scans(storage: Any, config: Any) -> list[dict[str, Any]]:
+    """Where the scan of older pages is in each enabled source's searches
+    (:attr:`src.sources.base.FetchResult.resume`), cheapest budget first."""
+    out: list[dict[str, Any]] = []
+    for source in config.enabled_sources if config is not None else ():
+        try:
+            saved = json.loads(storage.get_meta(SCAN_POSITION_KEY.format(source=source.name)) or "{}")
+        except Exception:
+            saved = {}
+        searches = saved.get("searches") if isinstance(saved, dict) else None
+        searches = searches if isinstance(searches, dict) else {}
+        positions = [p for p in searches.values() if isinstance(p, dict) and p.get("next_page")]
+        positions.sort(key=lambda p: p.get("price_min") or 0)
+        out.append({
+            "source": source.name,
+            "pages_per_check": source.older_pages_per_run,
+            "searches": [
+                {
+                    "budget": _price_range(p.get("price_min"), p.get("price_max")),
+                    "places": bool(p.get("places")),
+                    "next_page": p["next_page"],
+                    # The last whole scan's length; ads come and go, so it is a guide.
+                    "pages": max(p["pages"], p["next_page"]) if p.get("pages") else None,
+                    "started_at": p.get("started_at"),
+                    "scanned_at": p.get("scanned_at"),
+                }
+                for p in positions
+            ],
+        })
+    return out
 
 
 def check_running(scheduler: Any) -> bool:

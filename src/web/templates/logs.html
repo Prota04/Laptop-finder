@@ -52,4 +52,35 @@
 {% else %}
 <div class="empty">No run logs yet. Press Run Check to fetch listings now.</div>
 {% endif %}
+
+{% for scan in scans %}
+<section class="section" aria-labelledby="scan-{{ scan.source }}">
+  <div class="section-head">
+    <h2 id="scan-{{ scan.source }}">Scan of older pages: {{ scan.source }}</h2>
+    <a href="/settings/general" class="meta">Change</a>
+  </div>
+  {% if not scan.pages_per_check %}
+  <p class="meta">Off: checks read only the newest pages.</p>
+  {% elif scan.searches %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Search</th><th class="num">Next page</th><th>Last started over</th><th>Last read</th></tr></thead>
+      <tbody>
+        {% for s in scan.searches %}
+        <tr>
+          <td>{{ s.budget }}{% if s.places %} <span class="meta">your places only</span>{% endif %}</td>
+          <td class="num">{{ s.next_page }}{% if s.pages %} <span class="meta">of about {{ s.pages }}</span>{% endif %}</td>
+          <td>{{ s.started_at|local_time if s.started_at else 'Not known yet' }}</td>
+          <td>{{ s.scanned_at|local_time if s.scanned_at else '—' }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="meta" style="margin-top:6px">Each check reads {{ scan.pages_per_check }} older page{{ '' if scan.pages_per_check == 1 else 's' }}{% if scan.searches|length > 1 %} of one search, in turn{% endif %}, so ads stored earlier are seen again. A scan starts over after its last page, at ads older than every profile accepts, and when new ads were left unread.</p>
+  {% else %}
+  <p class="meta">Not noted yet: the next check notes where it is.</p>
+  {% endif %}
+</section>
+{% endfor %}
 {% endblock %}
