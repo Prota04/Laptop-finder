@@ -61,7 +61,7 @@ except ImportError:  # shortcut: no lock file on Windows, upgrade with msvcrt.lo
 
 from ..config import AppConfig, SearchProfile, SourceConfig
 from ..models.domain import AdDetails, Listing, RunLogEntry, ScoreResult
-from ..sources.base import BaseSourceAdapter, FetchPlan, FetchResult
+from ..sources.base import BaseSourceAdapter, FetchPlan, FetchResult, PriceRange
 from ..sources.olx_adapter import OlxAdapter
 from ..sources import spec_catalog
 from ..utils.formatters import format_deal_digest
@@ -125,8 +125,12 @@ ADAPTER_REGISTRY: dict[str, type[BaseSourceAdapter]] = {"olx": OlxAdapter}
 #: pages comes round far sooner than this.
 PRESUMED_GONE_AFTER = timedelta(days=7)
 
-#: ``meta`` key under which a source's scan position is kept between runs.
+#: ``meta`` key under which a source's scan positions are kept between runs.
 SCAN_POSITION_KEY = "fetch_resume:{source}"
+
+#: Profiles' budgets closer together than this many KM are searched as one:
+#: another search costs a request in every check, more than the few ads between.
+SEPARATE_BUDGETS_GAP_BAM = 100.0
 
 #: How long a marketplace that blocked the app is left alone.
 BLOCK_PAUSE = timedelta(hours=6)
@@ -300,7 +304,7 @@ class _SourceBatch:
     items: list[Any]
     completed: bool = True    # False: a page was lost
     exhausted: bool = False   # True: the whole marketplace was read
-    resume: dict[str, Any] | None = None  # where the source's scan continues next run
+    resume: dict[str, Any] | None = None  # where the source's scans continue next run
 
 
 # --------------------------------------------------------------------------- #
@@ -545,7 +549,7 @@ class PipelineScheduler:
 
         return {
             "search": paced(
-                lambda sc: sc.max_pages + sc.older_pages_per_run,
+                lambda sc: sc.max_pages * len(self._budgets()) + sc.older_pages_per_run,
                 lambda sc: sc.delay_between_requests_seconds,
             ),
             "ad_pages": ad_pages(True),
@@ -695,20 +699,15 @@ class PipelineScheduler:
     def _fetch_plan(self, sc: SourceConfig) -> FetchPlan:
         """What a fetch from ``sc`` needs to know to read only what matters.
 
-        The active profiles' combined budget and age limit (a limit applies
-        only if every active profile has one), the only cities ads may be
-        from, the ads already stored with their dates and where the previous
-        run's scan of older pages stopped.
+        The active profiles' budgets and age limit (a limit applies only if
+        every active profile has one), the only cities ads may be from, the
+        ads already stored with their dates and where the previous runs'
+        scans of older pages stopped.
         """
-        filters = [p.filters for p in self.config.active_profiles]
-
-        def widest(values: list[Any], pick: Callable[[list[Any]], Any]) -> Any:
-            return pick(values) if values and None not in values else None
-
-        oldest_hours = widest([f.max_listing_age_hours for f in filters], max)
+        ages = [p.filters.max_listing_age_hours for p in self.config.active_profiles]
+        oldest_hours = max(ages) if ages and None not in ages else None
         return FetchPlan(
-            price_min_bam=widest([f.price_min for f in filters], min),
-            price_max_bam=widest([f.price_max for f in filters], max),
+            price_ranges=self._budgets(),
             city_ids=self.config.location.only_city_ids,
             posted_after=(
                 None if oldest_hours is None
@@ -718,6 +717,23 @@ class PipelineScheduler:
             resume=self._scan_position(sc.name),
             on_page=self._step_done,
         )
+
+    def _budgets(self) -> tuple[PriceRange, ...]:
+        """The active profiles' budgets, cheapest first, those that overlap or
+        lie close together (:data:`SEPARATE_BUDGETS_GAP_BAM`) joined."""
+        budgets = sorted(
+            {(p.filters.price_min, p.filters.price_max) for p in self.config.active_profiles},
+            key=lambda budget: budget[0] or 0.0,
+        )
+        joined: list[PriceRange] = []
+        for lowest, highest in budgets or [(None, None)]:
+            if joined:
+                start, end = joined[-1]
+                if end is None or (lowest or 0.0) - end < SEPARATE_BUDGETS_GAP_BAM:
+                    joined[-1] = (start, None if None in (end, highest) else max(end, highest))
+                    continue
+            joined.append((lowest, highest))
+        return tuple(joined)
 
     def _stored_ads(self, source: str) -> dict[str, datetime | None]:
         try:
@@ -736,7 +752,7 @@ class PipelineScheduler:
         return position if isinstance(position, dict) else None
 
     def _save_scan_positions(self, r: RunResult, batches: Mapping[str, _SourceBatch]) -> None:
-        """Remember where each source's scan of older pages continues."""
+        """Remember where each source's scans of older pages continue."""
         for source_name, batch in batches.items():
             if batch.resume is None:
                 continue

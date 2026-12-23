@@ -96,19 +96,26 @@ Each source is an entry in the `sources` array. Only enabled sources run:
 #### What a run reads from OLX
 
 OLX has tens of thousands of laptop ads at 48 a page, far too many to read on
-every run. So the app searches OLX **newest first**, limited to the price range
-of the active profiles combined (a bound is left out if any active profile has
-none). OLX's default order is not used, because it puts every promoted ad first.
+every run. So the app searches OLX **newest first**, limited to the active
+profiles' budgets. Budgets that overlap, or lie less than 100 KM apart, are one
+search (300–800 and 700–1,200 KM: one from 300 to 1,200). Budgets further apart
+have a search each, so no page is spent on ads between them, and each search
+has OLX's 50 pages to itself. OLX's default order is not used, because it puts
+every promoted ad first.
 
 Each run then reads:
 
-1. **The newest pages** until one ends with an ad it already has, at most
-   `max_pages`. Every 10 minutes that is nearly always one page. An ad whose
+1. **The newest pages** of each search until one ends with an ad it already
+   has, at most `max_pages`. Every 10 minutes that is nearly always one page.
+   An ad whose
    OLX date changed since it was stored does not count: its seller renewed it,
    which moves it back to the top, so the ads after it may still be unread.
 2. **`older_pages_per_run` older pages**, continuing where the last run stopped.
    The scan starts over once it passes the last page, or once it reaches ads
    older than every active profile's `max_listing_age_hours`. `0` turns it off.
+   With several searches, each has a scan of its own, and they take turns: a
+   run reads the older pages of one. The **Logs** page shows where each scan is
+   and when it last started over.
    In `strict` [location](#location) mode OLX is asked for your places' ads only
    here, so the scan comes round sooner and reaches further back. The newest
    pages stay country-wide, because market prices are learnt from ads
@@ -152,9 +159,9 @@ Each run then reads:
    name any. The ad is checked again on every run, so a price drop can make
    its page worth reading sooner.
 
-With the defaults, a run makes about three search requests, 5 seconds apart. OLX
-serves only the first 50 pages (2,400 ads) of a search, so the price range has
-to keep the search small enough. In December 2026, 1500–2500 KM ads reached
+With the defaults, a run makes about three search requests, 5 seconds apart (one
+more for each further search). OLX serves only the first 50 pages (2,400 ads) of
+a search, so the price range has to keep the search small enough. In December 2026, 1500–2500 KM ads reached
 240 hours old around page 36, and page 50 was about three weeks back. So the
 scan reads all of a 240-hour window again about every 3 hours. That keeps
 prices and "still listed" up to date. Ads outside every active profile's price

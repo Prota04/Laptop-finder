@@ -129,7 +129,7 @@ class TestUrlBuilding:
 
     def test_budget_narrows_the_search(self, olx_source_config):
         adapter = make_adapter(olx_source_config, lambda url: _resp(""))
-        params = adapter._search_params(FetchPlan(price_min_bam=1500.4, price_max_bam=2499.6))
+        params = adapter._search_params((1500.4, 2499.6))
         assert adapter._build_search_url(3, params) == (
             "https://www.olx.ba/pretraga?category_id=39&price_from=1500&price_to=2500"
             f"&{NEWEST_FIRST}&page=3"
@@ -137,13 +137,13 @@ class TestUrlBuilding:
 
     def test_no_price_filter_without_a_real_bound(self, olx_source_config):
         adapter = make_adapter(olx_source_config, lambda url: _resp(""))
-        params = adapter._search_params(FetchPlan(price_min_bam=0, price_max_bam=None))
+        params = adapter._search_params((0, None))
         assert "price_" not in adapter._build_search_url(1, params)
 
     def test_no_price_filter_in_another_currency(self, olx_source_config):
         cfg = olx_source_config.model_copy(update={"currency": "EUR"})
         adapter = make_adapter(cfg, lambda url: _resp(""))
-        params = adapter._search_params(FetchPlan(price_min_bam=100, price_max_bam=900))
+        params = adapter._search_params((100, 900))
         assert "price_" not in adapter._build_search_url(1, params)
 
     def test_pagination_params_reach_the_site(self, olx_source_config):
@@ -654,9 +654,26 @@ def walker(config: SourceConfig, market: Market, *, max_pages: int = 3, older: i
     return make_adapter(cfg, market, backoff_delays=(0.0, 0.0, 0.0))
 
 
-def saved_at(adapter: OlxAdapter, next_page: int, plan: FetchPlan | None = None) -> dict:
-    search = urlencode(adapter._search_params(plan or FetchPlan()))
-    return {"search": search, "next_page": next_page}
+#: When the positions the tests start from were saved.
+EARLIER = "2026-12-01T08:00:00+00:00"
+
+
+def saved_at(adapter: OlxAdapter, next_page: int, prices=(None, None), city_ids=()) -> dict:
+    """A scan position as an earlier run saved it."""
+    search = urlencode(adapter._search_params(prices, city_ids))
+    position = {"next_page": next_page, "started_at": EARLIER, "scanned_at": EARLIER, "pages": 12}
+    return {"searches": {search: position}}
+
+
+def next_pages(result) -> list[int]:
+    """Where each search's scan continues, in the order of the searches."""
+    return [position["next_page"] for position in result.resume["searches"].values()]
+
+
+def started_over(result) -> bool:
+    """Whether the run's (only) scan started over in it."""
+    (position,) = result.resume["searches"].values()
+    return position["started_at"] != EARLIER
 
 
 class TestNewestThenOlderPages:
@@ -669,7 +686,8 @@ class TestNewestThenOlderPages:
         result = await adapter.fetch_raw_listings(plan=plan)
         assert market.pages == [1, 6, 7]
         assert {r.listing_id for r in result.listings} == market.ids(1, 6, 7)
-        assert result.resume == saved_at(adapter, 8)
+        assert next_pages(result) == [8]
+        assert not started_over(result)
         assert result.completed is True
         assert result.exhausted is False
 
@@ -683,7 +701,7 @@ class TestNewestThenOlderPages:
                          resume=saved_at(adapter, 6))
         result = await adapter.fetch_raw_listings(plan=plan)
         assert market.pages == [1, 2, 3, 6, 7]  # page 3 ends with an unchanged ad
-        assert result.resume == saved_at(adapter, 8)
+        assert next_pages(result) == [8]
 
     @pytest.mark.asyncio
     async def test_only_renewed_ads_on_the_newest_pages(self, olx_source_config):
@@ -693,7 +711,8 @@ class TestNewestThenOlderPages:
         plan = FetchPlan(known_ads=renewed, resume=saved_at(adapter, 7))
         result = await adapter.fetch_raw_listings(plan=plan)
         assert market.pages == [1, 2, 3, 4]  # the unread ads continue right after them
-        assert result.resume == saved_at(adapter, 5)
+        assert next_pages(result) == [5]
+        assert started_over(result)
 
     @pytest.mark.asyncio
     async def test_unread_ads_right_after_the_newest_pages_come_first(self, olx_source_config):
@@ -703,20 +722,31 @@ class TestNewestThenOlderPages:
             plan=FetchPlan(resume=saved_at(adapter, 7))  # nothing stored yet
         )
         assert market.pages == [1, 2, 3, 4]
-        assert result.resume == saved_at(adapter, 5)
+        assert next_pages(result) == [5]
 
     @pytest.mark.asyncio
     async def test_position_of_another_search_is_ignored(self, olx_source_config):
         market = Market()
         adapter = walker(olx_source_config, market)
         plan = FetchPlan(
-            price_max_bam=2500,
+            price_ranges=((None, 2500),),
             known_ads=market.dates(1),
             resume=saved_at(adapter, 6),  # saved before the budget narrowed the search
         )
         result = await adapter.fetch_raw_listings(plan=plan)
         assert market.pages == [1, 2, 3]
-        assert result.resume == saved_at(adapter, 4, plan)
+        assert next_pages(result) == [4]
+
+    @pytest.mark.asyncio
+    async def test_a_position_saved_by_an_earlier_version_still_counts(self, olx_source_config):
+        market = Market()
+        adapter = walker(olx_source_config, market)
+        search = urlencode(adapter._search_params())
+        plan = FetchPlan(known_ads=market.dates(1), resume={"search": search, "next_page": 6})
+        result = await adapter.fetch_raw_listings(plan=plan)
+        assert market.pages == [1, 6, 7]
+        assert next_pages(result) == [8]
+        assert "started_at" not in result.resume["searches"][search]  # nobody noted it
 
     @pytest.mark.asyncio
     async def test_position_past_the_last_page_starts_over(self, olx_source_config):
@@ -733,7 +763,10 @@ class TestNewestThenOlderPages:
         plan = FetchPlan(known_ads=market.dates(1), resume=saved_at(adapter, 9))
         result = await adapter.fetch_raw_listings(plan=plan)
         assert market.pages == [1, 9, 10]
-        assert result.resume == saved_at(adapter, 2)
+        assert next_pages(result) == [2]
+        assert started_over(result)
+        (position,) = result.resume["searches"].values()
+        assert position["pages"] == 10
 
     @pytest.mark.asyncio
     async def test_scan_starts_over_after_the_last_page_olx_serves(self, olx_source_config):
@@ -743,7 +776,8 @@ class TestNewestThenOlderPages:
         result = await adapter.fetch_raw_listings(plan=plan)
         assert market.pages == [1, 6, 7]
         assert {r.listing_id for r in result.listings} == market.ids(1, 6)
-        assert result.resume == saved_at(adapter, 2)
+        assert next_pages(result) == [2]
+        assert result.resume["searches"].popitem()[1]["pages"] == 6
         assert result.completed is True
         assert result.errors == []
 
@@ -767,7 +801,8 @@ class TestNewestThenOlderPages:
         )
         result = await adapter.fetch_raw_listings(plan=plan)
         assert market.pages == [1, 4, 5]
-        assert result.resume == saved_at(adapter, 2)
+        assert next_pages(result) == [2]
+        assert result.resume["searches"].popitem()[1]["pages"] == 5
 
     @pytest.mark.asyncio
     async def test_newest_page_already_too_old_needs_no_scan(self, olx_source_config):
@@ -777,7 +812,7 @@ class TestNewestThenOlderPages:
             plan=FetchPlan(posted_after=market.posted(2), resume=saved_at(adapter, 6))
         )
         assert market.pages == [1]
-        assert result.resume == saved_at(adapter, 2)
+        assert next_pages(result) == [2]
 
     @pytest.mark.asyncio
     async def test_block_in_the_scan_keeps_its_place(self, olx_source_config):
@@ -787,7 +822,7 @@ class TestNewestThenOlderPages:
         result = await adapter.fetch_raw_listings(plan=plan)
         assert result.blocked is True
         assert 8 not in market.pages
-        assert result.resume == saved_at(adapter, 7)
+        assert next_pages(result) == [7]
         assert {r.listing_id for r in result.listings} == market.ids(1, 6)
 
     @pytest.mark.asyncio
@@ -817,11 +852,87 @@ class TestNewestThenOlderPages:
     async def test_budget_narrowed_search_is_never_the_whole_catalogue(self, olx_source_config):
         market = Market(count=8)
         result = await walker(olx_source_config, market).fetch_raw_listings(
-            plan=FetchPlan(price_min_bam=1500, price_max_bam=2500)
+            plan=FetchPlan(price_ranges=((1500, 2500),))
         )
         assert market.pages == [1, 2]
         assert result.completed is True
         assert result.exhausted is False
+
+
+class TestSeparateBudgets:
+    """Budgets with a gap between them have a search each."""
+
+    BUDGETS = ((None, 400), (1500, 2500))
+
+    def markets(self, *counts: int, **kwargs):
+        """One market for each budget; the ads of the second have ids of their own."""
+        cheap, dear = (Market(count, **kwargs) for count in counts or (40, 24))
+        dear.ads = [(ad_id + 1000, ts) for ad_id, ts in dear.ads]
+
+        def answer(url: str) -> httpx.Response:
+            return (cheap if "price_to=400" in url else dear)(url)
+
+        return cheap, dear, answer
+
+    def plan(self, cheap, dear, resume=None, **kwargs) -> FetchPlan:
+        known = {**cheap.dates(1), **dear.dates(1)}
+        return FetchPlan(**{"price_ranges": self.BUDGETS, "known_ads": known, "resume": resume, **kwargs})
+
+    @pytest.mark.asyncio
+    async def test_newest_pages_of_each_and_older_pages_of_one_in_turn(self, olx_source_config):
+        cheap, dear, answer = self.markets()
+        adapter = walker(olx_source_config, answer)
+        resume, turns = None, []
+        for _ in range(4):
+            cheap.pages.clear(), dear.pages.clear()
+            result = await adapter.fetch_raw_listings(plan=self.plan(cheap, dear, resume))
+            resume = result.resume
+            turns.append((list(cheap.pages), list(dear.pages)))
+        assert turns == [
+            ([1, 2, 3], [1]), ([1], [1, 2, 3]), ([1, 4, 5], [1]), ([1], [1, 4, 5]),
+        ]
+        assert next_pages(result) == [6, 6]
+        assert result.exhausted is False
+
+    @pytest.mark.asyncio
+    async def test_ads_of_both_come_back(self, olx_source_config):
+        cheap, dear, answer = self.markets()
+        result = await walker(olx_source_config, answer).fetch_raw_listings(plan=self.plan(cheap, dear))
+        assert {r.listing_id for r in result.listings} == cheap.ids(1, 2, 3) | dear.ids(1)
+        assert [
+            (p["price_min"], p["price_max"], p["places"]) for p in result.resume["searches"].values()
+        ] == [(None, 400, False), (1500, 2500, False)]
+
+    @pytest.mark.asyncio
+    async def test_unread_new_ads_wait_for_their_searchs_turn(self, olx_source_config):
+        cheap, dear, answer = self.markets()
+        adapter = walker(olx_source_config, answer, max_pages=2)
+        saved = {
+            **saved_at(adapter, 5, (None, 400))["searches"],
+            **saved_at(adapter, 6, (1500, 2500))["searches"],
+        }
+        # Neither budget's newest pages reach an ad stored earlier.
+        plan = self.plan(cheap, dear, {"searches": saved}, known_ads={})
+        result = await adapter.fetch_raw_listings(plan=plan)
+        assert (cheap.pages, dear.pages) == ([1, 2, 3, 4], [1, 2])
+        assert next_pages(result) == [5, 3]  # the dear ones continue at page 3 next time
+
+    @pytest.mark.asyncio
+    async def test_a_block_ends_all_searches(self, olx_source_config):
+        cheap, dear, answer = self.markets(40, 24, block_page=1)
+        adapter = walker(olx_source_config, answer)
+        plan = self.plan(cheap, dear, saved_at(adapter, 5, (None, 400)))
+        result = await adapter.fetch_raw_listings(plan=plan)
+        assert (len(cheap.pages), dear.pages) == (1, [])
+        assert (result.blocked, result.resume) == (True, None)
+
+    @pytest.mark.asyncio
+    async def test_one_search_where_prices_cannot_be_asked_for(self, olx_source_config):
+        market = Market()
+        cfg = olx_source_config.model_copy(update={"currency": "EUR"})
+        plan = FetchPlan(price_ranges=self.BUDGETS, known_ads=market.dates(1))
+        await walker(cfg, market).fetch_raw_listings(plan=plan)
+        assert market.pages == [1, 2, 3]
 
 
 class TestScanLimitedToPlaces:
@@ -847,22 +958,22 @@ class TestScanLimitedToPlaces:
 
     @staticmethod
     def at(adapter: OlxAdapter, plan: FetchPlan, next_page: int) -> dict:
-        search = urlencode(adapter._search_params(plan, in_places=True))
-        return {"search": search, "next_page": next_page}
+        return saved_at(adapter, next_page, plan.price_ranges[0], plan.city_ids)
 
     @pytest.mark.asyncio
     async def test_only_the_scan_asks_for_the_places(self, olx_source_config):
         country, places, asked, answer = self.markets()
         adapter = walker(olx_source_config, answer)
-        plan = FetchPlan(price_max_bam=2500, city_ids=self.PLACES, known_ads=country.dates(1))
+        plan = FetchPlan(price_ranges=((None, 2500),), city_ids=self.PLACES, known_ads=country.dates(1))
         result = await adapter.fetch_raw_listings(plan=plan)
         assert (country.pages, places.pages) == ([1], [1, 2])
         assert asked == [None, "37,95", "37,95"]
         # An ad on both the newest page and the places' pages comes back once.
         ids = [r.listing_id for r in result.listings]
         assert len(ids) == len(set(ids)) and set(ids) == country.ids(1) | places.ids(1, 2)
-        assert result.resume == self.at(adapter, plan, 3)
-        assert "price_to=2500" in result.resume["search"]
+        assert next_pages(result) == [3]
+        (position,) = result.resume["searches"].values()
+        assert (position["price_min"], position["price_max"], position["places"]) == (None, 2500, True)
         assert (result.completed, result.exhausted) == (True, False)
 
     @pytest.mark.asyncio
@@ -874,16 +985,15 @@ class TestScanLimitedToPlaces:
         plan = replace(plan, resume=self.at(adapter, plan, 3))
         result = await adapter.fetch_raw_listings(plan=plan)
         assert (country.pages, places.pages) == ([1], [3])
-        assert result.resume == self.at(adapter, plan, 1)
+        assert next_pages(result) == [1]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("saved_for", [frozenset(), frozenset({42})])
     async def test_position_of_other_places_is_ignored(self, olx_source_config, saved_for):
         country, places, _, answer = self.markets()
         adapter = walker(olx_source_config, answer)
-        other = FetchPlan(city_ids=saved_for)
         plan = FetchPlan(city_ids=self.PLACES, known_ads=country.dates(1),
-                         resume=self.at(adapter, other, 3))
+                         resume=saved_at(adapter, 3, city_ids=saved_for))
         await adapter.fetch_raw_listings(plan=plan)
         assert places.pages == [1, 2]
 
@@ -913,5 +1023,5 @@ class TestScanLimitedToPlaces:
         result = await adapter.fetch_raw_listings(plan=plan)
         assert places.pages == [1]
         assert {r.listing_id for r in result.listings} == country.ids(1)
-        assert result.resume == self.at(adapter, plan, 1)
+        assert next_pages(result) == [1]
         assert (result.completed, result.errors) == (True, [])
