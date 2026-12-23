@@ -33,10 +33,7 @@ async def settings_page(request: Request):
             "currency": config.currency,
             "timezone": config.timezone,
             "database_path": config.database.path,
-            "enabled_sources": [
-                {"name": s.name, "adapter": s.adapter_type, "category": s.category}
-                for s in config.enabled_sources
-            ],
+            "enabled_sources": config.enabled_sources,
             "default_profile": config.scoring.default_profile,
             "location": location_text(config.location) or "All of Bosnia and Herzegovina (location ignored)",
             "notification": {

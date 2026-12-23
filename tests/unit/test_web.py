@@ -900,6 +900,77 @@ async def test_settings_general_unknown_place(tmp_path, storage, base_config_dic
     assert app.state.config.location.places == ()
 
 
+# --------------------------------------------------------------------------- #
+# Fetch limits
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture()
+def fetching(storage, base_config_dict, write_config):
+    """An app with one source and its general-settings form's fields."""
+    base_config_dict["sources"] = [
+        {"name": "olx_ba", "max_pages": 3, "older_pages_per_run": 2, "delay_between_requests_seconds": 5,
+         "ad_page_delay_seconds": 3, "ad_pages_per_run": 12},
+        {"name": "off", "enabled": False, "max_pages": 9},
+    ]
+    return create_app(storage=storage, config=AppConfig.model_validate(base_config_dict),
+                      config_path=write_config(base_config_dict))
+
+
+async def _save_limits(app, **fields):
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://x") as c:
+        page = _soup((await c.get("/settings/general")).text)
+        shown = {i["name"]: i["value"] for i in page.select("input[name$=':olx_ba']")}
+        assert not page.select("input[name$=':off']")
+        data = {**shown, **{f"{name}:olx_ba": value for name, value in fields.items()}}
+        return shown, await c.post("/settings/general", data=data, follow_redirects=False)
+
+
+@pytest.mark.asyncio
+async def test_fetch_limits_are_saved(fetching):
+    shown, r = await _save_limits(
+        fetching, max_pages="5", older_pages_per_run="0", delay_between_requests_seconds="7.5"
+    )
+    assert shown == {
+        "max_pages:olx_ba": "3", "older_pages_per_run:olx_ba": "2",
+        "delay_between_requests_seconds:olx_ba": "5",
+    }
+    assert r.status_code == 303
+    source, other = fetching.state.config.sources
+    assert (source.max_pages, source.older_pages_per_run, source.delay_between_requests_seconds) == (5, 0, 7.5)
+    # What the form does not show is kept.
+    assert (source.ad_page_delay_seconds, source.ad_pages_per_run) == (3, 12)
+    assert (other.name, other.enabled, other.max_pages) == ("off", False, 9)
+    async with AsyncClient(transport=ASGITransport(app=fetching), base_url="http://x") as c:
+        assert "Up to 5 newest and 0 older pages, 7.5 s apart" in (await c.get("/settings")).text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field, value, says", [
+    ("max_pages", "21", "max_pages"),
+    ("older_pages_per_run", "two", "not a whole number"),
+    ("delay_between_requests_seconds", "1", "olx_ba: requests must be at least 3 seconds apart"),
+])
+async def test_fetch_limits_out_of_range_are_not_saved(fetching, field, value, says):
+    before = fetching.state.config.sources
+    _, r = await _save_limits(fetching, **{field: value})
+    assert r.status_code == 422
+    assert says in r.text
+    assert _soup(r.text).select_one(f"input[name='{field}:olx_ba']")["value"] == value  # as typed
+    assert fetching.state.config.sources == before
+
+
+@pytest.mark.asyncio
+async def test_a_shorter_delay_set_by_hand_can_stay(fetching):
+    config = fetching.state.config
+    source = config.sources[0].model_copy(update={"delay_between_requests_seconds": 2.0})
+    fetching.state.config = config.model_copy(update={"sources": [source, *config.sources[1:]]})
+    _, r = await _save_limits(fetching, max_pages="4")
+    assert r.status_code == 303
+    saved = fetching.state.config.sources[0]
+    assert (saved.max_pages, saved.delay_between_requests_seconds) == (4, 2.0)
+
+
 @pytest.mark.asyncio
 async def test_profile_form_has_a_distance_weight(client):
     r = await client.get("/settings/profiles/new")

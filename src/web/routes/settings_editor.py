@@ -59,6 +59,15 @@ def reload_config(app: Any) -> None:
 _NOTIFICATION_FLOAT_FIELDS = ("minimum_score", "min_price_drop_percent", "cooldown_hours")
 _NOTIFICATION_INT_FIELDS = ("max_notifications_per_run",)
 
+#: Each enabled source's fields on that form, named "<field>:<source>".
+_SOURCE_FIELDS: dict[str, type[int] | type[float]] = {
+    "max_pages": int,
+    "older_pages_per_run": int,
+    "delay_between_requests_seconds": float,
+}
+#: The shortest delay between search requests the form accepts (PRD §3.1, §6.5).
+MIN_DELAY_SECONDS = 3.0
+
 
 def _redirect_with_flash(url: str, msg: str) -> RedirectResponse:
     """Redirect (303 → GET) with a flash message in the query string."""
@@ -192,6 +201,33 @@ def _rebuild_config(
     if profiles is not None:
         data["profiles"] = profiles
     return AppConfig.model_validate(data)
+
+
+def _source_form(config: AppConfig) -> dict[str, Any]:
+    """The enabled sources' fetch limits, as the form names them."""
+    return {
+        f"{field}:{source.name}": f"{getattr(source, field):g}"
+        for source in config.enabled_sources
+        for field in _SOURCE_FIELDS
+    }
+
+
+def _sources_update(form: FormData, config: AppConfig, errors: list[str]) -> list[dict[str, Any]]:
+    """Every source, with the fetch limits in ``form``; a field left empty or
+    out keeps its value. A delay below :data:`MIN_DELAY_SECONDS` can only be
+    kept, not chosen."""
+    out = []
+    for source in config.sources:
+        data = source.model_dump(mode="json", exclude_none=True)
+        for field, cast in _SOURCE_FIELDS.items():
+            value = _parse_number(form, f"{field}:{source.name}", cast, errors)
+            if value is None:
+                continue
+            if field == "delay_between_requests_seconds" and value < MIN_DELAY_SECONDS and value != data[field]:
+                errors.append(f"{source.name}: requests must be at least {MIN_DELAY_SECONDS:g} seconds apart")
+            data[field] = value
+        out.append(data)
+    return out
 
 
 def location_update(form: FormData, errors: list[str]) -> dict[str, Any]:
@@ -476,6 +512,7 @@ async def general_settings_form(request: Request):
             "digest_weekday": config.notification.digest.weekday,
             "digest_hour": config.notification.digest.hour,
             "digest_deals_per_profile": config.notification.digest.deals_per_profile,
+            **_source_form(config),
         }
     return _general_page(request, config, form_data, flash=request.query_params.get("flash", ""))
 
@@ -497,6 +534,8 @@ def _general_page(
             "errors": errors or [],
             "flash": flash,
             "location": location_form(form_data, config),
+            "sources": config.enabled_sources if config else [],
+            "min_delay_seconds": MIN_DELAY_SECONDS,
             "weekdays": WEEKDAYS,
             "alerts_on": config.notification.enabled if config else True,
             "digest_schedule": (
@@ -548,6 +587,8 @@ async def general_settings_save(request: Request):
                 notif_updates["digest"][fld] = val
     if notif_updates:
         updates["notification"] = notif_updates
+
+    updates["sources"] = _sources_update(form, config, errors)
 
     if "location" in form:
         updates["location"] = location_update(form, errors)

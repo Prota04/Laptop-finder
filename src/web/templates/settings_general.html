@@ -38,6 +38,41 @@
     </div>
   </fieldset>
 
+  {% for source in sources %}
+  <fieldset>
+    <legend>Fetching from {{ source.name }}</legend>
+    <div class="fieldset-body">
+    <p class="muted">A check reads the newest result pages until it meets ads it already has, then a few
+      older ones, so prices and “still listed” stay up to date. More pages, or less time between them,
+      find more at once but ask more of the site, which may block the app for it.</p>
+    <div class="form-grid">
+      <label>
+        Newest pages per check, at most
+        <input type="number" name="max_pages:{{ source.name }}" min="1" max="20" required
+               value="{{ form_data.get('max_pages:' ~ source.name, '') }}">
+      </label>
+      <label>
+        Older pages per check (0 = off)
+        <input type="number" name="older_pages_per_run:{{ source.name }}" min="0" max="20" required
+               value="{{ form_data.get('older_pages_per_run:' ~ source.name, '') }}">
+      </label>
+      <label>
+        Seconds between requests
+        <input type="number" name="delay_between_requests_seconds:{{ source.name }}" step="any" required
+               min="{{ [min_delay_seconds, source.delay_between_requests_seconds]|min|round(2) }}"
+               value="{{ form_data.get('delay_between_requests_seconds:' ~ source.name, '') }}">
+      </label>
+    </div>
+    {% if source.ad_page_delay_seconds is not none %}
+    <p class="meta">Ads' own pages are {{ '%g'|format(source.ad_page_delay_seconds) }} seconds apart instead
+      (<code>ad_page_delay_seconds</code> in config.json). <a href="/logs">Where the scan of older pages is</a></p>
+    {% else %}
+    <p class="meta"><a href="/logs">Where the scan of older pages is</a></p>
+    {% endif %}
+    </div>
+  </fieldset>
+  {% endfor %}
+
   <fieldset>
     <legend>Notification Thresholds</legend>
     <div class="fieldset-body">

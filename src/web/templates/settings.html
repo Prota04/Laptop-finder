@@ -43,11 +43,12 @@
   </section>
 
   <section class="panel" aria-labelledby="sources-h">
-    <div class="panel-head"><h2 id="sources-h">Sources</h2><span class="meta">Enabled in config.json</span></div>
+    <div class="panel-head"><h2 id="sources-h">Sources</h2><a href="/settings/general" class="meta">Edit</a></div>
     {% if summary.enabled_sources %}
     <table class="data-table">
-      <thead><tr><th>Name</th><th>Adapter</th><th>Category</th></tr></thead>
-      <tbody>{% for s in summary.enabled_sources %}<tr><td>{{ s.name }}</td><td>{{ s.adapter }}</td><td>{{ s.category }}</td></tr>{% endfor %}</tbody>
+      <thead><tr><th>Name</th><th>Category</th><th>Each check</th></tr></thead>
+      <tbody>{% for s in summary.enabled_sources %}<tr><td>{{ s.name }}</td><td>{{ s.category }}</td>
+        <td>Up to {{ s.max_pages }} newest and {{ s.older_pages_per_run }} older pages, {{ '%g'|format(s.delay_between_requests_seconds) }} s apart</td></tr>{% endfor %}</tbody>
     </table>
     {% else %}<div class="panel-body muted">No enabled sources configured.</div>{% endif %}
   </section>

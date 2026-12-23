@@ -93,6 +93,10 @@ Each source is an entry in the `sources` array. Only enabled sources run:
 }
 ```
 
+`max_pages`, `older_pages_per_run` and `delay_between_requests_seconds` can also
+be changed on the dashboard, under **Settings → General**; the form takes no
+delay shorter than 3 seconds.
+
 #### What a run reads from OLX
 
 OLX has tens of thousands of laptop ads at 48 a page, far too many to read on
@@ -692,7 +696,7 @@ reload, since the page's data is from before the check.
 | `/profiles/premade` | Every premade profile, marked when you already have one by that name. **Add and turn on** (POST `/profiles/premade/add`) copies one into the config; **Customize** opens it in the profile editor (`/settings/profiles/new?preset=…`). |
 | `/logs` | Recent runs with their status (`success`, `partial`, `interrupted`, `failed`, …) and the warnings and errors each one reported. Under them, where the scan of older pages is: the next page of each search, how many the last whole scan had, and when it last started over. |
 | `/settings` | Summary of sources and notification thresholds. |
-| `/settings/profiles`, `/settings/general` | Editors for search profiles and general settings (check interval, alert thresholds, deal digest, location). The digest section shows when the next digest goes and when the last one went. Saved changes reach the running scheduler without a restart. |
+| `/settings/profiles`, `/settings/general` | Editors for search profiles and general settings (check interval, pages per check and the seconds between requests of each source, alert thresholds, deal digest, location). The digest section shows when the next digest goes and when the last one went. Saved changes reach the running scheduler without a restart. |
 | `/pipeline/run` (POST) | The **Run Check** button: starts one pipeline run in the background and returns to the page, which shows its progress. Refused while a check runs. |
 | `/pipeline/status` | JSON: whether a check is running, its progress, how the last one ended and the status strip's values. The page asks every second during a check, every 15 seconds otherwise. |
 
