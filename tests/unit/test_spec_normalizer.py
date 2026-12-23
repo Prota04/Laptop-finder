@@ -538,7 +538,7 @@ class TestGamingCards:
     @pytest.mark.parametrize(
         ("text", "expected", "vram"),
         [
-            ("Core 5 205H/16GB 512 GB SSD Nvidia GF. 3050-4GB Purple", "NVIDIA GeForce RTX 3050 Laptop", None),
+            ("Core 5 205H/16GB 512 GB SSD Nvidia GF. 3050-4GB Purple", "NVIDIA GeForce RTX 3050 Laptop", 4),
             ("Alienware gaming laptop, GFX 3070, 15.6\"", "NVIDIA GeForce RTX 3070 Laptop", None),
             ("i7 10850H / 32GB RAM / NVIDIA 1050/15.6\" FHD", "NVIDIA GeForce GTX 1050 Laptop", None),
             ("Gigabyte NB Gaming A16 Ryzen 7 260, 5050 8GB, 165Hz", "NVIDIA GeForce RTX 5050 Laptop", 8),
@@ -599,6 +599,49 @@ class TestGamingCards:
     )
     def test_lines_only_sold_with_a_card(self, title, gaming):
         assert sn.is_gaming_line(title) is gaming
+
+
+class TestSizesThatAreSomethingElse:
+    """Figures that December 2026 ads had read as memory or storage."""
+
+    @pytest.mark.parametrize(
+        ("text", "ram", "storage"),
+        [
+            # the "G" of a model's generation is no gigabyte
+            ("Poslovni laptop HP EliteBook 8 G1i 14", None, None),
+            ("LENOVO ThinkBook 16 G9 IRL", None, None),
+            ("Laptop HP 250 G10 AK9Q2ATW/32GB", 32, None),
+            ("HP 250 G8 16g 512g", 16, 512),
+            # the graphics card's memory
+            ("HP 470 G7 i5-10210U/16/256/1tb/grafička 2gb", 16, 1024),
+            ("ACER V3 i7-4702MQ / 16GB / SSD/ NVIDIA 750M 4GB", 16, None),
+            ("i7 6700HQ; NVIDIA 4GB; 20GB", 20, None),
+            ("HP ZBook 15 Fury/T1200 4GB DDR6", None, None),
+            ("Intel Core 5 210H, 3050 6GB, 8GB, 512GB", 8, 512),
+            # a figure run together with the clock speed, a drive in "TB"
+            ("Ryzen 3 30, 4.1GHz8GB DDR4", 8, None),
+            ("Asus Ryzen 5 40 2.8 GHz 8GB SSD 512 TB", 8, 512),
+            ("ThinkPad i7 16GB SSD GTX950m", 16, None),
+            ("Lenovo ThinkPad E14 i5-1135G7/32GB/256 M2", 32, 256),
+            # titles cut short or run together
+            ('HP EliteBook 640 G11 U7/16/51214" FHD', 16, 512),
+            ("HP PB4G1iR16 5-120U 16 16GB/5116'' FHD", 16, 512),
+            ('HP EliteBook 8 16 G2i U7/16/51 16" FHD', 16, 512),
+            ('HP EliteBook 6 G1i 14 U5/16/2514" FHD', 16, 256),
+            ("ASUS VivoBook E1504FA, Ryzen 3 308GB DDR5, 256GB", 8, 256),
+        ],
+    )
+    def test_sizes(self, text, ram, storage):
+        assert (sn.normalize_ram(text), sn.normalize_storage(text).capacity_gb) == (ram, storage)
+
+    def test_an_880m_next_to_an_intel_chip_is_a_geforce(self):
+        assert sn.normalize_gpu("i7 4 Gen Intel GTC 880M 8 giga").canonical == "NVIDIA GeForce GTX 880M"
+        assert sn.normalize_gpu("Ryzen AI 9 365, 880M grafika").canonical == "AMD Radeon 880M"
+
+    def test_drives_laptops_come_with(self):
+        assert all(sn.drive_sold(gb) for gb in (120, 222, 238, 477, 500, 1000, 1500, 2000))
+        assert not any(sn.drive_sold(gb) for gb in (100, 2470, 5116))
+        assert sn.same_drive(1000, 1024) and sn.same_drive(477, 512) and not sn.same_drive(240, 256)
 
 
 class TestShorthandAndNSeries:

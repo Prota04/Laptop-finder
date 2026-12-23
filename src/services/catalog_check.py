@@ -104,6 +104,11 @@ def check_against_maker(
             source=source, checked=check.checked, taken=check.taken,
             upgraded=check.upgraded, disagreed=check.disagreed, facts=dict(answer.facts),
         ),
+        # Two figures in the ad are settled by the one the maker gives.
+        "also_said": {
+            part: said for part, said in specs.also_said.items()
+            if not {"ram": answer.ram_gb, "storage": answer.storage_gb}.get(part)
+        },
     })
     gain = spec_confidence(new_specs, listing.price) - spec_confidence(specs, listing.price)
     cost = sum(missing_costs.get(part, 0.0) * DISAGREEMENT_SHARE for part in check.disagreed)

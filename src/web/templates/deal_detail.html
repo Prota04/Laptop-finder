@@ -47,6 +47,9 @@
       {%- elif taken and part in (maker.taken or []) -%}
         <div class="meta">{{ _('Completed from {source}', source=stored_text(maker.source)) }}</div>
       {%- endif -%}
+      {%- if part in (specs.also_said or {}) -%}
+        <div class="meta">{{ _("The ad also says {said}.", said=specs.also_said[part]) }}</div>
+      {%- endif -%}
     {%- endmacro %}
     <section class="panel" aria-labelledby="specs-h">
       <div class="panel-head"><h2 id="specs-h">{{ _("Specifications") }}</h2>

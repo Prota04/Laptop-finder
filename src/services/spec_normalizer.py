@@ -641,11 +641,23 @@ _VRAM_RE = re.compile(
 )
 
 
+#: A graphics card by name, "RTX 4060", "R7 360", or by number alone, "3050".
+_CARD = (
+    r"(?:\b(?:rtx|gtx|mx|rx|quadro)[\s\-]*[a-z]?\d{3,4}(?:[\s\-]?(?:ti|super|xt|x|ada|m))?"
+    r"|\br[579][\s\-]+m?3\d{2}x?|\bgt\s?\d{3}m?|\bt(?:1000|1200|2000)"
+    r"|(?<![\w./\-])[2-5]0[5-9]0(?:[\s\-]?ti)?)"
+)
 #: "GTX 1650 4GB": a figure this small right after a graphics card is its own memory.
-_GPU_VRAM_RE = re.compile(
-    r"\b(?:rtx|gtx|mx|rx|quadro)[\s\-]*[a-z]?\d{3,4}(?:[\s\-]?(?:ti|super|xt|x|ada|m))?[\s,]+([246])\s?gb\b",
+_GPU_VRAM_RE = re.compile(_CARD + r"[\s,\-]+(?:od\s+)?([2346])\s?(?:gb|gigabajta?)\b", re.IGNORECASE)
+#: "NVIDIA 4GB", "Radeon 2 GB", "grafička 2gb", "4GB grafika": the same without the card's name.
+_CARD_MEMORY_RE = re.compile(
+    r"\b(?:nvidia|geforce|radeon|gpu)\s+[1-46]\s?(?:gb|gigabajta?)\b(?!\s*(?:ram|lp?ddr|ddr|memorij))"
+    r"|\b(?:dual)?gra(?:f|ph)i\w*\s+[1-46]\s?(?:gb?|gigabajta?)\b(?!\s*(?:ram|memorij))"
+    r"|(?<![\w.,])[1-46]\s?(?:gb|gigabajta?)\s+(?:gra(?:f|ph)i\w*|gpu|vga)\b(?!\s*:)",
     re.IGNORECASE,
 )
+#: "RTX 4060 8GB" may be the card's memory or the laptop's.
+_CARD_THEN_8GB_RE = re.compile(r"(" + _CARD + r")[\s\-]+8\s?gb\b(?!\s*(?:ram|lp?ddr|ddr|memorij))", re.IGNORECASE)
 
 
 #: "32GB RTX 5060 8GB": with the RAM already stated, a figure after the card is the card's.
@@ -762,6 +774,8 @@ def _normalize_gpu_inner(text: str | None) -> GpuNorm:
         model = (m.group(1) or m.group(2) or "").upper()
         return GpuNorm(f"Intel Arc {model}" if model else "Intel Arc Graphics", True, False, "Intel Arc")
     m = _RADEON_IGPU_M_RE.search(t)
+    if m and "intel" in low and not re.search(r"radeon|ryzen|\bamd\b", low):
+        return dedicated(f"NVIDIA GeForce GTX {m.group(1)}M", "GTX")  # "i7, Intel GTC 880M 8 giga"
     if m and re.search(r"radeon|ryzen|amd|grafi", low):
         return GpuNorm(f"AMD Radeon {m.group(1)}M", True, False, "Radeon Graphics")
     m = _VEGA_RE.search(t)
@@ -1115,6 +1129,7 @@ _GB_PER_TB = 1024
 _MASKS: tuple[re.Pattern[str], ...] = (
     _VRAM_RE,
     _GPU_VRAM_RE,
+    _CARD_MEMORY_RE,
     _CORE_I_RE,
     _ULTRA_RE,
     _CORE_SERIES_RE,
@@ -1133,6 +1148,7 @@ _MASKS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\b\d{1,2}(?:[.,]\d)?\s*(?:\"|''|-?\s?in(?:ch|[cč]\w?)(?:\w*))", re.IGNORECASE),
     re.compile(r"\b1[0-8][.,]\d\b"),
     re.compile(r"\b\d{1,3}\s*%"),
+    re.compile(r"\b\d+(?:[.,]\d+)?\s*ghz(?![a-z])", re.IGNORECASE),  # "4.1GHz8GB"
     re.compile(r"\b\d+(?:[.,]\d+)?\s*(?:mhz|ghz|hz|mah|wh|w|nits?|mp|km|bam|eur|mb)\b|\b\d+\s*€", re.IGNORECASE),
     re.compile(r"\b(?:19|20)\d{2}\b(?!\s*(?:gb|g\b))"),
 )
@@ -1141,8 +1157,17 @@ _DRIVE_WORD = r"(?:ssd|nvme|hdd|sshd|emmc|m\.2|hard\s*(?:drive|dis[ck]))"
 _RAM_WORD = r"(?:ram|lp?ddr\d?x?|ddr\d?|memorij)"
 
 _PAIR_RE = re.compile(
-    r"(?<![\w/.\-])(\d{1,2})\s*(?:gb|g)?\s*(?:ram\s*)?[/+]\s*(\d{3,4})\s*(?:gb|g)?(?![\w/\-.])", re.IGNORECASE
+    r"(?<![\w.\-])(?<!(?<!\b[iur])\d/)(\d{1,2})\s*(?:gb|g)?\s*(?:ram\s*)?[/+]\s*(\d{3,4})\s*(?:gb|g)?(?:(?![\w/\-.])|(?=/\d\s?tb\b))",
+    re.IGNORECASE,
 )
+#: Titles a shop's list cut short or ran together: "U7/16/51214\"" is 512 GB and
+#: 14 inches, "16GB/5116 FHD" 512 and 16, "U7/16/51 16\"" 512 again.
+_CUT_PAIR_RE = re.compile(
+    r"((?<![\d.])(?:8|16|24|32|48|64)(?:gb)?/)(51|25)[26]?\s*(1[3-7])(?=\s*(?:\"|”|''|fhd|wuxga|wqxga|2[.,]?[58]?k))",
+    re.IGNORECASE,
+)
+#: "Ryzen 3 308GB DDR5": a Ryzen 3 30 with 8 GB.
+_RYZEN_THEN_RAM_RE = re.compile(r"\b(ryzen\s+[357]\s+[34]0)(8|16|24|32)(?=gb\b)", re.IGNORECASE)
 #: "16 256SSD" / "8, 256 ssd"
 _LOOSE_PAIR_RE = re.compile(
     r"(?<![\w/.,\-])(\d{1,2})\s*[ ,]\s*(\d{3,4})\s*(?:gb)?\s*(?=" + _DRIVE_WORD + r")", re.IGNORECASE
@@ -1156,7 +1181,7 @@ _UNIT_CAP_RE = re.compile(
 )
 #: The same without a unit: "256 SSD" and "SSD: 256".
 _BARE_BEFORE_WORD_RE = re.compile(
-    r"(?<![a-z0-9])(?<![^a-z]\d[.,])(\d{1,4})(?=[\s\-]*(" + _DRIVE_WORD + r"|" + _RAM_WORD + r"))",
+    r"(?<![a-z0-9])(?<![^a-z]\d[.,])(\d{1,4})(?=[\s\-]*(" + _DRIVE_WORD + r"|m2\b|" + _RAM_WORD + r"))",
     re.IGNORECASE,
 )
 _BARE_AFTER_WORD_RE = re.compile(
@@ -1185,6 +1210,10 @@ class _Cap:
     role: str | None  # "ram" | "ssd" | "hdd" | "emmc" | None
 
 
+#: What follows the G of a model's generation: "G8", "G1i", "G10".
+_GENERATION_RE = re.compile(r"\d{1,2}[a-z]{0,2}(?![\w])", re.IGNORECASE)
+
+
 def _drive_role(word: str) -> str:
     w = word.lower()
     if w == "emmc":
@@ -1196,6 +1225,8 @@ def _drive_role(word: str) -> str:
 
 def _prepare_capacity_text(text: str | None) -> str:
     t = _RAM_THEN_VRAM_RE.sub(r"\1", clean_text(text).lower())
+    t = _RYZEN_THEN_RAM_RE.sub(r"\1 \2", t)
+    t = _CUT_PAIR_RE.sub(lambda m: f"{m.group(1)}{'512' if m.group(2) == '51' else '256'} {m.group(3)}", t)
     for rx in _MASKS:
         t = rx.sub(lambda m: " " + "x" * max(0, m.end() - m.start() - 2) + " ", t)
 
@@ -1219,11 +1250,15 @@ def _capacities(t: str) -> list[_Cap]:
     for m in _UNIT_CAP_RE.finditer(t):
         unit = m.group(3).lower()
         amount = float(m.group(2).replace(",", ".")) * int(m.group(1) or 1)
+        if unit.startswith("t") and amount in _DISK_SIZES:
+            unit = "gb"  # "SSD 512 TB"
         gb = int(amount * _GB_PER_TB) if unit.startswith("t") else int(amount)
         before, after = t[max(0, m.start() - 30):m.start()], t[m.end():m.end() + 40]
         after_ram = _AFTER_RAM_RE.match(after)
         if unit == "g" and not (after_ram or gb in (8, 12, 16, 24, 32) or gb in _DISK_SIZES):
             continue  # "4G" / "5G" is a modem
+        if unit == "g" and _GENERATION_RE.match(after):
+            continue  # "EliteBook 8 G1i", "HP 250 G8"
         if not 1 <= gb <= 8192:
             continue
         spans.append(m.span())
@@ -1279,8 +1314,9 @@ def _split_caps(caps: list[_Cap]) -> tuple[list[_Cap], list[_Cap]]:
     for c in caps:
         if _is_disk(c):
             # "8GB SSD 256GB": the small figure is the memory, not the drive.
+            # So is "16GB SSD" alone: no laptop's SSD is that small.
             small = c.gb <= 48 and c.role == "ssd" and c.gb in _RAM_SIZES
-            (memory if small and big_disks else disks).append(c)
+            (memory if small and (big_disks or c.gb < 32) else disks).append(c)
         elif c.gb in _RAM_SIZES:
             memory.append(c)
     return memory, disks
@@ -1305,6 +1341,12 @@ def normalize_ram(text: str | None) -> int | None:
         if before_disk:
             return before_disk[-1].gb
     return loose[0].gb
+
+
+def without_card_memory(text: str | None) -> str:
+    """``text`` without an "8GB" right after a graphics card, which may be the
+    card's memory ("RTX 4060 8GB")."""
+    return _CARD_THEN_8GB_RE.sub(r"\1", clean_text(text))
 
 
 #: "DDR4", "LPDDR5X", "DDR3L", "16DDR5", "16GBDDR4"; never the "GDDR6" of a graphics card.
@@ -1342,6 +1384,31 @@ def ram_generation(ram_type: str | None) -> int | None:
     """4 for "DDR4" / "LPDDR4X", 5 for "DDR5" / "LPDDR5X" ..."""
     m = re.search(r"DDR(\d)", ram_type or "")
     return int(m.group(1)) if m else None
+
+
+#: Drive sizes sold in laptops, in GB, HDDs and eMMC included. 1536 is 1 TB and 512 GB.
+_DRIVES_SOLD = (32, 64, 80, 120, 128, 160, 180, 240, 256, 320, 480, 512, 640, 750, 960, 1024, 1152, 1280, 1536,
+                2048, 3072, 4096, 4608, 6144, 8192)
+
+
+def same_drive(a: float, b: float) -> bool:
+    """Whether two figures are one drive's size: "1000 GB" and "1 TB", or as
+    Windows shows it, "477 GB" for 512."""
+    big, small = max(a, b), min(a, b)
+    return small >= 0.965 * big or 0.925 <= small / big <= 0.935
+
+
+def drive_sold(gb: float) -> bool:
+    """Whether laptops have a drive of about this size: not 100, 1200 or 2470 GB."""
+    return any(0.92 <= gb / size <= 1.08 for size in _DRIVES_SOLD)
+
+
+def drives(text: str | None) -> list[tuple[int, str | None]]:
+    """Each drive ``text`` gives: (GB, "ssd" / "hdd" / "emmc" when it says)."""
+    try:
+        return [(c.gb, c.role) for c in _split_caps(_capacities(_prepare_capacity_text(text)))[1]]
+    except Exception:  # parsing must not take down a run (PRD §18)
+        return []
 
 
 def normalize_storage(text: str | None) -> StorageNorm:

@@ -141,6 +141,9 @@ class ParsedSpecs(BaseModel):
     battery_wh: float | None = None
     battery_health: str | None = None
     operating_system: str | None = None
+    #: "ram" / "storage" -> another figure the ad gives for it, when its title,
+    #: characteristics and description don't settle which is right.
+    also_said: dict[str, str] = Field(default_factory=dict)
     #: The ad checked against the maker's specs for its laptop, when they are known.
     catalog: CatalogCheck | None = None
 

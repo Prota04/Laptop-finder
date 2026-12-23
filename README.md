@@ -229,6 +229,21 @@ the characteristic, then the description. A card the description names counts
 even when the ad ticks only "Integrisana" (integrated): in December 2026 every
 such ad had the card.
 
+A gaming laptop (ROG, TUF, Legion, LOQ, Nitro, Victus, Katana...) always has a
+graphics card. If the ad gives only its number ("i7, 4060, 16GB"), that is the
+card. If it gives only an ASUS or MSI model code, the card comes from the
+letters that stand for it: G614P**R** has an RTX 5070 Ti, and the deal page says
+"its model code G614PR". Otherwise the card stays unknown, and the CPU's
+built-in graphics are never shown in its place.
+
+RAM, storage and screen size are read from all three places separately, and two
+that agree outvote the third: a title with 16 GB and a description with 16 GB
+beat a characteristic of 32 GB. If only two places give a figure and they
+differ, the title's counts, the deal page adds "The ad also says 16 GB", and the
+ad loses 5 points of confidence. Drives a few percent apart are one drive (1000
+GB and 1 TB, 477 and 512 GB). A characteristic of 12 GB of RAM counts only when
+nothing else gives a figure, as many shop ads have it whatever the laptop has.
+
 #### Hardware from other ads for the same laptop
 
 Many shop ads name the laptop but not its processor: "HP ProBook 4 G1i 14
@@ -341,8 +356,9 @@ Some characteristics are placeholders that many shop ads carry whatever the
 laptop has, and are ignored: a drive of exactly 100 GB ("SSD kapacitet: 100
 gb"), a drive under 32 GB (RAM typed into the wrong field), an HDD no larger
 than the SSD (the same drive given twice) and the screen-size ranges "više od
-19" and "manje od 10.1". The ad still shows them; the specs come from the
-title and description instead, or stay unknown.
+19" and "manje od 10.1". So is a size no drive is sold in ("2470 gb"). The ad
+still shows them; the specs come from the title and description instead, or
+stay unknown.
 
 A source's search and ad pages share one connection and one pace for the
 whole check. Ads stored earlier are scored again on every check, but their

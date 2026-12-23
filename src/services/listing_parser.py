@@ -25,7 +25,7 @@ import hashlib
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Callable
 
 from src.config import (
     DEFAULT_CONFIG_PATH,
@@ -550,9 +550,16 @@ _VRAM_KEY = "Memorija grafičke"
 _SSD_KEY, _HDD_KEY, _DISPLAY_KEY = "SSD kapacitet", "HDD kapacitet", "Display"
 _NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)?")
 
-#: A drive size many shop ads carry whatever the laptop has: no laptop drive
-#: is 100 GB.
-_PLACEHOLDER_DRIVE_GB = 100
+_RAM_KEY = "RAM"
+
+#: A memory size many shop ads carry whatever the laptop has. Some laptops do
+#: have it, so it counts when the ad says nothing else.
+_PLACEHOLDER_RAM_GB = 12
+#: What an ad that gives two figures for its memory or storage loses in
+#: confidence, for each.
+_UNSETTLED_COST = 0.05
+#: Two screen sizes this close are one screen, rounded ("15" and "15.6").
+_SAME_SCREEN = 0.65
 #: Smaller "drives" are RAM typed into the wrong field (8, 16 GB).
 _MIN_DRIVE_GB = 32
 #: The ends of OLX's screen-size list, "more than 19" and "less than 10.1":
@@ -582,8 +589,9 @@ def ad_page_attributes(attributes: dict[str, str]) -> dict[str, str]:
 def _without_placeholders(params: dict[str, str]) -> dict[str, str]:
     """``params`` without the characteristics that say nothing about the laptop.
 
-    Drops a drive of exactly 100 GB or under 32 GB, an HDD no larger than the
-    SSD (the same drive given twice), and a screen size given as a range.
+    Drops a drive of a size no laptop has (100 GB, which many shop ads carry,
+    2470 GB) or under 32 GB, an HDD no larger than the SSD (the same drive
+    given twice), and a screen size given as a range.
     """
     out = dict(params)
     sizes: dict[str, float] = {}
@@ -592,7 +600,7 @@ def _without_placeholders(params: dict[str, str]) -> dict[str, str]:
         if number is None:
             continue
         gb = float(number.group().replace(",", "."))
-        if gb == _PLACEHOLDER_DRIVE_GB or gb < _MIN_DRIVE_GB:
+        if gb < _MIN_DRIVE_GB or not sn.drive_sold(gb):
             del out[key]
         else:
             sizes[key] = gb
@@ -646,6 +654,68 @@ def _pick_gpu(named_by: list[str | None], description: str | None, fallback: str
     return sn.normalize_gpu(fallback)
 
 
+def _settle(said: list[Any], same: Callable[[Any, Any], bool]) -> tuple[Any, Any]:
+    """What an ad says of a part, from its readings in the order they are
+    trusted (None where a source says nothing): the first that another one
+    confirms, else the first. Then the reading it leaves open, if any."""
+    said = [x for x in said if x is not None]
+    for i, x in enumerate(said):
+        if any(same(x, y) for j, y in enumerate(said) if j != i):
+            return x, None
+    return (said + [None, None])[0], (said + [None, None])[1]
+
+
+def _settle_ram(title: str, stated: str | None, description: str | None) -> tuple[int | None, int | None]:
+    """The memory: the title first, then the characteristic, then the description."""
+    in_title = sn.normalize_ram(sn.without_card_memory(title))
+    ticked = sn.normalize_ram(f"{_RAM_KEY}: {stated}") if stated else None
+    described = sn.normalize_ram(description)
+    if in_title is None and ticked is None and described is None:
+        in_title = sn.normalize_ram(title)  # "RTX 4060 8GB" is all it says
+    if ticked == _PLACEHOLDER_RAM_GB and not (in_title is None and described is None):
+        gb, other = _settle([in_title, described, ticked], int.__eq__)
+        return gb, None if other == ticked else other
+    return _settle([in_title, ticked, described], int.__eq__)
+
+
+def _settle_storage(title: str, params: dict[str, str], description: str | None) -> tuple[int | None, int | None]:
+    """The drive, in the same order. Of two sources that agree, the larger
+    figure counts, as "1000 GB" and "1 TB" are one drive."""
+    characteristics = " | ".join(
+        f"{key.split()[0]}: {params[key]}" for key in (_SSD_KEY, _HDD_KEY) if params.get(key)
+    )
+    ssd = sn.normalize_storage(characteristics).capacity_gb if params.get(_SSD_KEY) else None
+    said: list[tuple[int, list[int]] | None] = []  # the drive that counts, and all of them
+    for text in (title, characteristics, description):
+        drives = [(gb, role) for gb, role in sn.drives(text) if sn.drive_sold(gb)]
+        gb = sn.normalize_storage(text).capacity_gb
+        if gb is None or not drives:
+            said.append(None)
+            continue
+        # "16/256/1tb" with an SSD of 256: the terabyte is the hard drive.
+        if ssd and not sn.same_drive(gb, ssd) and any(sn.same_drive(size, ssd) for size, _ in drives) and not any(
+            role == "ssd" and size > ssd for size, role in drives
+        ):
+            gb = ssd
+        said.append((gb, [size for size, _ in drives]))
+    chosen, other = _settle(said, lambda a, b: any(sn.same_drive(a[0], x) for x in b[1])
+                            or any(sn.same_drive(b[0], x) for x in a[1]))
+    if chosen is None:
+        return None, None
+    gb = max(x[0] for x in said if x is not None and sn.same_drive(chosen[0], x[0]))
+    return gb, other[0] if other else None
+
+
+def _settle_screen(title: str, stated: str | None, description: str | None) -> float | None:
+    """The screen size. The characteristic comes last: in December 2026 it was
+    a placeholder (12, 10.1, 19) or rounded wherever it differed."""
+    readings = [sn.normalize_screen_inches(x) for x in (title, description, stated)]
+    size = _settle(readings, lambda a, b: abs(a - b) <= _SAME_SCREEN)[0]
+    if size in (13, 15, 17):  # a name for 13.3, 13.6, 15.3, 15.6, 17.3 …
+        return next((x for x in readings if x and x != size and abs(x - size) <= _SAME_SCREEN), size)
+    return size
+
+
 def _gaming_card(title: str, text: str, gpu: sn.GpuNorm, cpu: sn.CpuNorm) -> tuple[sn.GpuNorm, str | None]:
     """``gpu``, or the card of a gaming laptop whose ad names none, and where
     that was read from when the ad does not say it.
@@ -671,8 +741,9 @@ def parse_specs(title: str, description: str | None, params: dict[str, str]) -> 
 
     The CPU and GPU come from the most specific source, trusted in this order:
     the title, the characteristic naming the part, the description, the other
-    characteristics. Everything else is read from all of them together.
-    Placeholder characteristics are left out first.
+    characteristics. The memory, storage and screen size are read from each on
+    its own, and two that agree outvote the third. Everything else is read
+    from all of them together. Placeholder characteristics are left out first.
     """
     params = _without_placeholders(params)
     param_text = " | ".join(f"{k}: {v}" for k, v in params.items() if k != _VRAM_KEY)
@@ -699,6 +770,11 @@ def parse_specs(title: str, description: str | None, params: dict[str, str]) -> 
             gpu, gpu_type, from_cpu = built_in, "integrated", True
     ram_type = sn.normalize_ram_type(text)
     stor = sn.normalize_storage(text)
+    ram_gb, other_ram = _settle_ram(title, params.get(_RAM_KEY), description)
+    storage_gb, other_drive = _settle_storage(title, params, description)
+    if storage_gb is None and stor.capacity_gb and sn.drive_sold(stor.capacity_gb):
+        storage_gb = stor.capacity_gb
+    also_said = {part: f"{gb} GB" for part, gb in (("ram", other_ram), ("storage", other_drive)) if gb}
     return ParsedSpecs(
         cpu=CpuSpecs(
             raw=cpu.canonical,
@@ -718,16 +794,17 @@ def parse_specs(title: str, description: str | None, params: dict[str, str]) -> 
             from_cpu=from_cpu,
             inferred_from=gpu_source,
         ),
-        ram_gb=sn.normalize_ram(text),
+        ram_gb=ram_gb if ram_gb is not None else sn.normalize_ram(text),
         ram_type=ram_type.type,
         ram_speed_mts=ram_type.speed_mts,
-        storage_gb=stor.capacity_gb,
+        storage_gb=storage_gb,
         storage_type=_storage_type(stor.type),
-        screen_size_inches=sn.normalize_screen_inches(text),
+        screen_size_inches=_settle_screen(title, params.get(_DISPLAY_KEY), description),
         screen=sn.normalize_screen(text),
         battery_wh=sn.normalize_battery_wh(text),
         battery_health=sn.normalize_battery(text),
         operating_system=sn.normalize_os(text),
+        also_said=also_said,
     )
 
 
@@ -811,6 +888,7 @@ def _confidence(specs: ParsedSpecs, price: float | None, suspicious: bool) -> fl
         conf -= 0.15
     if suspicious:
         conf -= 0.15
+    conf -= _UNSETTLED_COST * len(specs.also_said)
     return round(max(0.0, min(conf, 1.0)), 2)
 
 

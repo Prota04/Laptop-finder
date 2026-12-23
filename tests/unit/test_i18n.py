@@ -127,6 +127,7 @@ def test_where_hardware_was_taken_from_has_its_serbian(serbian):
         text = stored_text(f"{origin} for the HP 250 G8")
         assert text.endswith(" za HP 250 G8"), origin
     assert stored_text("2 other ads for the HP 250 G8") == "2 druga oglasa za HP 250 G8"
+    assert stored_text("its model code G614PR") == "oznaka modela G614PR"
 
 
 # --------------------------------------------------------------------------- #

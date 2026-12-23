@@ -98,6 +98,16 @@ def test_less_is_a_disagreement_at_half_the_cost_of_a_missing_part():
     assert got.confidence == pytest.approx(target.confidence - DISAGREEMENT_SHARE * (0.15 + 0.15), abs=0.005)
 
 
+def test_two_figures_in_the_ad_are_settled_by_the_makers():
+    target = ad("HP ProBook 4 G1i 16 B9YX4ET Core Ultra 5 225U 8GB 512GB", description="16GB RAM")
+    assert target.parsed_specs.also_said == {"ram": "16 GB"}
+    got = check(target)
+    assert got.parsed_specs.also_said == {} and got.parsed_specs.ram_gb == 8
+    assert got.confidence == pytest.approx(target.confidence + 0.05)
+    no_memory = CatalogAnswer("icecat", found=True, screen_inches=16.0)
+    assert check(target, no_memory).parsed_specs.also_said == {"ram": "16 GB"}
+
+
 def test_an_hdd_is_worse_than_an_ssd():
     got = check(ad("HP ProBook 4 G1i 16 B9YX4ET 512GB SSD"), CatalogAnswer("partsurfer", True, storage_type="HDD"))
     assert got.parsed_specs.storage_type == "HDD" and "storage" in got.parsed_specs.catalog.disagreed

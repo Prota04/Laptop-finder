@@ -1643,6 +1643,24 @@ async def test_the_deal_page_shows_the_makers_specs(client, storage):
 
 
 @pytest.mark.asyncio
+async def test_the_deal_page_shows_a_second_figure_the_ad_gives(client, storage):
+    now = datetime.now(timezone.utc)
+    storage.upsert_listing(Listing(
+        listing_id="A1", source="olx_ba", title="HP 17-cp3000nm 32GB 512GB", price=900.0, currency="BAM",
+        parsed_specs=ParsedSpecs(
+            ram_gb=32, storage_gb=512, storage_type="SSD", also_said={"ram": "16 GB"},
+            catalog=CatalogCheck(source="Icecat's catalog", taken=["ram"]),  # its type, not its size
+        ),
+        first_seen_at=now, last_seen_at=now, confidence=0.55,
+    ))
+    page = _soup((await client.get("/deals/olx_ba/A1")).text)
+    rows = {row.select_one(".slot-name").get_text(strip=True): row.get_text(" ", strip=True)
+            for row in page.select("table.slots tr")}
+    assert "The ad also says 16 GB." in rows["Memory"]
+    assert "also says" not in rows["Storage"]
+
+
+@pytest.mark.asyncio
 async def test_the_deal_list_marks_an_assumed_cpu(client, storage):
     _borrowed(storage, "B1", exact=False)
     _borrowed(storage, "B2", exact=True)
