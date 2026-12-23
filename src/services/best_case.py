@@ -53,6 +53,8 @@ _BEST_SCREEN = ScreenSpecs(
     width_px=3840, height_px=2400, panel="OLED", refresh_hz=240, nits=600, gamut_p3_pct=100
 )
 _BEST_BATTERY_WH = 100.0
+#: Later than any CPU: an ad for the newest laptop asks the most.
+_BEST_YEAR = 9999
 
 
 @dataclass(frozen=True)
@@ -136,6 +138,7 @@ def best_case(
             gpu_type="integrated" if integrated else "dedicated",
             is_dedicated=not integrated,
         ),
+        "year": _BEST_YEAR,
         "ram_gb": specs.ram_gb or _BEST_RAM_GB,
         "ram_type": specs.ram_type or _BEST_RAM_TYPE,
         "ram_speed_mts": specs.ram_speed_mts or _BEST_RAM_SPEED,

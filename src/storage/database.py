@@ -546,10 +546,19 @@ class Storage:
 
     def active_listings(self) -> list[Listing]:
         """Every active listing, as it was last parsed (for re-scoring)."""
+        return self._listings("is_active = 1")
+
+    def gone_listings(self, *, seen_since: datetime) -> list[Listing]:
+        """The listings no longer for sale that were last seen after ``seen_since``:
+        what they asked is still a market price."""
+        since = seen_since.astimezone(timezone.utc).isoformat(timespec="seconds")
+        return self._listings("is_active = 0 AND last_seen_at >= ?", since)
+
+    def _listings(self, which: str, *params: Any) -> list[Listing]:
         conn = self._require_conn()
         with self._lock:
             rows = conn.execute(
-                "SELECT listing_json FROM listings WHERE is_active = 1 AND listing_json IS NOT NULL"
+                f"SELECT listing_json FROM listings WHERE listing_json IS NOT NULL AND {which}", params
             ).fetchall()
         out: list[Listing] = []
         for row in rows:
@@ -562,18 +571,7 @@ class Storage:
     def all_listings(self) -> list[Listing]:
         """Every stored listing, active or not, as it was last parsed (the
         evidence for hardware taken from other ads for the same laptop)."""
-        conn = self._require_conn()
-        with self._lock:
-            rows = conn.execute(
-                "SELECT listing_json FROM listings WHERE listing_json IS NOT NULL"
-            ).fetchall()
-        out: list[Listing] = []
-        for row in rows:
-            try:
-                out.append(Listing.model_validate_json(row["listing_json"]))
-            except ValueError as exc:
-                logger.warning("stored listing unreadable; skipped: %s", exc)
-        return out
+        return self._listings("1")
 
     def update_specs(self, listing: Listing) -> None:
         """Store specs read again from a stored listing's text.

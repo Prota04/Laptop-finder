@@ -372,7 +372,7 @@ often as the real number.
 The condition is the one the seller ticked, with these exceptions:
 
 - **"New" with an old CPU counts as refurbished**, when the CPU came out in 2020
-  or before: 36 ads in December 2026, most of them for business laptops
+  or before: 37 ads in December 2026, most of them for business laptops
   (EliteBook 840 G5, Latitude 5580). Laptops with CPUs from 2021 are still sold
   new. The year comes from the CPU's model number (`src/services/cpu_age.py`).
 - **Sold for parts, or with a broken screen, counts as damaged**, so profiles with
@@ -505,16 +505,28 @@ travel or display-focused profile.
 - Each weighted part gets 0–100. A part that can't be judged (unknown CPU or
   GPU, RAM not stated) is left out and its weight goes to the others.
 - **Price** (`price_value`) asks two things:
-  - Two thirds of it: is the price low for what the ad has? Each check
-    learns what ads ask for given hardware from all the ads it scores: the
-    CPU and GPU scores, RAM, storage, new or used, Apple or not, and a
-    budget line (Aspire, Vivobook, HP 250...) or a business one (ThinkPad,
-    EliteBook, ProBook...) named in the title
-    (`src/services/market_price.py`). An ad priced like that gets 50; one a
-    typical miss cheaper (about 20% on December 2026 data) 75, and two or
-    more 100; dearer ones lose points the same way. The explanation says
-    how it compares: "Strong price: 281 EUR is 38% below what ads with
-    similar hardware ask (about 453 EUR)."
+  - Two thirds of it: is the price low for this laptop? Each check learns
+    what ads ask (`src/services/market_price.py`) from all the ads it scores
+    and those that went in the last 45 days. First from the laptop: the CPU
+    and GPU scores, how old the CPU is, RAM (size and type), storage, screen,
+    condition, a shop or a private seller, Apple or not, and a budget line
+    (Aspire, Vivobook, HP 250...) or a business one (ThinkPad, EliteBook...).
+    Then from how much more or less the ads for the same brand, series, model
+    and exact code ask; the more there are, the more they count. An ad is not
+    compared with itself or its reposts, nor with ads for the same laptop in
+    the same city at the same price, most likely the same seller's.
+
+    An ad priced like that gets 50; one a typical miss cheaper (about 18% on
+    December 2026 data) 75, and two or more 100; dearer ones lose points the
+    same way. The explanation says how it compares: "Strong price: 281 EUR is
+    38% below what 4 other ads for the same laptop ask (about 453 EUR)."
+
+    How well it predicts, on 4,696 ads with each left out in turn: half of
+    them ask within 11.4% of the prediction (16.5% before the age, the RAM
+    type, the seller and the other ads for the same laptop counted), new ones
+    within 9.4%, used ones 16.9%, and those naming an exact code 7.7%. The
+    age matters most: a laptop from 2012 is worth far less than its CPU score
+    says.
   - The other third: where the price sits in the profile's budget, 100 at
     its minimum and 0 at its maximum. Without a maximum, the dearest ad
     scored stands in for it.

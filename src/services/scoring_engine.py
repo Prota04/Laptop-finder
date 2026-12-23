@@ -966,6 +966,7 @@ class ScoringEngine:
             "gpu_tier": gpu_tier,
             "price_budget_points": budget_points,
             "price_expected_eur": judgement.expected_eur if judgement is not None else None,
+            "same_laptop": judgement.same_laptop if judgement is not None else 0,
         }
         if self.location is not None:
             where = self.location.locate(listing)
@@ -1067,7 +1068,13 @@ class ScoringEngine:
             budget = flags.get("price_budget_points")
             if expected is not None and math.isfinite(expected) and expected > 0:
                 ratio = price_eur / expected
-                like = f"what ads with similar hardware ask (about {expected:.0f} EUR)"
+                same = flags.get("same_laptop") or 0
+                if same > 1:
+                    like = f"what {same} other ads for the same laptop ask (about {expected:.0f} EUR)"
+                elif same:
+                    like = f"what another ad for the same laptop asks (about {expected:.0f} EUR)"
+                else:
+                    like = f"what ads for similar laptops ask (about {expected:.0f} EUR)"
                 if ratio <= _STRONG_PRICE:
                     why.append(f"Strong price: {price_eur:.0f} EUR is {1 - ratio:.0%} below {like}.")
                 elif ratio >= _HIGH_PRICE:

@@ -139,6 +139,8 @@ BREAK_IN_CHECKS = timedelta(days=1)
 BREAKS_KEY = "check_breaks:{source}"
 RESTORED_KEY = "gone_ads_restored:{source}"
 RESTORE_SEEN_WITHIN = timedelta(days=30)
+#: What an ad asked still tells the market price for this long after it is gone.
+PRICES_KEPT_FOR = timedelta(days=45)
 
 #: ``meta`` key of the price drops found on ads' own pages since the last
 #: alerts, for the next check's: [source, listing id, old, new price in EUR].
@@ -1320,7 +1322,7 @@ class PipelineScheduler:
             for p in self.config.active_profiles
         ]
         try:
-            market = market_prices(on_offer, self._build_score_provider())
+            market = market_prices([*on_offer, *self._gone_lately()], self._build_score_provider())
             keep = could_be_a_deal(listings, bars, self.config, market=market, now=self._now_fn())
         except Exception as exc:  # defensive: reading too many pages beats reading none
             r.warnings.append(f"could not tell which ad pages are worth reading: {exc}")
@@ -1604,11 +1606,11 @@ class PipelineScheduler:
     def _market_prices(
         self, r: RunResult, listings: Sequence[Listing], provider: Any
     ) -> MarketPrices | None:
-        """What ads with the same hardware ask, learnt from this check's ads
-        (every active one), so prices are judged against it; None judges them
-        by each profile's budget alone."""
+        """What ads for such laptops ask, learnt from this check's ads (every
+        active one) and those gone lately, so prices are judged against it;
+        None judges them by each profile's budget alone."""
         try:
-            market = market_prices(listings, provider)
+            market = market_prices([*listings, *self._gone_lately()], provider)
         except Exception as exc:  # defensive: the budget can still judge prices
             r.warnings.append(f"market prices not worked out, prices judged by budget alone: {exc}")
             log.exception("market prices could not be fitted")
@@ -1624,6 +1626,9 @@ class PipelineScheduler:
                 market.ads, (math.exp(market.typical_miss) - 1.0) * 100.0,
             )
         return market
+
+    def _gone_lately(self) -> list[Listing]:
+        return self.storage.gone_listings(seen_since=self._now_fn() - PRICES_KEPT_FOR)
 
     def _save_score_history(
         self, r: RunResult, sr: ScoringResult, profile: SearchProfile, provider: Any

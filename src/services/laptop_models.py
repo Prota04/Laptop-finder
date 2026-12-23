@@ -20,10 +20,11 @@ its series. Pure functions, no I/O.
 
 from __future__ import annotations
 
+import functools
 import re
 from dataclasses import dataclass
 
-__all__ = ["LaptopModel", "brand_of", "laptop_models"]
+__all__ = ["LaptopModel", "brand_of", "laptop_models", "price_groups"]
 
 
 @dataclass(frozen=True)
@@ -251,6 +252,39 @@ _BY_BRAND = {
     "hp": _hp, "lenovo": _lenovo, "asus": _asus, "acer": _acer, "dell": _dell, "apple": _apple,
     "msi": _msi, "gigabyte": _gigabyte,
 }
+
+
+#: Series names, as titles write them. What follows ("ThinkPad T14") is the model.
+_SERIES_RE = re.compile(
+    r"\b(thinkpad|thinkbook|ideapad|legion|loq|yoga|v1[457]|elite\s?book|probook|zbook|omnibook|pavilion|envy"
+    r"|victus|omen|spectre|dragonfly|latitude|precision|xps|inspiron|vostro|alienware|dell pro|vivobook|zenbook"
+    r"|tuf|rog|expertbook|proart|chromebook|aspire|swift|nitro|predator|travelmate|extensa|spin"
+    r"|macbook(?: (?:air|pro|neo))?|surface|lifebook|galaxy ?book|matebook|magicbook|gram|katana|cyborg|thin"
+    r"|modern|prestige|stealth|raider|vector|crosshair|sword|creator|toughbook|tecra|satellite|portege|dynabook"
+    r"|aorus|(?:hp )?2[45][05]r?|hp 1[4-7])\b",
+    re.I,
+)
+_SERIES_MODEL_RE = re.compile(
+    r"[\s\-]*(?:(?:slim|pro|plus|go|flip|gaming|x360)\s*)?([a-z]{0,3}\d{1,4}[a-z]{0,2})\b", re.I
+)
+
+
+@functools.lru_cache(maxsize=16384)
+def price_groups(title: str, description: str | None) -> tuple[tuple[str, ...], ...]:
+    """What an ad's laptop has in common with others that cost alike, from the
+    widest to the narrowest: its brand, its series ("thinkpad"), its model
+    ("thinkpad t14") and its exact codes. Empty where the ad does not tell."""
+    brand = brand_of(title)
+    models = laptop_models(title, description)
+    named = _SERIES_RE.search(title)
+    series = re.sub(r"\s", "", named.group(1).lower()) if named else None
+    line = next((m.key for m in models if not m.exact), None)
+    if line is None and named and (number := _SERIES_MODEL_RE.match(title, named.end())):
+        line = f"{series} {number.group(1).lower()}"
+    return tuple(
+        tuple(k for k in keys if k)
+        for keys in ((brand,), (series,), (line,), [m.key for m in models if m.exact])
+    )
 
 
 def brand_of(title: str) -> str | None:

@@ -792,8 +792,16 @@ STORED: dict[str, str | tuple[str, str, str]] = {
     "Price {price} EUR is within budget.": "Cijena od {price} EUR je u okviru budžeta.",
     "No numeric price; kept as price-on-request (price score 0).":
         "Cijena nije navedena brojem; oglas je zadržan kao „cijena na upit” (0 bodova za cijenu).",
-    "what ads with similar hardware ask (about {price} EUR)":
+    "what ads with similar hardware ask (about {price} EUR)":  # scores stored before December 2026
         "cijene oglasa sa sličnim hardverom (oko {price} EUR)",
+    "what ads for similar laptops ask (about {price} EUR)": "cijene sličnih laptopa (oko {price} EUR)",
+    "what another ad for the same laptop asks (about {price} EUR)":
+        "cijene drugog oglasa za isti laptop (oko {price} EUR)",
+    "what {n} other ads for the same laptop ask (about {price} EUR)": (
+        "cijene {n} drugog oglasa za isti laptop (oko {price} EUR)",
+        "cijene {n} druga oglasa za isti laptop (oko {price} EUR)",
+        "cijene {n} drugih oglasa za isti laptop (oko {price} EUR)",
+    ),
     # ---- CPU and graphics -------------------------------------------------------------
     "CPU not named in the ad: {cpu}, taken from {origin}.":
         "Procesor nije naveden u oglasu: {cpu} (izvor: {origin}).",

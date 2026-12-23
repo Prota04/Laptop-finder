@@ -9,6 +9,7 @@ import random
 import pytest
 
 from src.config import ProfileFilters
+from src.models.domain import CpuSpecs
 from src.services import market_price as mp
 from src.services.market_price import MIN_ADS, MarketPrices, PriceJudgement, Sample
 from src.services.scoring_engine import MARKET_SHARE, market_prices
@@ -78,7 +79,7 @@ def samples(listings) -> list[Sample]:
 
 @pytest.fixture(scope="module")
 def market() -> MarketPrices:
-    fitted = MarketPrices.fit(samples(the_market()))
+    fitted = MarketPrices.fit(samples(the_market(1500)))
     assert fitted is not None
     return fitted
 
@@ -129,7 +130,7 @@ class TestFit:
 
     def test_its_typical_miss_is_the_markets(self, market):
         assert market.typical_miss == pytest.approx(0.2, abs=0.03)
-        assert market.ads >= 390  # a handful past 2.5 misses are left out
+        assert market.ads >= 1460  # a handful past 2.5 misses are left out
 
     def test_more_hardware_never_lowers_the_expected_price(self, market):
         for new in (False, True):
@@ -152,7 +153,7 @@ class TestFit:
         assert MarketPrices.fit(same) is None
 
     def test_junk_prices_and_parts_do_not_move_it(self, market):
-        clean = the_market()
+        clean = the_market(1500)
         junk = (
             [ad(f"J{i}", 60, price_eur=1.0) for i in range(30)]          # placeholder prices
             + [ad(f"P{i}", 60, price_eur=60.0, is_sponsored=False).model_copy(
@@ -191,10 +192,85 @@ class TestJudge:
 
     def test_unstated_parts_count_as_the_typical_ad(self, market):
         unstated = make_listing("U", cpu_name="cpu 50", gpu_name=None, ram_gb=None, storage_gb=None)
-        typical = make_listing("T", cpu_name="cpu 50", ram_gb=int(market.ram_default_gb),
-                               storage_gb=int(market.storage_default_gb))
+        usual = market.defaults
+        typical = make_listing("T", cpu_name="cpu 50", ram_gb=int(usual.ram_gb), storage_gb=int(usual.storage_gb))
         assert market.expected_eur(unstated, 50, None) == pytest.approx(
-            market.expected_eur(typical, 50, market.gpu_default))
+            market.expected_eur(typical, 50, usual.gpu))
+
+
+class TestSameLaptop:
+    """Ads for the same model or exact code count above the fit."""
+
+    @staticmethod
+    def coded(listing_id, price_eur, title="Laptop Acer Aspire 3 A315-59-76ZH", place="Sarajevo"):
+        return ad(listing_id, 50, price_eur=price_eur, new=True, line="budget").model_copy(
+            update={"title": title, "location": place})
+
+    def market_with(self, *listings):
+        return MarketPrices.fit(samples([*the_market(), *listings]))
+
+    @pytest.fixture
+    def usual(self):
+        return expected(MarketPrices.fit(samples(the_market())), 50, new=True, line="budget")
+
+    def test_other_ads_for_the_code_say_what_it_costs(self, usual):
+        # Shops ask 40% over what the hardware suggests, all of them.
+        others = [self.coded(f"C{i}", usual * 1.4 * (1 + i / 50), f"Acer Aspire A315-59-76ZH broj {i}", f"City {i}")
+                  for i in range(5)]
+        market = self.market_with(*others)
+        judged = market.judge(self.coded("X", usual, "Aspire A315-59-76ZH"), usual, 50, 10)
+        assert judged.same_laptop == 5
+        assert judged.expected_eur == pytest.approx(usual * 1.4, rel=0.1)
+        assert judged.points > 80
+
+    def test_an_ad_is_not_compared_with_itself_or_its_reposts(self, usual):
+        dear = [
+            self.coded("A", usual * 2),
+            self.coded("B", usual * 2.3),                              # the same title
+            self.coded("C", usual * 2.01, "Novo! Aspire A315-59-76ZH"),  # the same city and price
+        ]
+        judged = self.market_with(*dear).judge(dear[0], usual * 2, 50, 10)
+        assert judged.same_laptop == 0
+        assert judged.points < 10
+        other_city = self.coded("D", usual * 2, "Aspire A315-59-76ZH akcija", "Mostar")
+        assert self.market_with(*dear, other_city).judge(dear[0], usual * 2, 50, 10).same_laptop == 1
+
+    def test_one_seller_has_one_voice(self, usual):
+        shop = [self.coded(f"S{i}", usual * 2, f"Acer Aspire A315-59-76ZH #{i}") for i in range(6)]
+        others = [self.coded(f"O{i}", usual * (1 + i / 25), f"Aspire A315-59-76ZH {i}", f"City {i}") for i in range(3)]
+        judged = self.market_with(*shop, *others).judge(self.coded("X", usual, "Aspire 1 A315-59-76ZH", "Zenica"), usual, 50, 10)
+        assert judged.same_laptop == 4
+        assert judged.expected_eur < usual * 1.3
+
+    def test_damaged_laptops_lots_and_old_ones_ticked_new_teach_nothing(self):
+        teach = Sample(ad("A", 50), 400.0, 50.0, 10.0)
+        assert mp._usable(teach)
+
+        def with_specs(**changes):
+            specs = teach.listing.parsed_specs.model_copy(update=changes)
+            return teach._replace(listing=teach.listing.model_copy(update={"parsed_specs": specs, "condition": "new"}))
+
+        assert mp._usable(with_specs())
+        assert not mp._usable(with_specs(faults={"dead": "za dijelove"}))
+        assert not mp._usable(with_specs(faults={"lot": "samo u kompletu"}))
+        assert not mp._usable(with_specs(cpu=CpuSpecs(normalized_name="Intel Core i5-8250U", model="8250U")))
+
+
+class TestAge:
+    def test_an_old_cpu_makes_a_laptop_cheaper_than_its_score_alone(self):
+        rng = random.Random(3)
+        ads = []
+        for i in range(500):
+            old = i % 2 == 0
+            listing = ad(f"A{i}", 40, price_eur=300 * (0.5 if old else 1.0) * math.exp(rng.gauss(0, 0.1)))
+            cpu = CpuSpecs(normalized_name="Intel Core i7-4700MQ" if old else "Intel Core i5-1235U", model="x")
+            specs = listing.parsed_specs.model_copy(update={"cpu": cpu})
+            ads.append(Sample(listing.model_copy(update={"parsed_specs": specs, "title": f"Laptop {i}"}),
+                              listing.effective_price_eur, 40.0, 10.0))
+        market = MarketPrices.fit(ads)
+        old, recent = (market.expected_eur(s.listing, 40.0, 10.0) for s in ads[:2])
+        assert old == pytest.approx(150, rel=0.05)
+        assert recent == pytest.approx(300, rel=0.05)
 
 
 # --------------------------------------------------------------------------- #
@@ -263,9 +339,9 @@ class TestPriceScore:
     @pytest.mark.parametrize(
         ("ratio", "start", "says"),
         [
-            (0.75, "Strong price:", "25% below what ads with similar hardware ask"),
-            (1.20, "High price:", "20% above what ads with similar hardware ask"),
-            (1.05, "Fair price:", "is close to what ads with similar hardware ask"),
+            (0.75, "Strong price:", "25% below what ads for similar laptops ask"),
+            (1.20, "High price:", "20% above what ads for similar laptops ask"),
+            (1.05, "Fair price:", "is close to what ads for similar laptops ask"),
         ],
     )
     def test_the_reason_says_how_the_price_compares(self, ratio, start, says):

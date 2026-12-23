@@ -508,7 +508,21 @@ async def test_a_check_judges_prices_against_its_own_ads(base_config_dict, monke
     result = await sched.run_once()
     assert learnt_from == [["L1", "L2"]]  # once per check, from every ad, for all profiles
     for reason in _price_reasons(result).values():
-        assert reason.startswith("Strong price:") and "50% below what ads with similar hardware ask" in reason
+        assert reason.startswith("Strong price:") and "50% below what ads for similar laptops ask" in reason
+
+
+@pytest.mark.asyncio
+async def test_what_ads_gone_lately_asked_still_counts(base_config_dict, monkeypatch, db):
+    learnt_from: list[list[str]] = []
+    monkeypatch.setattr("src.services.scheduler.market_prices",
+                        lambda listings, provider: learnt_from.append(sorted(l.listing_id for l in listings)))
+    cfg = make_app_cfg(base_config_dict)
+    await sqlite_scheduler(cfg, db, two_raw()).run_once()
+    db.mark_gone("olx_ba", "L2")
+    seen = datetime.fromisoformat(db.get_listing("L2", "olx_ba")["last_seen_at"])
+    for days in (2, 50):
+        await sqlite_scheduler(cfg, db, two_raw()[:1], now=seen + timedelta(days=days)).run_once()
+    assert learnt_from == [["L1", "L2"], ["L1", "L2"], ["L1"]]
 
 
 @pytest.mark.asyncio
