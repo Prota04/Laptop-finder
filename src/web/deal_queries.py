@@ -18,6 +18,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from src.services.condition import judge_condition
 from src.utils.i18n import _, stored_text
 
 __all__ = [
@@ -224,6 +225,7 @@ def fetch_deals(
         gpu = specs.get("gpu") or {}
         d["cpu_name"] = cpu.get("normalized_name") or cpu.get("raw") or None
         d["gpu_name"] = gpu.get("normalized_name") or gpu.get("raw") or None
+        d["condition"] = shown_condition(d.get("condition"), specs)
         d["cpu_note"] = borrowed_note(cpu)
         d["gpu_note"] = borrowed_note(gpu)
         d["cpu_assumed"] = bool(cpu.get("inferred_from")) and not cpu.get("inferred_exact")
@@ -252,6 +254,15 @@ def borrowed_note(part: dict[str, Any]) -> str | None:
     if part.get("inferred_exact", True):
         return _("Not named in the ad: taken from {origin}", origin=stored_text(source))
     return _("Not named in the ad: assumed from {origin}", origin=stored_text(source))
+
+
+def shown_condition(ticked: str | None, specs: dict[str, Any]) -> str:
+    """The condition the ad is judged by, which may differ from the one ticked."""
+    cpu = specs.get("cpu") or {}
+    assumed = cpu.get("inferred_from") and not cpu.get("inferred_exact")
+    return judge_condition(
+        ticked or "unknown", None if assumed else cpu.get("normalized_name"), specs.get("faults") or {}
+    )
 
 
 def _ram_display(specs: dict[str, Any]) -> str | None:

@@ -16,7 +16,7 @@ from src.config import LocationConfig
 from src.models.domain import AD_CREATED_KEY
 from src.utils.i18n import _
 from src.web.catalog import AGES, CatalogQuery, build_catalog
-from src.web.deal_queries import fetch_profile_names, humanize_age, parse_specs, storage_size
+from src.web.deal_queries import fetch_profile_names, humanize_age, parse_specs, shown_condition, storage_size
 from src.web.presenters import (
     alert_score,
     check_running,
@@ -330,7 +330,7 @@ def _compare_rows(items: list[dict], format_price: Any, hardware_score: Any) -> 
                      [x.get("ram_gb") for x in S]),
         _compare_row("Storage", [storage(x) for x in S], [x.get("storage_gb") for x in S]),
         _compare_row("Screen", [f"{x['screen_size_inches']:g}″" if x.get("screen_size_inches") else "—" for x in S]),
-        _compare_row("Condition", [_((x.get("condition") or "unknown").capitalize()) for x in L]),
+        _compare_row("Condition", [_(shown_condition(it["listing"].get("condition"), it["specs"]).capitalize()) for it in items]),
         _compare_row("Location", [x.get("location") or "—" for x in L]),
         _compare_row("Listed", [_("{age} ago", age=it["age"]) if it["age"] else "—" for it in items]),
         _compare_row("Confidence", [f"{(x.get('confidence') or 0) * 100:.0f}%" for x in L],
@@ -397,6 +397,8 @@ async def deal_detail_page(request: Request, source: str, listing_id: str):
             "copies": _copies(storage, listing),
             "promoted": _promoted(listing),
             "for_sale_since": _attribute(listing, AD_CREATED_KEY),
+            "condition": shown_condition(listing.get("condition"), specs),
+            "faults": list(dict.fromkeys(w for k, w in (specs.get("faults") or {}).items() if k != "lot")),
             "price_history": price_history,
             "chart": price_chart(price_history),
             "price_drop": (highest - price) if highest and price is not None and price < highest else None,

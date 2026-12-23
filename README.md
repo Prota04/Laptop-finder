@@ -367,6 +367,26 @@ resolution when the ad's text names none, and the clock speed and year help to
 tell an Intel MacBook's CPU. The number of cores is not read: it says "1" as
 often as the real number.
 
+#### Condition and faults
+
+The condition is the one the seller ticked, with these exceptions:
+
+- **"New" with an old CPU counts as refurbished**, when the CPU came out in 2020
+  or before: 36 ads in December 2026, most of them for business laptops
+  (EliteBook 840 G5, Latitude 5580). Laptops with CPUs from 2021 are still sold
+  new. The year comes from the CPU's model number (`src/services/cpu_age.py`).
+- **Sold for parts, or with a broken screen, counts as damaged**, so profiles with
+  `exclude_damaged` leave it out.
+- **Every other fault the text admits to costs condition points**: a weak or
+  missing battery and a part that does not work ("touchpad ne radi") 20, a
+  missing charger and a damaged body 10. `src/services/faults.py` holds the
+  wordings; "bez oštećenja" and the like do not count.
+
+The ad's page shows the faults in the seller's own words. One ad for several
+laptops ("samo u kompletu") loses 15% confidence, as its specs and price may be
+those of different ones. Damaged laptops and such ads are left out of the
+prices the app learns.
+
 #### Placeholder characteristics
 
 Some characteristics are placeholders that many shop ads carry whatever the

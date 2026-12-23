@@ -23,6 +23,7 @@ import statistics
 from typing import Iterable, NamedTuple
 
 from src.models.domain import CpuSpecs, Listing
+from src.services.condition import judged_condition
 from src.services.laptop_models import brand_of
 
 __all__ = ["CpuGuess", "FamilyCpus"]
@@ -72,7 +73,7 @@ class FamilyCpus:
             # The same laptop posted twice counts once.
             known[listing.title.lower()[:40], price_eur] = _Known(
                 cpu.normalized_name.lower(), cpu.generation, brand_of(listing.title),
-                listing.condition == "new", listing.parsed_specs.gpu.is_dedicated is True,
+                judged_condition(listing) == "new", listing.parsed_specs.gpu.is_dedicated is True,
                 math.log(price_eur), score,
             )
         self._known = list(known.values())
@@ -91,7 +92,7 @@ class FamilyCpus:
             # Macs keep their price, so an old chip costs what a newer one does elsewhere.
             and (k.brand == "apple") == (brand == "apple")
         ]
-        new, dedicated = listing.condition == "new", listing.parsed_specs.gpu.is_dedicated is True
+        new, dedicated = judged_condition(listing) == "new", listing.parsed_specs.gpu.is_dedicated is True
         same_condition = [k for k in ads if k.new == new]
         same_kind = [k for k in same_condition if k.dedicated == dedicated]
         for group in ([k for k in same_kind if k.brand == brand], same_kind, same_condition, ads):

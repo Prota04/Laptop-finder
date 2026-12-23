@@ -147,6 +147,8 @@ class ParsedSpecs(BaseModel):
     warranty_months: int | None = None
     weight_kg: float | None = None
     operating_system: str | None = None
+    #: Faults the ad admits to: kind -> its own words (src/services/faults.py).
+    faults: dict[str, str] = Field(default_factory=dict)
     #: "ram" / "storage" -> another figure the ad gives for it, when its title,
     #: characteristics and description don't settle which is right.
     also_said: dict[str, str] = Field(default_factory=dict)

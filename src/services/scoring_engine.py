@@ -80,6 +80,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from src.config import ExchangeRatesConfig, LocationConfig, ProfileFilters, SearchProfile
 from src.models.domain import Listing, ParsedSpecs, ScreenSpecs
+from src.services.condition import condition_points, judged_condition
+from src.services.cpu_age import launch_year
 from src.services.family_cpu import FamilyCpus, names_only_a_family
 from src.services.market_price import MarketPrices, PriceJudgement, Sample
 from src.services.spec_normalizer import ram_generation
@@ -227,6 +229,8 @@ def _extract_score(value: Any) -> tuple[float | None, str | None]:
 _ESTIMATE_PENALTY = {"exact": 0.05, "family": 0.10}
 #: The same when the ad names only the CPU's family: any of its models may be meant.
 _FAMILY_ONLY_PENALTY = 0.20
+#: The same for one ad selling several laptops: its specs may be any of theirs.
+_LOT_PENALTY = 0.15
 
 
 #: What the explanation says a hardware score comes from, by its tier; any
@@ -435,13 +439,14 @@ def _apply_mandatory_filters(
         if not dedicated:
             reasons.append("Dedicated GPU required but listing has none / unknown.")
 
-    if filters.condition_allowed is not None and listing.condition not in filters.condition_allowed:
+    condition = judged_condition(listing)
+    if filters.condition_allowed is not None and condition not in filters.condition_allowed:
         reasons.append(
-            f"Condition '{listing.condition}' not in allowed conditions "
+            f"Condition '{condition}' not in allowed conditions "
             f"{sorted(filters.condition_allowed)}."
         )
 
-    if filters.exclude_damaged and listing.condition == "damaged":
+    if filters.exclude_damaged and condition == "damaged":
         reasons.append("Damaged listing excluded by profile.")
 
     if filters.max_listing_age_hours is not None:
@@ -641,19 +646,6 @@ def _storage_score(storage_gb: int | None, storage_type: str | None) -> float | 
     if capacity_pts == 0.0:
         return type_pts
     return round(0.6 * capacity_pts + 0.4 * type_pts, 1)
-
-
-_CONDITION_POINTS = {
-    "new": 100.0,
-    "refurbished": 85.0,
-    "used": 60.0,  # "good used" baseline; damaged handled via flag/profile
-    "damaged": 10.0,
-    "unknown": 50.0,
-}
-
-
-def _condition_score(condition: str) -> float:
-    return _CONDITION_POINTS.get(condition, 50.0)
 
 
 def describe_screen(screen: ScreenSpecs | None) -> str:
@@ -960,7 +952,7 @@ class ScoringEngine:
             "gpu_score": gpu_s,
             "ram": _ram_score(specs.ram_gb, specs.ram_type, specs.ram_speed_mts),
             "storage": _storage_score(specs.storage_gb, specs.storage_type),
-            "condition": _condition_score(listing.condition),
+            "condition": condition_points(listing),
             # Unknown posting date → neutral 50 (confidence discounted via flag).
             "freshness": 50.0 if fresh_raw is None else fresh_raw,
             "screen": screen_score(specs.screen),
@@ -1038,6 +1030,8 @@ class ScoringEngine:
         for kind in ("cpu", "gpu"):
             if f"{kind}_score" in self.weights:
                 conf -= flags.get(f"{kind}_estimated", 0.0)
+        if "lot" in listing.parsed_specs.faults:
+            conf -= _LOT_PENALTY
         conf = round(min(max(conf, 0.0), 1.0), 3)
         final = round(weighted * self.trust_factor(conf), 1)
 
@@ -1173,6 +1167,16 @@ class ScoringEngine:
                     f"Battery: {specs.battery_wh:g} Wh, about {battery_hours(specs):.0f} hours of light use "
                     f"({battery:.0f}/100)."
                 )
+
+        condition = judged_condition(listing)
+        if condition == "refurbished" and listing.condition == "new":
+            year = launch_year(specs.cpu.normalized_name)
+            why.append(f"Ticked as new, but its CPU is from {year}: counted as refurbished.")
+        faults = [words for kind, words in specs.faults.items() if kind != "lot"]
+        if faults:
+            why.append(f"Faults the ad admits to: {'; '.join(dict.fromkeys(faults))}.")
+        if "lot" in specs.faults:
+            why.append("Several laptops in one ad: its specs and price may be those of different ones.")
 
         if comps.get("freshness") is not None and comps["freshness"] >= 70:
             why.append("Listing is recent.")

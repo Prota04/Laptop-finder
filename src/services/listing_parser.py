@@ -42,7 +42,7 @@ from src.models.domain import (
     Listing,
     ParsedSpecs,
 )
-from src.services import integrated_graphics
+from src.services import faults, integrated_graphics
 from src.services import spec_normalizer as sn
 from src.sources.base import RawListing as AdapterRawListing
 
@@ -68,7 +68,7 @@ def parser_version() -> str:
     again only after an update, with no version number to remember to bump.
     """
     digest = hashlib.sha256()
-    for module in (__file__, sn.__file__, integrated_graphics.__file__):
+    for module in (__file__, sn.__file__, integrated_graphics.__file__, faults.__file__):
         with open(module, "rb") as f:
             digest.update(f.read())
     return digest.hexdigest()[:16]
@@ -868,6 +868,7 @@ def parse_specs(title: str, description: str | None, params: dict[str, str]) -> 
         battery_health=sn.normalize_battery(text),
         operating_system=sn.normalize_os(text),
         **_page_facts(params),
+        faults=faults.find_faults(title, description),
         also_said=also_said,
     )
 

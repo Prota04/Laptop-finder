@@ -43,6 +43,7 @@ from dataclasses import dataclass
 from typing import Iterable, NamedTuple
 
 from src.models.domain import Listing
+from src.services.condition import judged_condition
 from src.services.family_cpu import CpuGuess, FamilyCpus
 
 __all__ = [
@@ -106,7 +107,8 @@ def _lines(listing: Listing) -> tuple[float, float]:
 
 
 def _row(listing: Listing, cpu: float, gpu: float, ram_gb: float, storage_gb: float) -> list[float]:
-    new = 1.0 if listing.condition == "new" else 0.0
+    condition = judged_condition(listing)
+    new = 1.0 if condition == "new" else 0.0
     budget, business = _lines(listing)
     return [
         1.0,
@@ -115,7 +117,7 @@ def _row(listing: Listing, cpu: float, gpu: float, ram_gb: float, storage_gb: fl
         math.log2(max(ram_gb, 1.0)),
         math.log2(max(storage_gb, 16.0)),
         new,
-        1.0 if listing.condition == "refurbished" else 0.0,
+        1.0 if condition == "refurbished" else 0.0,
         1.0 if _is_apple(listing) else 0.0,
         budget,
         business,
@@ -191,6 +193,7 @@ class MarketPrices:
             s for s in samples
             if s.price_eur is not None and lo <= s.price_eur <= hi
             and s.cpu is not None and not s.listing.is_accessory_or_parts
+            and judged_condition(s.listing) != "damaged" and "lot" not in s.listing.parsed_specs.faults
         ]
         if len(usable) < MIN_ADS:
             return None

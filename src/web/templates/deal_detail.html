@@ -20,7 +20,7 @@
   <h1 class="clamp-2">{{ listing.title }}</h1>
   <p class="meta" style="margin-top:6px">
     {% if listing.status != 'active' %}<span class="badge badge-err">{{ _(listing.status|capitalize) }}</span>{% endif %}
-    <span class="badge">{{ _((listing.condition or 'unknown')|capitalize) }}</span>
+    <span class="badge">{{ _(condition|capitalize) }}</span>
     {{ promoted_badge(promoted) }}
     {% if listing.location %} {{ listing.location }} ·{% endif %}
     {{ _('listed {age} ago · last seen {time}', age=age_display or '—', time=listing.last_seen_at|local_time) }}
@@ -30,6 +30,16 @@
 {% if listing.status != 'active' %}
 <div class="banner banner-err" role="note"><span class="icon" aria-hidden="true">×</span>
   <div><strong>{{ _("This ad is no longer listed.") }}</strong> {{ _('It was last seen {time}; the details below are from then.', time=listing.last_seen_at|local_time) }}</div></div>
+{% endif %}
+
+{% if faults or (specs.faults or {}).lot %}
+<div class="banner banner-warn" role="note"><span class="icon" aria-hidden="true">!</span>
+  <div>{% if faults %}<strong>{{ _("Faults in the ad:") }}</strong> {% for words in faults %}“{{ words }}”{% if not loop.last %}, {% endif %}{% endfor %}. {% endif %}
+  {%- if (specs.faults or {}).lot %}{{ _("Several laptops in one ad: its specs and price may be those of different ones.") }}{% endif %}</div></div>
+{% endif %}
+{% if condition == 'refurbished' and listing.condition == 'new' %}
+<div class="banner banner-warn" role="note"><span class="icon" aria-hidden="true">!</span>
+  <div>{{ _("The seller ticked “new”, but laptops with this CPU are no longer made. It is scored as a refurbished one.") }}</div></div>
 {% endif %}
 
 <div class="detail-grid">

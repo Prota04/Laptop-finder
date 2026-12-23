@@ -321,6 +321,11 @@ TEXTS: dict[str, str] = {
     "for {profile}": "za {profile}",
     "Open the ad on OLX ↗": "Otvori oglas na OLX-u ↗",
     "Posted": "Objavljeno",
+    "Faults in the ad:": "Mane u oglasu:",
+    "Several laptops in one ad: its specs and price may be those of different ones.":
+        "Više laptopa u jednom oglasu: podaci i cijena mogu biti od različitih.",
+    "The seller ticked “new”, but laptops with this CPU are no longer made. It is scored as a refurbished one.":
+        "Prodavac je označio „novo“, ali se laptopi s ovim procesorom više ne proizvode. Boduje se kao obnovljen.",
     "For sale since": "U prodaji od",
     "Warranty": "Garancija",
     "Year made": "Godina proizvodnje",
@@ -845,6 +850,11 @@ STORED: dict[str, str | tuple[str, str, str]] = {
         "Baterija: do {hours} h, kaže prodavac ({points}/100).",
     "Battery: {wh} Wh, about {hours} hours of light use ({points}/100).":
         "Baterija: {wh} Wh, oko {hours} h laganog rada ({points}/100).",
+    "Ticked as new, but its CPU is from {year}: counted as refurbished.":
+        "Označen kao nov, ali mu je procesor iz {year}. godine: računa se kao obnovljen.",
+    "Faults the ad admits to: {faults}.": "Mane koje oglas navodi: {faults}.",
+    "Several laptops in one ad: its specs and price may be those of different ones.":
+        "Više laptopa u jednom oglasu: podaci i cijena mogu biti od različitih.",
     "Listing is recent.": "Oglas je nov.",
     "Posting date unknown — freshness neutral.": "Datum objave je nepoznat — svježina se računa kao srednja.",
     "Location unknown — distance not scored.": "Lokacija je nepoznata — udaljenost se ne ocjenjuje.",
