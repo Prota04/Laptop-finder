@@ -102,6 +102,18 @@ class TestExactCodes:
         assert got.parsed_specs.cpu.inferred_from == "2 other ads for the HP 15-fd0127dx"
 
 
+class TestMemorySticks:
+    def test_another_ad_for_the_code_tells_them(self):
+        code = "Lenovo IdeaPad Slim 3 83K101N2HV i5-13420H 16GB"
+        other = ad(code, "o", description="16 GB DDR5 (1x16GB)")
+        got = borrow(ad(code + " novo"), other).parsed_specs
+        assert (got.ram_channels, got.ram_channels_from) == (1, "another ad for the Lenovo 83K101N2HV")
+        # Not for another memory size, nor from ads that disagree, nor from one that borrowed it.
+        assert borrow(ad(code.replace("16GB", "32GB")), other).parsed_specs.ram_channels is None
+        assert borrow(ad(code + " novo"), other, ad(code, "p", description="2x8GB")).parsed_specs.ram_channels is None
+        assert borrow(ad(code + " novo"), borrow(ad(code, "q"), other)).parsed_specs.ram_channels is None
+
+
 class TestModelLines:
     LINE = [
         ("Lenovo IdeaPad Slim 3 15IRH10 i5-13420H 16GB", "a"),

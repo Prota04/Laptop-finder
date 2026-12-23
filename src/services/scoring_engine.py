@@ -84,6 +84,7 @@ from src.services.condition import condition_points, judged_condition
 from src.services.cpu_age import launch_year
 from src.services.family_cpu import FamilyCpus, names_only_a_family
 from src.services.market_price import MarketPrices, PriceJudgement, Sample
+from src.services.memory_power import graphics_factor, likely_factors, unknown_build
 from src.services.spec_normalizer import ram_generation
 from src.utils.places import Place, find_place, place_distance_km, selection_label
 
@@ -231,6 +232,14 @@ _ESTIMATE_PENALTY = {"exact": 0.05, "family": 0.10}
 _FAMILY_ONLY_PENALTY = 0.20
 #: The same for one ad selling several laptops: its specs may be any of theirs.
 _LOT_PENALTY = 0.15
+#: The same, once per ad, when it does not say how the memory is fitted or what
+#: power the graphics card gets: small, as that holds for most ads.
+_UNKNOWN_BUILD_PENALTY = 0.02
+#: How far off a hardware score may be, in points, by how it was found.
+_TIER_SPREAD = {"family": 3.0, "similar ads": 6.0}
+#: Where the score of a part an ad does not give most likely lies: eight in ten
+#: ads that give it, December 2026.
+_USUAL_SCORES = {"cpu_score": (22.0, 80.0), "gpu_score": (11.0, 40.0), "ram": (60.0, 92.0), "storage": (60.0, 85.0)}
 
 
 #: What the explanation says a hardware score comes from, by its tier; any
@@ -283,6 +292,10 @@ class ScoredListing(BaseModel):
     #: The weighted score before low confidence shrank it into ``final_score``.
     weighted_score: float | None = Field(default=None, ge=0.0, le=100.0)
     component_scores: dict[str, float | None]
+    #: Where the score most likely lies, for what the ad leaves unsaid
+    #: (:mod:`src.services.memory_power`).
+    score_low: float | None = None
+    score_high: float | None = None
     reasons: list[str] = Field(default_factory=list)
     confidence: float = Field(ge=0.0, le=1.0)
     matched_profile: bool = True
@@ -894,6 +907,7 @@ class ScoringEngine:
                 continue
 
             final, weighted, conf, why = self._combine(listing, components, price_eur, flags)
+            low, high = self._likely_range(components, weighted, final, flags["spread"])
             ppp = (perf / price_eur) if (perf is not None and price_eur and price_eur > 0) else None
 
             scored.append(
@@ -903,6 +917,8 @@ class ScoringEngine:
                     mode=mode,
                     final_score=final,
                     weighted_score=weighted,
+                    score_low=low,
+                    score_high=high,
                     component_scores=components,
                     reasons=why,
                     confidence=conf,
@@ -946,6 +962,19 @@ class ScoringEngine:
         judgement: PriceJudgement | None = None
         if self.market is not None and price_eur is not None:
             judgement = self.market.judge(listing, price_eur, cpu_for_price, gpu_s)
+        factor = graphics_factor(specs)
+        if gpu_s is not None:
+            gpu_s = round(min(gpu_s * factor, 100.0), 1)
+        spread: dict[str, tuple[float, float]] = {}
+        likely = likely_factors(specs)
+        for kind, value, tier in (("cpu", cpu_s, cpu_tier), ("gpu", gpu_s, gpu_tier)):
+            if value is not None:
+                off = _TIER_SPREAD.get(tier, 0.0)
+                less, more = likely[kind]
+                spread[f"{kind}_score"] = (
+                    max(value - math.hypot(value * (1 - less), off), 0.0),
+                    min(value + math.hypot(value * (more - 1), off), 100.0),
+                )
         comps: dict[str, float | None] = {
             "price_value": self._price_value(budget_points, judgement),
             "cpu_score": cpu_s,
@@ -962,6 +991,8 @@ class ScoringEngine:
             "unknown_freshness": fresh_raw is None,
             "cpu_estimated": cpu_penalty,
             "gpu_estimated": gpu_penalty,
+            "spread": spread,
+            "graphics_factor": factor,
             "cpu_tier": cpu_tier,
             "gpu_tier": gpu_tier,
             "price_budget_points": budget_points,
@@ -1033,6 +1064,8 @@ class ScoringEngine:
                 conf -= flags.get(f"{kind}_estimated", 0.0)
         if "lot" in listing.parsed_specs.faults:
             conf -= _LOT_PENALTY
+        if unknown_build(listing.parsed_specs):
+            conf -= _UNKNOWN_BUILD_PENALTY
         conf = round(min(max(conf, 0.0), 1.0), 3)
         final = round(weighted * self.trust_factor(conf), 1)
 
@@ -1045,6 +1078,29 @@ class ScoringEngine:
         elif conf < 0.6:
             reasons.append("Confidence reduced due to missing or ambiguous data.")
         return final, weighted, conf, reasons
+
+    def _likely_range(
+        self, comps: Mapping[str, float | None], weighted: float, final: float,
+        spread: Mapping[str, tuple[float, float]],
+    ) -> tuple[float, float]:
+        """Where ``final`` most likely lies: what each part's own range moves
+        the weighted score by, taken together as independent of each other."""
+        known = sum(w for key, w in self.weights.items() if comps.get(key) is not None)
+        if known <= 0:
+            return final, final
+        below = above = 0.0
+        for key, weight in self.weights.items():
+            value = comps.get(key)
+            if value is not None:
+                low, high = spread.get(key, (value, value))
+                share = weight / known
+            else:  # left out of the score: what if it were given?
+                low, high = _USUAL_SCORES.get(key, (weighted, weighted))
+                value, share = weighted, weight / (known + weight)
+            below = math.hypot(below, share * max(value - low, 0.0))
+            above = math.hypot(above, share * max(high - value, 0.0))
+        trust = final / weighted if weighted > 0 else 1.0
+        return round(max(final - below * trust, 0.0), 1), round(min(final + above * trust, 100.0), 1)
 
     def trust_factor(self, confidence: float) -> float:
         """Share of the weighted score a listing this confident keeps."""
@@ -1142,6 +1198,14 @@ class ScoringEngine:
                     f"{_DISAGREEMENT_LABELS[part]}: the ad says {said or 'otherwise'}, {maker.source} says "
                     f"{theirs}. The worse counts, and confidence is lower."
                 )
+        factor = flags.get("graphics_factor", 1.0)
+        if "gpu_score" in self.weights and comps.get("gpu_score") is not None:
+            if specs.gpu.is_dedicated and factor != 1.0:
+                why.append(f"The graphics card gets {specs.card_watts} W here, which its score takes into account.")
+            elif factor < 1.0:
+                why.append("One memory stick: the built-in graphics are slower than usual, and score lower.")
+            elif factor > 1.0:
+                why.append("Two memory channels: the built-in graphics are faster than usual, and score higher.")
         for part, other in specs.also_said.items():
             why.append(f"{_DISAGREEMENT_LABELS[part]}: the ad also says {other}, so confidence is slightly lower.")
         if comps.get("ram") is None:

@@ -133,6 +133,12 @@ class ParsedSpecs(BaseModel):
     ram_gb: int | None = None
     ram_type: str | None = None                  # "DDR4", "DDR5", "LPDDR5X", ...
     ram_speed_mts: int | None = None             # e.g. 3200 (MHz / MT/s as advertised)
+    #: 1 or 2 memory channels in use (one or two sticks; soldered LPDDR fills
+    #: both), and who says so when the ad does not.
+    ram_channels: int | None = None
+    ram_channels_from: str | None = None
+    #: The graphics card's power limit in this laptop, in watts.
+    card_watts: int | None = None
     storage_gb: int | None = None
     storage_type: Literal["SSD", "HDD", "hybrid", "unknown"] | None = None
     screen_size_inches: float | None = None
@@ -297,6 +303,9 @@ class ScoreResult(BaseModel):
     hardware_data_source: Literal["offline_table", "heuristic", "none"] = "none"
     confidence: float = Field(default=1.0, ge=0.0, le=1.0)
     explanation: str = ""
+    #: Where the score most likely lies, for what the ad leaves unsaid.
+    score_low: float | None = None
+    score_high: float | None = None
     scored_at: datetime
 
 

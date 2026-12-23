@@ -10,7 +10,8 @@ its CPU borrows it from ads for the same laptop that do name one:
   them agree. This is an assumption, and is shown as one.
 
 An ad whose GPU is not named borrows a dedicated GPU from ads for the same
-exact code, when they all name the same one. Otherwise a borrowed CPU brings
+exact code, when they all name the same one, and how its memory is fitted (one
+stick or two) likewise. Otherwise a borrowed CPU brings
 its built-in graphics, as a named CPU does, unless the ad is for a laptop
 with a graphics card.
 
@@ -28,7 +29,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Iterable
 
-from src.models.domain import CpuSpecs, GpuSpecs, Listing
+from src.models.domain import CpuSpecs, GpuSpecs, Listing, ParsedSpecs
 from src.services import spec_normalizer as sn
 from src.services.laptop_models import LaptopModel, laptop_models
 from src.services.listing_parser import cpu_brand, gpu_brand, own_graphics, spec_confidence
@@ -55,6 +56,8 @@ class ModelEvidence:
     cpus: dict[str, Counter[str]] = field(default_factory=dict)
     #: Exact code → dedicated GPUs named by its ads.
     gpus: dict[str, Counter[str]] = field(default_factory=dict)
+    #: Exact code → memory channels its ads give (1 or 2), by (code, RAM size).
+    channels: dict[tuple[str, int], Counter[int]] = field(default_factory=dict)
 
     @classmethod
     def gather(cls, listings: Iterable[Listing]) -> "ModelEvidence":
@@ -71,13 +74,16 @@ class ModelEvidence:
                 if gpu.is_dedicated and gpu.normalized_name and not gpu.inferred_from and "gpu" not in contradicted
                 else None
             )
-            if cpu is None and gpu_said is None:
+            channels = specs.ram_channels if specs.ram_gb and not specs.ram_channels_from else None
+            if cpu is None and gpu_said is None and channels is None:
                 continue
             for model in laptop_models(listing.title, listing.description):
                 if cpu is not None:
                     evidence.cpus.setdefault(model.key, Counter())[cpu.normalized_name] += 1
                 if model.exact and gpu_said is not None:
                     evidence.gpus.setdefault(model.key, Counter())[gpu_said] += 1
+                if model.exact and channels is not None:
+                    evidence.channels.setdefault((model.key, specs.ram_gb), Counter())[channels] += 1
         return evidence
 
 
@@ -99,15 +105,28 @@ def borrow_hardware(listing: Listing, evidence: ModelEvidence) -> Listing:
         # What the ad calls its graphics counts more than a CPU only assumed.
         if unnamed or new_cpu.inferred_exact:
             new_gpu = built_in(new_cpu, gpu.raw)
-    if new_cpu is None and new_gpu is None:
+    fitted = _borrow_channels(specs, models, evidence)
+    if new_cpu is None and new_gpu is None and not fitted:
         return listing
 
-    new_specs = specs.model_copy(update={"cpu": new_cpu or cpu, "gpu": new_gpu or gpu})
+    new_specs = specs.model_copy(update={"cpu": new_cpu or cpu, "gpu": new_gpu or gpu, **fitted})
     gain = spec_confidence(new_specs, listing.price) - spec_confidence(specs, listing.price)
     if new_cpu is not None and not new_cpu.inferred_exact:
         gain -= LINE_CONFIDENCE_COST
     confidence = round(max(0.0, min(1.0, listing.confidence + max(gain, 0.0))), 2)
     return listing.model_copy(update={"parsed_specs": new_specs, "confidence": confidence})
+
+
+def _borrow_channels(specs: ParsedSpecs, models: list[LaptopModel], evidence: ModelEvidence) -> dict[str, object]:
+    if specs.ram_channels is not None or not specs.ram_gb:
+        return {}
+    for model in models:
+        said = evidence.channels.get((model.key, specs.ram_gb)) if model.exact else None
+        if said and len(said) == 1:
+            (channels, ads), = said.items()
+            source = f"{'another ad' if ads == 1 else f'{ads} other ads'} for the {model.name}"
+            return {"ram_channels": channels, "ram_channels_from": source}
+    return {}
 
 
 def gpu_unnamed_in(gpu: GpuSpecs) -> bool:

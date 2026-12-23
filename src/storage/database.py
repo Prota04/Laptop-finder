@@ -39,8 +39,11 @@ logger = logging.getLogger(__name__)
 #: v5: listings.listing_json (re-scoring), scores.is_current / performance_score.
 #: A new table needs no new version: CREATE TABLE IF NOT EXISTS adds it, and
 #: older code that does not know it still opens the database (ad_details,
-#: held_alerts, catalog_specs, unalerted_listings).
+#: held_alerts, catalog_specs, unalerted_listings). So for a new column that may
+#: be empty: :data:`_ADDED_COLUMNS`.
 SCHEMA_VERSION = 6
+
+_ADDED_COLUMNS = {"scores": {"score_low": "REAL", "score_high": "REAL"}}
 
 _TABLES_SQL = """
 CREATE TABLE IF NOT EXISTS listings (
@@ -101,6 +104,8 @@ CREATE TABLE IF NOT EXISTS scores (
     scored_at           TEXT NOT NULL,
     performance_score   REAL,                          -- v5
     is_current          INTEGER NOT NULL DEFAULT 1,    -- v5: 0 = superseded
+    score_low           REAL,                          -- the likely range of final_score
+    score_high          REAL,
     FOREIGN KEY(source, listing_id) REFERENCES listings(source, listing_id) ON DELETE CASCADE
 );
 
@@ -268,6 +273,10 @@ class Storage:
                 cur.executescript(_TABLES_SQL)
                 if version < SCHEMA_VERSION:
                     self._upgrade_tables(cur)
+                for table, added in _ADDED_COLUMNS.items():
+                    present = {r["name"] for r in cur.execute(f"PRAGMA table_info({table})")}
+                    for name in added.keys() - present:
+                        cur.execute(f"ALTER TABLE {table} ADD COLUMN {name} {added[name]}")
                 cur.executescript(_INDEX_SQL)
                 cur.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
                 cur.execute(
@@ -911,13 +920,15 @@ class Storage:
         try:
             with self._tx():
                 current = conn.execute(
-                    "SELECT id, final_score, confidence, explanation, components_json FROM scores "
+                    "SELECT id, final_score, confidence, explanation, components_json, score_low, score_high "
+                    "FROM scores "
                     "WHERE source=? AND listing_id=? AND profile_name=? AND is_current=1 "
                     "ORDER BY id DESC LIMIT 1",
                     key,
                 ).fetchone()
                 if current is not None and tuple(current)[1:] == (
-                    result.final_score, result.confidence, result.explanation, components
+                    result.final_score, result.confidence, result.explanation, components,
+                    result.score_low, result.score_high,
                 ):
                     conn.execute(
                         "UPDATE scores SET scored_at=?, hardware_data_source=? WHERE id=?",
@@ -933,14 +944,16 @@ class Storage:
                     """INSERT INTO scores (
                         source, listing_id, profile_name, final_score, confidence,
                         cpu_score, gpu_score, performance_score,
-                        hardware_data_source, explanation, components_json, scored_at
-                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        hardware_data_source, explanation, components_json, scored_at,
+                        score_low, score_high
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (
                         *key, result.final_score,
                         result.confidence, result.cpu_score,
                         result.gpu_score, result.performance_score,
                         result.hardware_data_source,
                         result.explanation, components, scored_at,
+                        result.score_low, result.score_high,
                     ),
                 )
         except sqlite3.Error as exc:

@@ -1353,8 +1353,9 @@ class PipelineScheduler:
     ) -> None:
         """Look up the exact model codes of ``wanted`` ads in the makers'
         catalogs (:mod:`src.sources.spec_catalog`), those of ads that do not
-        name their CPU first, and HP's before others; the borrow phase compares the ads with the
-        answers kept."""
+        name their CPU first, and HP's before others; the borrow phase compares
+        the ads with the answers kept. Last come the codes whose answer dates
+        from before the app read all it reads now."""
         left = CATALOG_LOOKUPS_PER_RUN - self._catalog_asked
         if left <= 0 or self.catalog_lookup is None:
             return
@@ -1366,6 +1367,7 @@ class PipelineScheduler:
             r.warnings.append(f"catalog answers unreadable: {exc}")
             return
         unnamed: dict[str, bool] = {}  # code -> whether an ad for it leaves its CPU out
+        outdated: set[str] = set()
         for listing in listings:
             if not wanted(listing) or listing.is_accessory_or_parts:
                 continue
@@ -1375,12 +1377,16 @@ class PipelineScheduler:
                 answer = known.get(model.key)
                 if not model.exact or not spec_catalog.catalog_for(model.key, icecat=bool(icecat)):
                     continue
-                if answer and (answer["found"] or now - datetime.fromisoformat(answer["looked_up_at"]) < CATALOG_RETRY):
+                if answer and answer["found"]:
+                    if set(spec_catalog.PARTS) <= answer["parts"].keys():
+                        continue
+                    outdated.add(model.key)
+                elif answer and now - datetime.fromisoformat(answer["looked_up_at"]) < CATALOG_RETRY:
                     continue
                 unnamed[model.key] = unnamed.get(model.key, False) or cpu_unnamed
         # HP's own list knows nearly every code it is asked, Icecat a third.
         # Stable, so new ads' order is kept.
-        codes = sorted(unnamed, key=lambda code: (not unnamed[code], not code.startswith("hp ")))
+        codes = sorted(unnamed, key=lambda code: (code in outdated, not unnamed[code], not code.startswith("hp ")))
         refused: set[str] = set()
         async with httpx.AsyncClient(timeout=20.0) as client:
             for code in codes[:left]:
@@ -1461,7 +1467,8 @@ class PipelineScheduler:
         for listing in listings:
             try:
                 specs = listing.parsed_specs
-                borrowed = specs.cpu.inferred_from or specs.gpu.inferred_from or specs.catalog is not None
+                borrowed = (specs.cpu.inferred_from or specs.gpu.inferred_from or specs.ram_channels_from
+                            or specs.catalog is not None)
                 plain = self.parser.refresh_specs(listing) if borrowed else listing
                 checked = self._check_against_makers(plain, answers, scores, tally)
                 new = borrow_hardware(checked, evidence)
@@ -1683,6 +1690,8 @@ class PipelineScheduler:
             hardware_data_source=hardware_source,
             confidence=sl.confidence,
             explanation=" ".join(sl.reasons),
+            score_low=sl.score_low,
+            score_high=sl.score_high,
             scored_at=self._now_fn(),
         )
 

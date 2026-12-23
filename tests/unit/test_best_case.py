@@ -14,6 +14,7 @@ from src.services import best_case as bc
 from src.services.best_case import INTEGRATED_GPU_CEILING, ProfileBar, best_case, could_be_a_deal
 from src.services.hardware_benchmarks import benchmark_score
 from src.services.listing_parser import ListingParser
+from src.services.memory_power import TWO_CHANNELS
 from src.services.market_price import Defaults, MarketPrices, PriceJudgement
 from src.storage.database import Storage
 from tests.fakes.scheduler_fakes import make_raw_listing
@@ -104,7 +105,9 @@ class TestBestCase:
         cfg = config(base_config_dict)
         listing = ad(cfg, "Lenovo IdeaPad 16GB 512GB", 1500, integrated=True)
         assert best_case(listing).parsed_specs.gpu.is_dedicated is False
-        assert ceilings(listing) == (100.0, INTEGRATED_GPU_CEILING)
+        # With two memory channels, as the best case has, it scores the ceiling.
+        cpu, gpu = ceilings(listing)
+        assert (cpu, gpu * TWO_CHANNELS) == (100.0, pytest.approx(INTEGRATED_GPU_CEILING, abs=0.1))
 
     def test_apple_gpus_are_not_capped(self, base_config_dict):
         cfg = config(base_config_dict)

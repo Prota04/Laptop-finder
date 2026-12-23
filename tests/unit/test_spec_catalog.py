@@ -37,10 +37,29 @@ def test_reads_partsurfer():
     answer = parse_partsurfer(fixture("partsurfer_hp_B9YX4ET.json"))
     assert answer == CatalogAnswer(
         "partsurfer", found=True, cpu="Intel Core Ultra 5 225U", dedicated=False,
-        ram_gb=8, ram_type="DDR5", ram_speed_mts=5600, storage_gb=512, storage_type="SSD", screen_inches=16.0,
-        facts={"battery": "56 Wh", "screen": "RAW PANEL 16 WUXGA AG 300 W/CBL", "build": "plastic"},
+        ram_gb=8, ram_type="DDR5", ram_speed_mts=5600, ram_channels=1, storage_gb=512, storage_type="SSD",
+        screen_inches=16.0, facts={"battery": "56 Wh", "screen": "RAW PANEL 16 WUXGA AG 300 W/CBL", "build": "plastic"},
     )
     assert not parse_partsurfer({"Status": {}, "Body": {"ProductBOM": []}}).found
+
+
+def test_icecat_tells_the_memory_channels():
+    def channels(value: str) -> int | None:
+        feature = {"Feature": {"Name": {"Value": "Memory channels"}}, "PresentationValue": value}
+        return parse_icecat({"data": {"FeaturesGroups": [{"Features": [feature]}]}}).ram_channels
+
+    assert (channels("Dual-channel"), channels("Single-channel"), channels("Quad-channel")) == (2, 1, None)
+
+
+def test_hps_memory_part_tells_the_sticks():
+    def channels(product: str, *parts: str) -> int | None:
+        return parse_partsurfer({"Body": {"ProductBOM": [
+            {"ProductName": product, "EnhancedDescription": d} for d in parts]}}).ram_channels
+
+    assert channels("HP P4G1i16 U7 255U 16 16GB/512 PC", "SKO-SODIMM 16GB DDR5 5600 1.1v NECC") == 1
+    assert channels("HP P4G1i16 U7 255U 16 16GB/512 PC", "SKO-SODIMM 8GB DDR5 5600 1.1v NECC") == 2
+    assert channels("HP P4G1i16 U7 255U 16 16GB/512 PC", "SPS-SODIMM 8GB DDR5", "SPS-SODIMM 16GB DDR5") is None
+    assert channels("HP 15.6 inch Laptop PC 15-fd0000", "SPS-SODIMM 8GB DDR5") is None
 
 
 def test_reads_the_cpu_and_a_dedicated_gpu_from_hps_system_board():

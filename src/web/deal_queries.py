@@ -52,6 +52,8 @@ SELECT
     l.condition,
     CAST(json_extract(l.listing_json, '$.raw_attributes.sponsored_level') AS INTEGER) AS promoted,
     s.confidence,
+    s.score_low,
+    s.score_high,
     l.parsed_specs_json,
     s.profile_name,
     s.final_score,

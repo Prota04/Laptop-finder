@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "macros.html" import promoted_badge %}
+{% from "macros.html" import promoted_badge, score_range %}
 {% set active = 'deals' %}
 {% block title %}{{ _('{title} — Deal detail', title=listing.title) }}{% endblock %}
 
@@ -96,6 +96,7 @@
             <td class="slot-name micro">{{ _("Memory") }}</td>
             <td>{% if specs.ram_gb %}<span class="part">{{ specs.ram_gb }} GB{% if specs.ram_type %} {{ specs.ram_type }}{% endif %}</span>
                 {% if specs.ram_speed_mts %}<div class="meta">{{ specs.ram_speed_mts }} MT/s</div>{% endif %}
+                {% if specs.ram_channels %}<div class="meta">{{ _("One memory channel (one stick)") if specs.ram_channels == 1 else _("Two memory channels") }}{% if specs.ram_channels_from %} ({{ stored_text(specs.ram_channels_from) }}){% endif %}</div>{% endif %}
                 {{ maker_note('ram') }}
                 {% else %}<span class="missing">{{ _("Not stated in the ad") }}</span>{% endif %}</td>
             <td class="slot-score"></td>
@@ -145,7 +146,7 @@
       <div class="panel-head">
         <h2 id="score-h-{{ loop.index }}">{{ _('Score for {profile}', profile=s.profile_name) }}</h2>
         <span><span class="score{{ ' score-deal' if s.final_score >= alert_score else '' }}">{{ '%.1f'|format(s.final_score) }}</span>
-          <span class="meta">/ 100</span></span>
+          <span class="meta">/ 100</span> {{ score_range(s) }}</span>
       </div>
       {% if s.notes %}
       <ul class="notes" aria-label="{{ _('Why this score') }}">
@@ -257,7 +258,7 @@
       {% endif %}
       {% if best %}
       <div class="meta" style="margin-top:6px">
-        {{ _("Score") }} <span class="score{{ ' score-deal' if best.final_score >= alert_score else '' }}">{{ '%.1f'|format(best.final_score) }}</span>
+        {{ _("Score") }} <span class="score{{ ' score-deal' if best.final_score >= alert_score else '' }}">{{ '%.1f'|format(best.final_score) }}</span> {{ score_range(best) }}
         {{ _('for {profile}', profile=best.profile_name) }}
       </div>
       {% endif %}

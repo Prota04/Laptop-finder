@@ -36,6 +36,7 @@ class TestScoreNotes:
         ("sentence", "level"),
         [
             ("Strong price: 281 EUR is 38% below what ads with similar hardware ask (about 453 EUR).", "ok"),
+            ("Faults the ad admits to: Baterija slaba.", "warn"),
             ("Fair price: 435 EUR is close to what ads with similar hardware ask (about 461 EUR).", "note"),
             ("High price: 520 EUR is 22% above what ads with similar hardware ask (about 426 EUR).", "warn"),
             ("Price 358 EUR is within budget; with the CPU unknown, it is not compared with similar ads.", "warn"),

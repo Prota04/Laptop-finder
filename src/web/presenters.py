@@ -378,9 +378,10 @@ def weight_shares(weights: Mapping[str, float]) -> list[tuple[str, float]]:
 
 _WARN_WORDS = (
     "unknown", "missing", "weak", "old ", "reduced", "lowered", "no numeric price",
-    "not scored", "neutral", "high price",
+    "not scored", "neutral", "high price", "faults the ad", "ticked as new", "several laptops",
+    "one memory stick",
 )
-_GOOD_WORDS = ("strong", "meets", "improves", "recent", "fast ", "at your location")
+_GOOD_WORDS = ("strong", "meets", "improves", "recent", "fast ", "at your location", "two memory channels")
 
 
 def score_notes(explanation: str | None, confidence: float | None = None) -> list[tuple[str, str]]:

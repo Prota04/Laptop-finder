@@ -81,7 +81,8 @@ def _quote(text: str, start: int, end: int) -> str:
     after = _SENTENCE_END.search(text, end)
     left = before[-1] if before else max(0, start - 30)
     right = min(after.start() if after else len(text), left + _QUOTE_LENGTH)
-    return re.sub(r"\s+", " ", text[left:max(right, end)]).strip(" ,-:|*")
+    words = re.sub(r"[.!]?\s*\n\s*|[.!]\s+", ", ", text[left:max(right, end)])  # one sentence, as reasons are
+    return re.sub(r"\s+", " ", words).strip(" ,-:|*")
 
 
 def find_faults(title: str, description: str | None) -> dict[str, str]:

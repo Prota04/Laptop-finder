@@ -323,6 +323,22 @@ class TestV5Migration:
             assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 6
 
 
+    def test_a_database_without_the_score_range_gets_it(self, tmp_path) -> None:
+        """Added without a new version, so older code still opens the database."""
+        import sqlite3
+
+        path = tmp_path / "older.db"
+        Storage(path).close()
+        old = sqlite3.connect(path)
+        for column in ("score_low", "score_high"):
+            old.execute(f"ALTER TABLE scores DROP COLUMN {column}")
+        old.commit()
+        old.close()
+        with Storage(path) as store:
+            columns = {r[1] for r in store._conn.execute("PRAGMA table_info(scores)")}  # noqa: SLF001
+        assert {"score_low", "score_high"} <= columns
+
+
 class TestScores:
     def _result(self, lid: str = "12345", score: float = 82.0) -> ScoreResult:
         return ScoreResult(

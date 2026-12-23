@@ -32,6 +32,7 @@ from src.config import SearchProfile
 from src.models.domain import CpuSpecs, GpuSpecs, Listing, ScreenSpecs
 from src.services.hardware_benchmarks import HardwareKind, benchmark_score, laptop_cpu_ceilings
 from src.services.market_price import MarketPrices
+from src.services.memory_power import TWO_CHANNELS
 from src.services.scoring_engine import ScoringEngine
 
 __all__ = ["INTEGRATED_GPU_CEILING", "ProfileBar", "best_case", "could_be_a_deal"]
@@ -134,11 +135,14 @@ def best_case(
     best = specs.model_copy(update={
         "cpu": CpuSpecs(normalized_name=_at_most(_cpu_ceiling(listing, partly_named))),
         "gpu": GpuSpecs(
-            normalized_name=_at_most(gpu_ceiling),
+            # The ceiling is what they score with their memory at its best.
+            normalized_name=_at_most(round(gpu_ceiling / TWO_CHANNELS, 1) if integrated else gpu_ceiling),
             gpu_type="integrated" if integrated else "dedicated",
             is_dedicated=not integrated,
         ),
         "year": _BEST_YEAR,
+        "ram_channels": 2,
+        "card_watts": specs.card_watts or 0,  # known: nothing is left unsaid
         "ram_gb": specs.ram_gb or _BEST_RAM_GB,
         "ram_type": specs.ram_type or _BEST_RAM_TYPE,
         "ram_speed_mts": specs.ram_speed_mts or _BEST_RAM_SPEED,

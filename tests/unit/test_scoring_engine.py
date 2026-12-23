@@ -388,7 +388,8 @@ class TestHardwareScores:
                     return None
             return P()
 
-        plain, listed, guess = (score([make_listing("E")], provider=provider(t)).scored_listings[0]
+        listing = with_specs(make_listing("E"), ram_channels=2)
+        plain, listed, guess = (score([listing], provider=provider(t)).scored_listings[0]
                                 for t in (None, "exact", "family"))
         assert plain.final_score == listed.final_score == guess.final_score
         assert plain.confidence - listed.confidence == pytest.approx(0.05)
@@ -583,8 +584,9 @@ class TestConfidenceScaledScore:
     def test_a_confident_listing_keeps_its_whole_score(self) -> None:
         provider = FakeProvider(cpus={"intel core i5-8250u": 50.0},
                                 gpus={"intel uhd graphics 620": 5.0})
-        s = score([make_listing("OK", gpu_name="Intel UHD Graphics 620")],
-                  provider=provider).scored_listings[0]
+        listing = make_listing("OK", gpu_name="Intel UHD Graphics 620")
+        listing = with_specs(listing, ram_channels=2)
+        s = score([listing], provider=provider).scored_listings[0]
         assert s.confidence == 1.0
         assert s.final_score == s.weighted_score
         assert not any("Score lowered" in r for r in s.reasons)

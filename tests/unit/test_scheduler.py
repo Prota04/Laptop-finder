@@ -1751,6 +1751,31 @@ async def test_the_catalog_that_knows_most_codes_is_asked_first(base_config_dict
 
 
 @pytest.mark.asyncio
+async def test_a_code_answered_before_the_app_read_as_much_is_asked_again_last(base_config_dict, db, monkeypatch):
+    from src.sources import spec_catalog
+    from src.sources.spec_catalog import CatalogAnswer
+
+    monkeypatch.setattr(spec_catalog, "DELAY_SECONDS", 0)
+    cfg = make_app_cfg(base_config_dict)
+    db.save_catalog_answer("hp b9yx8et", source="partsurfer", found=True, parts={"ram_gb": 16})
+    asked: list[str] = []
+
+    async def look_up(client, code, *, icecat_username):
+        asked.append(code)
+        return CatalogAnswer("partsurfer", True, ram_gb=16, ram_channels=1)
+
+    for _ in range(2):
+        scheduler = sqlite_scheduler(cfg, db, [
+            make_raw_listing("L1", "HP ProBook 4 G1i 14 B9YX8ET 16GB", 700, cpu=""),
+            make_raw_listing("L4", "HP ProBook 4 G1i 14 B9YX6ET 16GB", 800, cpu="Intel Core Ultra 5 225U"),
+        ])
+        scheduler.catalog_lookup = look_up
+        await scheduler.run_once()
+    assert asked == ["hp b9yx6et", "hp b9yx8et"]  # once
+    assert json.loads(db.get_listing("L1", "olx_ba")["parsed_specs_json"])["ram_channels"] == 1
+
+
+@pytest.mark.asyncio
 async def test_a_check_takes_the_cpu_from_another_ad_for_the_same_laptop(base_config_dict, db):
     cfg = make_app_cfg(base_config_dict, notification={"minimum_score": 0.0})
     scheduler = sqlite_scheduler(cfg, db, [

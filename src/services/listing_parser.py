@@ -42,7 +42,7 @@ from src.models.domain import (
     Listing,
     ParsedSpecs,
 )
-from src.services import faults, integrated_graphics
+from src.services import faults, integrated_graphics, memory_power
 from src.services import spec_normalizer as sn
 from src.sources.base import RawListing as AdapterRawListing
 
@@ -68,7 +68,7 @@ def parser_version() -> str:
     again only after an update, with no version number to remember to bump.
     """
     digest = hashlib.sha256()
-    for module in (__file__, sn.__file__, integrated_graphics.__file__, faults.__file__):
+    for module in (__file__, sn.__file__, integrated_graphics.__file__, faults.__file__, memory_power.__file__):
         with open(module, "rb") as f:
             digest.update(f.read())
     return digest.hexdigest()[:16]
@@ -860,6 +860,8 @@ def parse_specs(title: str, description: str | None, params: dict[str, str]) -> 
         ram_gb=ram_gb if ram_gb is not None else sn.normalize_ram(text),
         ram_type=ram_type.type,
         ram_speed_mts=ram_type.speed_mts,
+        ram_channels=memory_power.memory_channels(f"{title} | {description or ''}", ram_type.type),
+        card_watts=memory_power.card_watts(f"{title} | {description or ''}") if gpu.is_dedicated else None,
         storage_gb=storage_gb,
         storage_type=_storage_type(stor.type),
         screen_size_inches=_settle_screen(title, params.get(_DISPLAY_KEY), description),

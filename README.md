@@ -547,6 +547,26 @@ travel or display-focused profile.
   `scoring.zero_confidence_score_factor` (0.5).
 - **Integrated graphics** are looked up for the CPU and scored as that GPU,
   not as one "integrated" class (see *Built-in graphics* below).
+- **Memory sticks and power limits** change what a chip does, and its name
+  does not tell (`src/services/memory_power.py`):
+  - *Sticks.* Built-in graphics with one stick instead of two are far slower:
+    the same i5-1235U [gained 48 to 63%](https://nerdzap.com/news/laptop-ram-upgrade-integrated-graphics-dual-channel/)
+    from a second one. They come from the ad ("1x16GB", "dual channel", "free
+    slot"), the maker's specs, other ads for the same code, or soldered LPDDR
+    memory, which fills both channels. Then the graphics score moves: ×0.75
+    with one and ×1.10 with two, or ×0.66 and ×1 for Iris Xe and Arc, names
+    Intel allows only with two. Chips that come with one kind of memory
+    (Apple, Snapdragon, Core Ultra 2xxV, Ryzen 7020, Intel N) stay as they are.
+  - *Power.* Three chips did [30 to 41% less](https://www.tomshardware.com/pc-components/cpus/lunar-lake-benchmarks-reveal-good-power-efficiency-and-gpu-performance-core-ultra-7-268v-shows-big-regressions-in-multi-core-performance)
+    multi-core work at 15 W than at 28 W. No ad gives the CPU's limit (a "TDP
+    45W" is the chip's, not the laptop's), so it only widens the range below. A
+    graphics card's ("RTX 3050 (95W)") moves its score by up to −15 or +10%.
+  - An ad that says nothing of its sticks or its card's power loses 2 points of
+    confidence, once.
+- **The range beside a score** ("66.3, 62–68") is where it most likely lies: how
+  far each hardware score may be off for the memory and power above, for a CPU
+  only estimated, or for a part the ad leaves out. Sorting, filters and alerts
+  use the score itself.
 - **RAM**: size first, then type (DDR5/LPDDR5 +6, DDR3 −10; an unstated type
   counts as DDR4), then speed against that type's usual speed (±2.5 at most).
 - **Screen** and **Battery** (`screen`, `battery` weights; 0 unless a profile

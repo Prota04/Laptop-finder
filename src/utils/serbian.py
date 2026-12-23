@@ -321,6 +321,10 @@ TEXTS: dict[str, str] = {
     "for {profile}": "za {profile}",
     "Open the ad on OLX ↗": "Otvori oglas na OLX-u ↗",
     "Posted": "Objavljeno",
+    "Where the score most likely lies: the ad leaves out how its memory is fitted, how much power its chips get or another part":
+        "Gdje je ocjena najvjerovatnije: oglas ne navodi kako je memorija ugrađena, koliko snage dobijaju čipovi ili neki drugi dio",
+    "One memory channel (one stick)": "Jedan memorijski kanal (jedan modul)",
+    "Two memory channels": "Dva memorijska kanala",
     "Faults in the ad:": "Mane u oglasu:",
     "Several laptops in one ad: its specs and price may be those of different ones.":
         "Više laptopa u jednom oglasu: podaci i cijena mogu biti od različitih.",
@@ -858,6 +862,12 @@ STORED: dict[str, str | tuple[str, str, str]] = {
         "Baterija: do {hours} h, kaže prodavac ({points}/100).",
     "Battery: {wh} Wh, about {hours} hours of light use ({points}/100).":
         "Baterija: {wh} Wh, oko {hours} h laganog rada ({points}/100).",
+    "The graphics card gets {watts} W here, which its score takes into account.":
+        "Grafička kartica ovdje dobija {watts} W, što njena ocjena uzima u obzir.",
+    "One memory stick: the built-in graphics are slower than usual, and score lower.":
+        "Jedan modul memorije: integrisana grafika je sporija nego obično, pa ima nižu ocjenu.",
+    "Two memory channels: the built-in graphics are faster than usual, and score higher.":
+        "Dva memorijska kanala: integrisana grafika je brža nego obično, pa ima višu ocjenu.",
     "Ticked as new, but its CPU is from {year}: counted as refurbished.":
         "Označen kao nov, ali mu je procesor iz {year}. godine: računa se kao obnovljen.",
     "Faults the ad admits to: {faults}.": "Mane koje oglas navodi: {faults}.",
