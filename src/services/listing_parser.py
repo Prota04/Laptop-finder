@@ -41,6 +41,7 @@ from src.models.domain import (
     Listing,
     ParsedSpecs,
 )
+from src.services import integrated_graphics
 from src.services import spec_normalizer as sn
 from src.sources.base import RawListing as AdapterRawListing
 
@@ -51,6 +52,7 @@ __all__ = [
     "ad_page_attributes",
     "cpu_brand",
     "gpu_brand",
+    "own_graphics",
     "parser_version",
     "parse_raw_listings",
     "parse_specs",
@@ -65,7 +67,7 @@ def parser_version() -> str:
     again only after an update, with no version number to remember to bump.
     """
     digest = hashlib.sha256()
-    for module in (__file__, sn.__file__):
+    for module in (__file__, sn.__file__, integrated_graphics.__file__):
         with open(module, "rb") as f:
             digest.update(f.read())
     return digest.hexdigest()[:16]
@@ -736,6 +738,18 @@ def _gaming_card(title: str, text: str, gpu: sn.GpuNorm, cpu: sn.CpuNorm) -> tup
     return gpu, None
 
 
+def own_graphics(cpu: sn.CpuNorm, said: str | None) -> sn.GpuNorm | None:
+    """The graphics built into ``cpu``, whatever the ad calls them (``said``).
+
+    None when its model does not tell, and for a "Radeon" beside an Intel CPU:
+    that may be a card, badly named.
+    """
+    built_in = sn.integrated_gpu(cpu)
+    if built_in is None or (_gpu_brand(said), _gpu_brand(built_in.canonical)) == ("AMD", "Intel"):
+        return None
+    return built_in
+
+
 def parse_specs(title: str, description: str | None, params: dict[str, str]) -> ParsedSpecs:
     """Hardware specs read from an ad's title, description and characteristics.
 
@@ -762,12 +776,11 @@ def parse_specs(title: str, description: str | None, params: dict[str, str]) -> 
         if vram and 1 <= float(vram.group().replace(",", ".")) <= 48:
             gpu = dataclasses.replace(gpu, vram_gb=int(float(vram.group().replace(",", "."))))
     gpu_type = _GPU_TYPES[gpu.is_dedicated]
+    gpu_said = None if gpu_source else gpu.canonical
     from_cpu = False
-    if gpu.is_dedicated is not True and (gpu.canonical is None or gpu.canonical in sn.GENERIC_IGPU_NAMES):
-        # Unnamed integrated graphics: the CPU model says which.
-        built_in = sn.integrated_gpu(cpu)
-        if built_in is not None and _gpu_brand(gpu.canonical) in (None, _gpu_brand(built_in.canonical)):
-            gpu, gpu_type, from_cpu = built_in, "integrated", True
+    built_in = own_graphics(cpu, gpu_said) if gpu.is_dedicated is not True else None
+    if built_in is not None and built_in.canonical != gpu_said:
+        gpu, gpu_type, from_cpu = built_in, "integrated", True
     ram_type = sn.normalize_ram_type(text)
     stor = sn.normalize_storage(text)
     ram_gb, other_ram = _settle_ram(title, params.get(_RAM_KEY), description)
@@ -785,7 +798,7 @@ def parse_specs(title: str, description: str | None, params: dict[str, str]) -> 
             model=cpu.model,
         ),
         gpu=GpuSpecs(
-            raw=None if from_cpu or gpu_source else gpu.canonical,
+            raw=gpu_said,
             normalized_name=gpu.canonical,
             brand=_gpu_brand(gpu.canonical),
             gpu_type=gpu_type,
@@ -843,7 +856,7 @@ _GPU_TYPES = {True: "dedicated", False: "integrated", None: "unknown"}
 
 def _gpu_brand(canonical: str | None) -> str | None:
     vendor = (canonical or "").split(" ", 1)[0]
-    return vendor if vendor in ("NVIDIA", "AMD", "Intel", "Apple") else None
+    return vendor if vendor in ("NVIDIA", "AMD", "Intel", "Apple", "Qualcomm") else None
 
 
 def _storage_type(raw_type: str | None) -> str | None:
@@ -865,7 +878,7 @@ def cpu_brand(canonical: str | None) -> str | None:
 
 
 def gpu_brand(canonical: str | None) -> str | None:
-    """'NVIDIA', 'AMD', 'Intel' or 'Apple' for a normalized GPU name."""
+    """'NVIDIA', 'AMD', 'Intel', 'Apple' or 'Qualcomm' for a normalized GPU name."""
     return _gpu_brand(canonical)
 
 

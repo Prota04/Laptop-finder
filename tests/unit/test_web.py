@@ -1595,10 +1595,15 @@ async def test_the_deal_page_says_where_borrowed_hardware_comes_from(client, sto
         (GpuSpecs(gpu_type="dedicated", is_dedicated=True), "Dedicated, model not stated"),
         (GpuSpecs(gpu_type="integrated", is_dedicated=False), "Integrated, model not stated"),
         (GpuSpecs(), "Not stated in the ad"),
+        (GpuSpecs(normalized_name="Intel Arc 130T", gpu_type="integrated", is_dedicated=False, from_cpu=True),
+         "Integrated · built into the CPU; the ad does not name it"),
+        (GpuSpecs(raw="Intel Arc Graphics", normalized_name="Intel Arc 130T", gpu_type="integrated",
+                  is_dedicated=False, from_cpu=True),
+         "Integrated · built into the CPU; the ad says “Intel Arc Graphics”"),
     ],
 )
 @pytest.mark.asyncio
-async def test_the_deal_page_shows_what_it_knows_of_an_unnamed_gpu(client, storage, gpu, shown):
+async def test_the_deal_page_shows_what_it_knows_of_the_gpu(client, storage, gpu, shown):
     now = datetime.now(timezone.utc)
     storage.upsert_listing(Listing(
         listing_id="G1", source="olx_ba", title="Lenovo Legion 5 16GB 512GB",

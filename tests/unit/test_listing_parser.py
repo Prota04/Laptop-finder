@@ -441,6 +441,30 @@ class TestGraphicsAndMemory:
         gpu = parser.parse([listing], olx_source).listings[0].parsed_specs.gpu
         assert gpu.normalized_name == "Intel UHD Graphics 620"
         assert gpu.from_cpu is True
+        assert gpu.raw == "Intel UHD Graphics"
+
+    @pytest.mark.parametrize(
+        ("laptop", "called", "said", "graphics"),
+        [
+            ("ASUS Zenbook 14 Core Ultra 5 225H", "Intel Arc", "Intel Arc Graphics", "Intel Arc 130T"),
+            ("HP EliteBook Core Ultra 5 235U", "Intel Arc", "Intel Arc Graphics", "Intel Graphics"),
+            ("Asus Vivobook 15 i5-13420H", "Iris Xe", "Intel Iris Xe Graphics", "Intel UHD Graphics"),
+            ("Lenovo E595 Ryzen 5 3500U", "Radeon Vega", "AMD Radeon Vega Graphics", "AMD Radeon Vega 8 Graphics"),
+            ("HP 255R G10 Ryzen 7 7735U", "Intel UHD", "Intel UHD Graphics", "AMD Radeon 680M"),
+        ],
+    )
+    def test_the_cpu_tells_its_graphics_whatever_the_ad_calls_them(self, laptop, called, said, graphics):
+        gpu = parse_specs(f"{laptop} {called}", None, {}).gpu
+        assert (gpu.normalized_name, gpu.raw, gpu.from_cpu, gpu.gpu_type) == (graphics, said, True, "integrated")
+        assert parse_specs(laptop, None, {}).gpu.normalized_name == graphics
+
+    def test_graphics_the_ad_names_right_are_its_own(self):
+        gpu = parse_specs("ASUS Zenbook 14 Core Ultra 5 225H Arc 130T", None, {}).gpu
+        assert (gpu.normalized_name, gpu.raw, gpu.from_cpu) == ("Intel Arc 130T", "Intel Arc 130T", False)
+
+    def test_a_radeon_beside_an_intel_cpu_may_be_a_card(self):
+        gpu = parse_specs("Lenovo Thinkbook 16 Core 5 210H AMD Radeon Graphics", None, {}).gpu
+        assert (gpu.normalized_name, gpu.from_cpu) == ("AMD Radeon Graphics", False)
 
 
 class TestGamingLaptops:

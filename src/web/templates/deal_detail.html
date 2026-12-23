@@ -74,7 +74,7 @@
                   {%- if gpu.gpu_type in ('dedicated', 'integrated') %}{{ _(gpu.gpu_type|capitalize) }}{% endif %}
                   {%- if gpu.vram_gb %} · {{ gpu.vram_gb }} GB VRAM{% endif %}
                   {%- if gpu.inferred_from %} · {{ _('not named in the ad: taken from {origin}', origin=stored_text(gpu.inferred_from)) }}
-                  {%- elif gpu.from_cpu %} · {{ _("built into the CPU; the ad does not name it") }}{% endif %}</div>
+                  {%- elif gpu.from_cpu %} · {{ _("built into the CPU; the ad says “{said}”", said=gpu.raw) if gpu.raw else _("built into the CPU; the ad does not name it") }}{% endif %}</div>
                 {{ maker_note('gpu', taken=false) }}
                 {% elif gpu.gpu_type in ('dedicated', 'integrated') %}<span class="part">{{ _(gpu.gpu_type|capitalize) }}
                   {%- if gpu.vram_gb %} · {{ gpu.vram_gb }} GB VRAM{% endif %}</span><span class="missing">, {{ _("model not stated") }}</span>
