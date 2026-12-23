@@ -933,8 +933,8 @@ def _igpu_family(name: str) -> str:
         return "Intel Arc"
     if "Iris" in name:
         return name.removesuffix(" Graphics")
-    if name == "Intel Graphics":
-        return name
+    if name.startswith("Intel Graphics"):
+        return "Intel Graphics"
     return "Intel UHD Graphics" if "UHD" in name else "Intel HD Graphics"
 
 

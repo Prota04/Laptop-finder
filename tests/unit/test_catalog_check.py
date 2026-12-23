@@ -25,7 +25,7 @@ class Scores:
 
     TABLE = {
         "Intel Core Ultra 5 225U": 45.0, "Intel Core Ultra 7 255U": 50.0, "Intel Core i7-1255U": 43.0,
-        "NVIDIA GeForce RTX 3050 Laptop": 49.0, "Intel Graphics": 15.0,
+        "NVIDIA GeForce RTX 3050 Laptop": 49.0, "Intel Graphics 4Xe": 15.0,
     }
 
     def get_cpu_score(self, name):
@@ -52,7 +52,7 @@ def test_what_the_ad_leaves_out_is_taken_from_the_makers_specs():
     specs = got.parsed_specs
     assert (specs.cpu.normalized_name, specs.cpu.inferred_from, specs.cpu.inferred_exact) == (
         "Intel Core Ultra 5 225U", SOURCE, True)
-    assert (specs.gpu.normalized_name, specs.gpu.from_cpu) == ("Intel Graphics", True)
+    assert (specs.gpu.normalized_name, specs.gpu.from_cpu) == ("Intel Graphics 4Xe", True)
     assert (specs.ram_gb, specs.ram_type, specs.ram_speed_mts) == (8, "DDR5", 5600)
     assert (specs.storage_gb, specs.storage_type, specs.screen_size_inches) == (512, "SSD", 16.0)
     assert specs.catalog.taken == ["cpu", "ram", "storage", "screen"]
@@ -171,8 +171,8 @@ class TestGraphics:
 
     def test_a_dedicated_gpu_the_specs_do_not_have_is_a_disagreement(self):
         got = check(ad("HP ProBook 4 G1i 16 B9YX4ET Core Ultra 5 225U RTX 3050"))
-        assert got.parsed_specs.catalog.disagreed["gpu"] == ("NVIDIA GeForce RTX 3050 Laptop", "Intel Graphics")
-        assert (got.parsed_specs.gpu.normalized_name, got.parsed_specs.gpu.is_dedicated) == ("Intel Graphics", False)
+        assert got.parsed_specs.catalog.disagreed["gpu"] == ("NVIDIA GeForce RTX 3050 Laptop", "Intel Graphics 4Xe")
+        assert (got.parsed_specs.gpu.normalized_name, got.parsed_specs.gpu.is_dedicated) == ("Intel Graphics 4Xe", False)
 
     def test_built_in_graphics_named_loosely_agree_with_specs_without_a_dedicated_gpu(self):
         got = check(ad("HP ProBook 4 G1i 16 B9YX4ET Core Ultra 5 225U Intel Iris Xe"))

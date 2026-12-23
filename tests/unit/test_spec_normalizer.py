@@ -352,19 +352,19 @@ def test_graphics_memory_is_not_mistaken_for_ram(title, ram):
         ("i5-8250U", "Intel UHD Graphics 620"),
         ("i7-8750H", "Intel UHD Graphics 630"),
         ("i7-4510U", "Intel HD Graphics 4400"),
-        ("i5-1035G1", "Intel UHD Graphics"),
+        ("i5-1035G1", "Intel UHD Graphics G1"),
         ("i7-1065G7", "Intel Iris Plus Graphics"),
-        ("i3-1115G4", "Intel UHD Graphics"),
+        ("i3-1115G4", "Intel UHD Graphics 48EU"),
         ("i5-1135G7", "Intel Iris Xe Graphics"),
-        ("i5-11400H", "Intel UHD Graphics"),
+        ("i5-11400H", "Intel UHD Graphics 16EU"),
         ("i5-1235U", "Intel Iris Xe Graphics"),
-        ("i3-1215U", "Intel UHD Graphics"),
+        ("i3-1215U", "Intel UHD Graphics 64EU"),
         ("i5-12500H", "Intel Iris Xe Graphics"),
-        ("i7-13620H", "Intel UHD Graphics"),  # the cut-down H parts
-        ("i7-14650HX", "Intel UHD Graphics"),
+        ("i7-13620H", "Intel UHD Graphics 64EU"),  # the cut-down H parts
+        ("i7-14650HX", "Intel UHD Graphics 16EU"),
         ("Core 7 150U", "Intel Iris Xe Graphics"),
         ("Core Ultra 5 125H", "Intel Arc Graphics"),
-        ("Core Ultra 7 155U", "Intel Graphics"),
+        ("Core Ultra 7 155U", "Intel Graphics 4Xe"),
         ("Core Ultra 5 225H", "Intel Arc 130T"),
         ("Core Ultra 7 258V", "Intel Arc 140V"),
         ("Celeron N4020", "Intel UHD Graphics 600"),
@@ -381,7 +381,10 @@ def test_graphics_memory_is_not_mistaken_for_ram(title, ram):
         ("Ryzen AI 5 340", "AMD Radeon 840M"),
         ("Ryzen AI 7 445", "AMD Radeon 840M"),
         ("Ryzen AI Max+ 395", "AMD Radeon 8060S"),
-        ("Core 3 N355", "Intel UHD Graphics"),
+        ("Core 3 N355", "Intel UHD Graphics N-series 32EU"),
+        ("Celeron N4500", "Intel UHD Graphics N-series"),
+        ("Core Ultra 5 325", "Intel Graphics 4Xe3"),  # a Core Ultra 5 322 has half as much
+        ("Core Ultra 5 322", "Intel Graphics 2Xe3"),
         ("Snapdragon X X1-26-100", "Qualcomm Adreno X1-45"),
         # Chips whose names say otherwise.
         ("i7-5650U", "Intel HD Graphics 6000"),  # an i7-5500U has HD 5500

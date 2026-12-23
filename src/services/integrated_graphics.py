@@ -16,7 +16,10 @@ leave out or disagree on:
     Notebookcheck.
   * Embedded ("E"), Xeon and Ryzen PRO chips: the ordinary chip each is built as.
 
-Four names differ from the maker's, to tell apart graphics that perform apart.
+Some names differ from the maker's, to tell apart graphics that perform apart.
+Intel sells parts of 16 to 64 execution units as "UHD Graphics", and of one to
+four Xe cores as "Intel Graphics": here their size follows the name ("UHD
+Graphics 48EU", "Graphics 4Xe", or "2Xe3" for the third generation of cores).
 AMD calls the graphics of the Ryzen 4000, 5000 and 7030 series "Radeon
 Graphics"; here they are "Vega" with their number of compute units. Intel calls
 those of the Core 5 120U and its like "Intel Graphics", but they are the Iris
@@ -266,14 +269,29 @@ _TABLE = {
         "Intel Core Ultra 7 ": "155H 165H",
         "Intel Core Ultra 9 ": "185H",
     },
-    "Intel Graphics": {
+    "Intel Graphics 1Xe3": {
         "Intel Core 3 ": "300 304 305",
+    },
+    "Intel Graphics 2Xe3": {
         "Intel Core 5 ": "315 320 330",
-        "Intel Core 7 ": "270HX 350 360",
+        "Intel Core 7 ": "350 360",
+        "Intel Core Ultra 5 ": "322 332",
+    },
+    "Intel Graphics 3Xe": {
+        "Intel Core Ultra 5 ": "115U 235HX 245HX",
+        "Intel Core Ultra 7 ": "245HX",
+    },
+    "Intel Graphics 4Xe": {
+        "Intel Core 7 ": "270HX",
         "Intel Core 9 ": "290HX",
-        "Intel Core Ultra 5 ": "115U 125U 134U 135U 225U 235HX 235U 245HX 322 325 332 335 336H",
-        "Intel Core Ultra 7 ": "155U 164U 165U 245HX 251HX 255HX 255U 265HX 265U 355 356H 365 366H",
-        "Intel Core Ultra 9 ": "275HX 285HX 386H",
+        "Intel Core Ultra 5 ": "125U 134U 135U 225U 235U",
+        "Intel Core Ultra 7 ": "155U 164U 165U 251HX 255HX 255U 265HX 265U",
+        "Intel Core Ultra 9 ": "275HX 285HX",
+    },
+    "Intel Graphics 4Xe3": {
+        "Intel Core Ultra 5 ": "325 335 336H",
+        "Intel Core Ultra 7 ": "355 356H 365 366H",
+        "Intel Core Ultra 9 ": "386H",
     },
     "Intel HD Graphics": {
         "Intel Celeron ": (
@@ -468,27 +486,43 @@ _TABLE = {
         ),
         "Intel Core i9-": "12900H 12900HK 13900H 13900HK 13905H",
     },
-    "Intel UHD Graphics": {
-        "Intel ": "N50 N95 N97 N100 N150 N200 N250",
-        "Intel Celeron ": "N4500 N4505 N5100 N5105 N6210 N6211 6305E 7305E 7305L",
-        "Intel Core 3 ": "100U N350 N355",
-        "Intel Core 5 ": "210H",
-        "Intel Core 7 ": "240H",
-        "Intel Core i3-": (
-            "N300 N305 1000G1 1005G1 1025G1 1110G4 1115G4 1120G4 1125G4 1210U 1215U 1215UE 1220P 1305U 1315U "
-            "1315UE 11100B"
-        ),
-        "Intel Core i5-": (
-            "1035G1 11260H 11400H 11500B 11500H 12450H 12450HX 12600HX 13420H 13450HX 13500HX 13600HX 14450HX "
-            "14500HX"
-        ),
-        "Intel Core i7-": (
-            "11600H 11700B 11800H 11850H 12650H 12650HX 12800HX 12850HX 13620H 13645HX 13650HX 13700HX 13850HX "
-            "14650HX 14700HX"
-        ),
+    "Intel UHD Graphics 16EU": {
+        "Intel Core i3-": "11100B",
+        "Intel Core i5-": "11260H 11400H 12450HX 13450HX 14450HX",
+        "Intel Core i7-": "13650HX 14650HX",
+    },
+    "Intel UHD Graphics 32EU": {
+        "Intel Core i5-": "11500B 11500H 12600HX 13500HX 13600HX 14500HX",
+        "Intel Core i7-": "11600H 11700B 11800H 11850H 12650HX 12800HX 12850HX 13645HX 13700HX 13850HX 14700HX",
         "Intel Core i9-": "11900H 11950H 11980HK 12900HX 12950HX 13900HX 13950HX 13980HX 14900HX",
-        "Intel Pentium ": "N6000 N6005 N6415 7505",
         "Intel Xeon ": "W-11855M W-11955M",
+    },
+    "Intel UHD Graphics 48EU": {
+        "Intel Celeron ": "6305E 7305E 7305L",
+        "Intel Core 5 ": "210H",
+        "Intel Core i3-": "1110G4 1115G4 1120G4 1125G4",
+        "Intel Core i5-": "12450H 13420H",
+        "Intel Pentium ": "7505",
+    },
+    "Intel UHD Graphics 64EU": {
+        "Intel Core 3 ": "100U",
+        "Intel Core 7 ": "240H",
+        "Intel Core i3-": "1210U 1215U 1215UE 1220P 1305U 1315U 1315UE",
+        "Intel Core i7-": "12650H 13620H",
+    },
+    "Intel UHD Graphics G1": {
+        "Intel Core i3-": "1000G1 1005G1 1025G1",
+        "Intel Core i5-": "1035G1",
+    },
+    "Intel UHD Graphics N-series": {
+        "Intel ": "N50 N95 N97 N100 N150 N200",
+        "Intel Celeron ": "N4500 N4505 N5100 N5105 N6210 N6211",
+        "Intel Pentium ": "N6000 N6005 N6415",
+    },
+    "Intel UHD Graphics N-series 32EU": {
+        "Intel ": "N250",
+        "Intel Core 3 ": "N350 N355",
+        "Intel Core i3-": "N300 N305",
     },
     "Intel UHD Graphics 600": {
         "Intel Celeron ": "N4000 N4020 N4100 N4120",

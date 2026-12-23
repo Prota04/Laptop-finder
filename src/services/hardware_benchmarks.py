@@ -192,7 +192,7 @@ def lookup_keys(kind: HardwareKind, key: str) -> tuple[str, ...]:
     sold only for laptops (GTX 1650 Ti, MX450), else the desktop card, a little
     faster. The low-power Max-Q build comes last.
     A "Quadro T1200" is also tried as the "NVIDIA T1200" it was sold as, and a
-    "Radeon RX 540X" as the RX 540 it renames.
+    "Radeon RX 540X" as the RX 540 it renames. "RTX 2000" is the RTX 2000 Ada.
     A CPU named without its ending ("Core 5 120", "Ryzen 5 5500", "i5-1235") is
     the laptop chip of that number, the commonest first, not the desktop one.
     A Snapdragon X code differs from the listed one in its last digit only."""
@@ -206,6 +206,9 @@ def lookup_keys(kind: HardwareKind, key: str) -> tuple[str, ...]:
     m = re.fullmatch(r"nvidia quadro (t\d{3,4})", base)
     if m:
         bases.append(f"nvidia {m.group(1)}")
+    m = re.fullmatch(r"nvidia quadro rtx (500|1000|2000|3500)", base)  # there is no such Quadro
+    if m:
+        bases = [f"nvidia rtx {m.group(1)} ada"]
     m = re.fullmatch(r"(amd radeon rx 5[4-8]0)x", base)
     if m:
         bases.append(m.group(1))
@@ -264,6 +267,8 @@ GPU_EXACT_SCORES: dict[str, float] = {
     "apple m5 max": 70.7,
     # The M5's figure x (Geekbench Metal M6 89,357 / M5 72,805) ^ 0.85, the scale's exponent.
     "apple m6": 48.4,
+    # The MacBook Neo's: the M1's figure x (Metal 31,300 / 31,800) ^ 0.85.
+    "apple a18 pro": 22.5,
     # --- integrated graphics named without a model, and Vega 7 ---
     "amd radeon": 10.9,
     "amd radeon vega": 10.1,
@@ -271,6 +276,38 @@ GPU_EXACT_SCORES: dict[str, float] = {
     "intel hd": 3.9,
     "intel iris": 7.4,
     "intel iris pro": 8.3,
+    # --- Intel's shared names, by the number of graphics units ---
+    # PassMark lists the same design by size for desktops: 16, 24 and 32 units
+    # (UHD 710, 730, 750) score 6.3, 8.1 and 9.4, and the 80 or 96 of an Iris
+    # Xe 13.6. The laptop parts between them lie on the line through those.
+    "intel uhd 16eu": 6.3,
+    "intel uhd 32eu": 9.4,
+    "intel uhd 48eu": 10.9,
+    "intel uhd 64eu": 12.1,
+    # The previous design, 32 units: from the 48 and 64 of an Iris Plus (9.9).
+    "intel uhd g1": 7.2,
+    # Low-power chips: 16 or 24 units at about half the clock, and 32 at full
+    # clock on one memory channel. Rough figures.
+    "intel uhd n-series": 4.9,
+    "intel uhd n-series 32eu": 7.0,
+    # Four Xe cores are PassMark's "Intel Graphics", and eight its "Intel Arc
+    # Graphics" (25.8); the others follow the same step per core, those of the
+    # third generation from the Arc B390's 12 (39.3).
+    "intel 3xe": 13.8,
+    "intel 4xe": 16.6,
+    "intel 1xe3": 8.1,
+    "intel 2xe3": 12.6,
+    "intel 4xe3": 19.5,
+    # --- where PassMark's order contradicts Blender's benchmark and the parts' own specs ---
+    # (medians from opendata.blender.org, Blender 4.5, December 2026)
+    # An RTX 3050 renders 14% slower than the 3050 Ti (43.2), not faster.
+    "nvidia geforce rtx 3050 laptop gpu": 40.4,
+    # An Arc 140T is a 130T (28.0) with one more core. PassMark's "Arc Pro"
+    # entries of the same two chips have them 6% apart, the right way round.
+    "intel arc 140t": 29.8,
+    # The 680M's 12 cores are not a mere 20% faster than the 660M's six: across
+    # versions Blender has it at 76% of the 780M (30.6).
+    "amd radeon 680m": 24.7,
     # --- Intel Arc (dedicated) ---
     "intel arc a350m": 29.4,
     "intel arc a550m": 40.7,

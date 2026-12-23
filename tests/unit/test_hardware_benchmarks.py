@@ -202,6 +202,30 @@ class TestPrecedence:
         assert (match.matched_key, match.tier) == ("apple m1", "exact")
 
 
+class TestGraphicsOrder:
+    """Parts of one design score by their size, whatever PassMark's few results say."""
+
+    @pytest.mark.parametrize(
+        "names",
+        [
+            ("Intel UHD Graphics N-series", "Intel UHD Graphics 16EU", "Intel UHD Graphics 32EU",
+             "Intel UHD Graphics 48EU", "Intel UHD Graphics 64EU", "Intel Iris Xe Graphics"),
+            ("Intel Graphics 3Xe", "Intel Graphics 4Xe", "Intel Arc Graphics", "Intel Arc 130T", "Intel Arc 140T"),
+            ("Intel Graphics 1Xe3", "Intel Graphics 2Xe3", "Intel Graphics 4Xe3", "Intel Arc B370", "Intel Arc B390"),
+            ("AMD Radeon 610M", "AMD Radeon 660M", "AMD Radeon 680M", "AMD Radeon 780M", "AMD Radeon 890M"),
+            ("NVIDIA GeForce GTX 1650 Laptop", "NVIDIA GeForce RTX 2050 Laptop", "NVIDIA GeForce RTX 3050 Laptop",
+             "NVIDIA GeForce RTX 3050 Ti Laptop", "NVIDIA GeForce RTX 3060 Laptop"),
+            ("Intel Iris Xe Graphics", "Apple A18 Pro GPU", "Apple M1 GPU", "Apple M2 GPU"),
+        ],
+    )
+    def test_the_larger_part_scores_more(self, names):
+        scores = [benchmark_score("gpu", name).score for name in names]
+        assert scores == sorted(scores) and len(set(scores)) == len(scores), scores
+
+    def test_a_workstation_card_named_without_ada(self):
+        assert benchmark_score("gpu", "NVIDIA Quadro RTX 2000").matched_key == "nvidia rtx 2000 ada laptop gpu"
+
+
 class TestNamesInNoList:
     """The figure of the closest listed laptop chip, as an estimate."""
 

@@ -63,7 +63,7 @@ def test_all_listed_graphics_have_a_benchmark():
         ("Intel Core 5 120", "Intel Iris Xe Graphics"),
         ("AMD Ryzen 5 5500", "AMD Radeon Vega 7 Graphics"),
         ("Intel Core i7-7700QH", "Intel HD Graphics 630"),
-        ("Intel Core Ultra 7 355U", "Intel Graphics"),
+        ("Intel Core Ultra 7 355U", "Intel Graphics 4Xe3"),
         # The wrong tier: an i5-1335U, an i5-8265U, a Core Ultra 7 255H.
         ("Intel Core i7-1335U", "Intel Iris Xe Graphics"),
         ("Intel Core i7-8265", "Intel UHD Graphics 620"),

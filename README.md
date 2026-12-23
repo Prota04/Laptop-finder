@@ -537,7 +537,8 @@ A score is looked up in this order:
 1. `CPU_EXACT_SCORES` / `GPU_EXACT_SCORES` in
    `src/services/hardware_benchmarks.py`: figures set by hand. They win over
    the file. Today they hold what PassMark doesn't list: Apple's GPUs, Radeon
-   Vega 7, and graphics named without a model ("AMD Radeon Graphics").
+   Vega 7, graphics named without a model ("AMD Radeon Graphics"), Intel's
+   shared names by size (see *Built-in graphics*), and three corrections.
 2. `data/benchmarks.json`. A GPU in a laptop ad is matched to PassMark's
    laptop entry ("RTX 4060 Laptop GPU", "GTX 1650 (Mobile)") before the
    desktop card, and to the low-power Max-Q build last.
@@ -546,10 +547,14 @@ A score is looked up in this order:
    formula's 2.1.
 
 Both 1 and 2 count as listed models (−5 confidence). On December 2026 data,
-86% of the active ads that name a CPU got a listed one and nearly all the
-rest name no model number ("Core i7", "Ryzen 5"); 95% of the GPUs were
-listed, and the rest is the MacBook Neo's GPU, which nobody has a figure for
-yet.
+91% of the ads that name a CPU got a listed one and nearly all the rest name
+no model number ("Core i7", "Ryzen 5"); 99% of the graphics named were listed.
+
+A few of PassMark's laptop figures rest on few results and come out in the
+wrong order. Where [Blender's open benchmark](https://opendata.blender.org/)
+and the parts' own specs both say otherwise, the figure is set by hand: the
+RTX 3050 (40.4) below the 3050 Ti, the Arc 140T (29.8) above the 130T, and the
+Radeon 680M (24.7) nearer the 780M.
 
 To refresh the file (PassMark adds new parts every week):
 
@@ -580,7 +585,10 @@ about 1,050 laptop CPUs, `src/services/integrated_graphics.py`, which also names
 its sources. It counts above what the ad says ("Intel Arc", or "Iris Xe" for a
 chip with UHD), and the deal page shows both. An "i5-1235" or "i7-7700QH" gets
 the graphics of the chip its CPU score comes from. If the CPU's model is not
-known ("Core i5 11th gen"), what the ad says counts. After the benchmark file is
+known ("Core i5 11th gen"), what the ad says counts. Intel sells parts four times
+apart in size under one name, so the size is added here: "UHD Graphics 48EU" (an
+i5-13420H; 16 to 64 execution units), "Graphics 4Xe" (a Core Ultra 5 225U; one to
+four Xe cores, "Xe3" for the newest). Each scores by its size. After the benchmark file is
 refreshed, a test names the new laptop CPUs the table still lacks.
 
 ### Notifications
