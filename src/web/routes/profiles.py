@@ -11,6 +11,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse
 from pydantic import ValidationError
 
+from src.utils.i18n import _
 from src.web.routes.settings_editor import (
     _extract_form_data,
     _format_validation_errors,
@@ -66,31 +67,32 @@ async def profile_set_active(request: Request, profile_name: str):
     """
     config = _get_config(request)
     if config is None:
-        return _back("error", "No configuration loaded.")
+        return _back("error", _("No configuration loaded."))
     form = await _extract_form_data(request)
     wanted = str(form.get("active") or "").strip().lower()
     if wanted not in ("true", "false"):
-        return _back("error", "Say whether to turn the profile on or off.")
+        return _back("error", _("Say whether to turn the profile on or off."))
     active = wanted == "true"
 
     position = next((i for i, p in enumerate(config.profiles) if p.name == profile_name), None)
     if position is None:
-        return _back("error", f"Profile '{profile_name}' not found.")
+        return _back("error", _("Profile '{name}' not found.", name=profile_name))
     if config.profiles[position].active == active:
-        return _back("flash", f"'{profile_name}' is already {'on' if active else 'off'}.")
+        already = _("'{name}' is already on.") if active else _("'{name}' is already off.")
+        return _back("flash", already.format(name=profile_name))
 
     profiles = [p.model_dump(mode="json", exclude_none=True) for p in config.profiles]
     profiles[position]["active"] = active
     try:
         new_cfg = _rebuild_config(config, profiles=profiles)
     except ValidationError as exc:
-        return _back("error", f"Not changed: {'; '.join(_format_validation_errors(exc))}")
+        return _back("error", _("Not changed: {problem}", problem="; ".join(_format_validation_errors(exc))))
     _save_and_reload(request, new_cfg)
 
     if active:
-        message = f"Turned '{profile_name}' on. It is used from the next check."
+        message = _("Turned '{name}' on. It is used from the next check.", name=profile_name)
     else:
-        message = f"Turned '{profile_name}' off. The next check leaves it out."
+        message = _("Turned '{name}' off. The next check leaves it out.", name=profile_name)
         if not new_cfg.active_profiles:
-            message += " No profile is on now, so checks score nothing."
+            message += " " + _("No profile is on now, so checks score nothing.")
     return _back("flash", message)

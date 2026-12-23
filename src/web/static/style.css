@@ -424,6 +424,8 @@ input[type="range"] { width: 100%; accent-color: var(--primary); margin: 4px 0 0
 .switch .label { font-weight: 600; font-size: 13px; line-height: 1.25; }
 .switch .state::after { content: "OFF"; }
 .switch input:checked ~ .label .state::after { content: "ON"; color: var(--ok); }
+.switch .state:lang(sr)::after { content: "ISKLJ."; }
+.switch input:checked ~ .label .state:lang(sr)::after { content: "UKLJ."; }
 
 .results-head {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
@@ -431,7 +433,7 @@ input[type="range"] { width: 100%; accent-color: var(--primary); margin: 4px 0 0
 }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip {
-  display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px;
+  display: inline-flex; align-items: center; gap: 6px; min-height: 24px; padding: 0 8px;
   border: 1px solid var(--border); border-radius: 12px; font-size: 12px;
   background: var(--canvas); color: var(--text);
 }
@@ -485,6 +487,7 @@ input[type="range"] { width: 100%; accent-color: var(--primary); margin: 4px 0 0
   padding: 7px 12px; border-bottom: 1px solid var(--border);
 }
 .notes li:last-child { border-bottom: 0; }
+.notes li:lang(sr) { grid-template-columns: 92px minmax(0, 1fr); }  /* "Upozorenje" */
 
 /* Drawn at 720 units wide: never enlarged past that, scrolls sideways under 560px */
 .chart-wrap { overflow-x: auto; }
@@ -658,6 +661,7 @@ details > summary.meta { cursor: pointer; margin-top: 3px; }
   .cards-on-mobile td.buy .buy-inner { justify-content: space-between; }
   .cards-on-mobile td.check { order: 99; grid-column: 1 / -1; width: auto; }
   .cards-on-mobile td.check label::after { content: " Compare"; font-size: 12px; color: var(--text-muted); }
+  .cards-on-mobile td.check label:lang(sr)::after { content: " Uporedi"; }
   .cards-on-mobile td.num { text-align: left; }
   .table-wrap.tall { max-height: none; }
 
@@ -665,7 +669,8 @@ details > summary.meta { cursor: pointer; margin-top: 3px; }
   .kpi { border-bottom: 1px solid var(--border); }
   .kpi:nth-child(2n) { border-right: 0; }
   .sheet-grid { grid-template-columns: minmax(0, 1fr); }
-  .notes li { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .kv th:lang(sr) { white-space: normal; }
+  .notes li, .notes li:lang(sr) { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   .slots td { padding: 8px 10px; }
   .slots .slot-name { width: 78px; }
   .slots .slot-score { width: 86px; }

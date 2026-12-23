@@ -27,6 +27,8 @@ from src.config import (
 )
 from src.services import digest
 from src.services.profile_presets import get_preset, tailored, unique_name
+from src.utils import i18n
+from src.utils.i18n import _
 from src.web.presenters import location_picker
 
 logger = logging.getLogger(__name__)
@@ -47,6 +49,7 @@ def reload_config(app: Any) -> None:
         if config_path:
             kwargs["path"] = config_path
         app.state.config = load_config(**kwargs)
+        i18n.use(app.state.config.language)
         update = getattr(app.state.scheduler, "update_config", None)
         if callable(update):
             update(app.state.config)
@@ -97,7 +100,11 @@ def _parse_number(
     try:
         return cast(raw)
     except ValueError:
-        errors.append(f"{key}: '{raw}' is not a {'whole ' if cast is int else ''}number")
+        wrong = (
+            _("{field}: '{value}' is not a whole number") if cast is int
+            else _("{field}: '{value}' is not a number")
+        )
+        errors.append(wrong.format(field=key, value=raw))
         return None
 
 
@@ -224,7 +231,10 @@ def _sources_update(form: FormData, config: AppConfig, errors: list[str]) -> lis
             if value is None:
                 continue
             if field == "delay_between_requests_seconds" and value < MIN_DELAY_SECONDS and value != data[field]:
-                errors.append(f"{source.name}: requests must be at least {MIN_DELAY_SECONDS:g} seconds apart")
+                errors.append(_(
+                    "{source}: requests must be at least {seconds} seconds apart",
+                    source=source.name, seconds=f"{MIN_DELAY_SECONDS:g}",
+                ))
             data[field] = value
         out.append(data)
     return out
@@ -267,11 +277,11 @@ def save_location(request: Request, form: FormData) -> list[str]:
     nothing once it is saved. Every other setting is kept."""
     config = _get_config(request)
     if config is None:
-        return ["No configuration loaded."]
+        return [_("No configuration loaded.")]
     errors: list[str] = []
     location = location_update(form, errors)
     if errors:
-        return ["Distance: enter a number of kilometres."]
+        return [_("Distance: enter a number of kilometres.")]
     try:
         new_cfg = _rebuild_config(config, updates={"location": location})
     except ValidationError as exc:
@@ -364,12 +374,12 @@ async def profile_new_form(request: Request):
 async def profile_edit_form(request: Request, profile_name: str):
     config = _get_config(request)
     if config is None:
-        return _redirect_with_flash("/settings/profiles", "No configuration loaded.")
+        return _redirect_with_flash("/settings/profiles", _("No configuration loaded."))
 
     profile = config.get_profile(profile_name)
     if profile is None:
         return _redirect_with_flash(
-            "/settings/profiles", f"Profile '{profile_name}' not found."
+            "/settings/profiles", _("Profile '{name}' not found.", name=profile_name)
         )
 
     form_data = _profile_to_form_dict(profile)
@@ -393,7 +403,7 @@ async def profile_edit_form(request: Request, profile_name: str):
 async def profile_save(request: Request):
     config = _get_config(request)
     if config is None:
-        return _redirect_with_flash("/settings/profiles", "No configuration loaded.")
+        return _redirect_with_flash("/settings/profiles", _("No configuration loaded."))
 
     form = await _extract_form_data(request)
     original_name = str(form.get("original_name", "")).strip()
@@ -427,7 +437,7 @@ async def profile_save(request: Request):
     # --- rebuild profiles list ---
     other_names = {p.name for p in config.profiles if is_new or p.name != original_name}
     if form_dict["name"] in other_names:
-        return form_again([f"A profile named '{form_dict['name']}' already exists."])
+        return form_again([_("A profile named '{name}' already exists.", name=form_dict["name"])])
     profiles = [p.model_dump(mode="json", exclude_none=True) for p in config.profiles]
     position = next(
         (i for i, p in enumerate(profiles) if not is_new and p["name"] == original_name), None
@@ -451,7 +461,7 @@ async def profile_save(request: Request):
     _save_and_reload(request, new_cfg)
     return _redirect_with_flash(
         "/settings/profiles",
-        f"Profile '{form_dict['name']}' saved successfully.",
+        _("Profile '{name}' saved successfully.", name=form_dict["name"]),
     )
 
 
@@ -462,7 +472,7 @@ async def profile_save(request: Request):
 async def profile_delete(request: Request, profile_name: str):
     config = _get_config(request)
     if config is None:
-        return _redirect_with_flash("/settings/profiles", "No configuration loaded.")
+        return _redirect_with_flash("/settings/profiles", _("No configuration loaded."))
 
     remaining = [
         p.model_dump(mode="json", exclude_none=True)
@@ -472,7 +482,7 @@ async def profile_delete(request: Request, profile_name: str):
 
     if len(remaining) == len(config.profiles):
         return _redirect_with_flash(
-            "/settings/profiles", f"Profile '{profile_name}' not found."
+            "/settings/profiles", _("Profile '{name}' not found.", name=profile_name)
         )
 
     updates: dict[str, Any] = {}
@@ -484,13 +494,13 @@ async def profile_delete(request: Request, profile_name: str):
     except ValidationError as exc:
         return _redirect_with_flash(
             "/settings/profiles",
-            f"Cannot delete: {'; '.join(_format_validation_errors(exc))}",
+            _("Cannot delete: {problem}", problem="; ".join(_format_validation_errors(exc))),
         )
 
     _save_and_reload(request, new_cfg)
     return _redirect_with_flash(
         "/settings/profiles",
-        f"Profile '{profile_name}' deleted.",
+        _("Profile '{name}' deleted.", name=profile_name),
     )
 
 
@@ -503,6 +513,7 @@ async def general_settings_form(request: Request):
     form_data: dict[str, Any] = {}
     if config:
         form_data = {
+            "language": config.language,
             "check_interval_minutes": config.check_interval_minutes,
             "minimum_score": config.notification.minimum_score,
             "max_notifications_per_run": config.notification.max_notifications_per_run,
@@ -533,6 +544,7 @@ def _general_page(
             "form_data": form_data,
             "errors": errors or [],
             "flash": flash,
+            "languages": i18n.LANGUAGES,
             "location": location_form(form_data, config),
             "sources": config.enabled_sources if config else [],
             "min_delay_seconds": MIN_DELAY_SECONDS,
@@ -557,12 +569,17 @@ def _general_page(
 async def general_settings_save(request: Request):
     config = _get_config(request)
     if config is None:
-        return _redirect_with_flash("/settings", "No configuration loaded.")
+        return _redirect_with_flash("/settings", _("No configuration loaded."))
 
     form = await _extract_form_data(request)
     errors: list[str] = []
 
     updates: dict[str, Any] = {}
+
+    if "language" in form:
+        updates["language"] = str(form["language"])
+        if updates["language"] not in i18n.LANGUAGES:
+            errors.append(_("Unknown language."))
 
     interval = _parse_number(form, "check_interval_minutes", int, errors)
     if interval is not None:
@@ -604,5 +621,5 @@ async def general_settings_save(request: Request):
     _save_and_reload(request, new_cfg)
     return _redirect_with_flash(
         "/settings/general",
-        "General settings saved successfully.",
+        _("General settings saved successfully."),
     )

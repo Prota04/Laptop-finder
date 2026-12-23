@@ -1,68 +1,68 @@
 {% extends "base.html" %}
 {% set active = 'dashboard' %}
-{% block title %}Dashboard — Laptop Deal Tracker{% endblock %}
+{% block title %}{{ _("Dashboard — Laptop Deal Tracker") }}{% endblock %}
 {% from "macros.html" import deal_row %}
 {% block content %}
 <div class="page-head">
   <div>
-    <h1>Dashboard</h1>
-    <p class="meta sub">Monitoring status and the best listings right now.</p>
+    <h1>{{ _("Dashboard") }}</h1>
+    <p class="meta sub">{{ _("Monitoring status and the best listings right now.") }}</p>
   </div>
-  <div class="head-actions"><a href="/deals" class="btn btn-secondary">Browse all deals</a></div>
+  <div class="head-actions"><a href="/deals" class="btn btn-secondary">{{ _("Browse all deals") }}</a></div>
 </div>
 
 {% if last_failure and (not last_success or last_failure.started_at > last_success.started_at) %}
 <div class="banner banner-{{ run_level(last_failure.status) }}" role="note">
   <span class="icon" aria-hidden="true">!</span>
-  <div><strong>The last run ended “{{ last_failure.status }}”</strong> at {{ (last_failure.finished_at or last_failure.started_at)|local_time }}.
-    {% if last_failure.errors_json and last_failure.errors_json != '[]' %}Some sources reported problems. {% endif %}<a href="/logs">See the run log</a>.</div>
+  <div><strong>{{ _("The last run ended “{status}”", status=_(last_failure.status)) }}</strong> {{ _("at {time}.", time=(last_failure.finished_at or last_failure.started_at)|local_time) }}
+    {% if last_failure.errors_json and last_failure.errors_json != '[]' %}{{ _("Some sources reported problems.") }} {% endif %}<a href="/logs">{{ _("See the run log") }}</a>.</div>
 </div>
 {% endif %}
 
-<div class="kpis" role="group" aria-label="Status figures">
+<div class="kpis" role="group" aria-label="{{ _('Status figures') }}">
   <div class="kpi">
-    <div class="micro">Monitoring</div>
+    <div class="micro">{{ _("Monitoring") }}</div>
     <div class="value small">{{ monitor_status }}</div>
-    {% if next_check %}<div class="meta">Next check {{ next_check|local_time }}</div>{% endif %}
+    {% if next_check %}<div class="meta">{{ _("Next check {time}", time=next_check|local_time) }}</div>{% endif %}
   </div>
   <div class="kpi">
-    <div class="micro">Active listings</div>
+    <div class="micro">{{ _("Active listings") }}</div>
     <div class="value">{{ total_active if total_active is not none else '—' }}</div>
   </div>
   <div class="kpi">
-    <div class="micro">At alert level</div>
+    <div class="micro">{{ _("At alert level") }}</div>
     <div class="value">{{ alert_level }}</div>
-    <div class="meta">Score ≥ {{ '%g'|format(alert_score) }}</div>
+    <div class="meta">{{ _("Score ≥ {score}", score='%g'|format(alert_score)) }}</div>
   </div>
   <div class="kpi">
-    <div class="micro">Search profiles</div>
+    <div class="micro">{{ _("Search profiles") }}</div>
     <div class="value">{{ profile_count if profile_count is not none else '—' }}</div>
-    <div class="meta one-line" title="{{ active_profiles|join(', ') }}">Active: {{ active_profiles|join(', ') or 'none' }}</div>
+    <div class="meta one-line" title="{{ active_profiles|join(', ') }}">{{ _("Active: {names}", names=active_profiles|join(', ') or _("none")) }}</div>
   </div>
   <div class="kpi">
-    <div class="micro">Last successful run</div>
-    <div class="value small">{% if last_success %}{{ (last_success.finished_at or last_success.started_at)|local_time }}{% else %}None yet{% endif %}</div>
-    <div class="meta">Last with problems: {% if last_failure %}{{ (last_failure.finished_at or last_failure.started_at)|local_time }}{% else %}none{% endif %}</div>
+    <div class="micro">{{ _("Last successful run") }}</div>
+    <div class="value small">{% if last_success %}{{ (last_success.finished_at or last_success.started_at)|local_time }}{% else %}{{ _("None yet") }}{% endif %}</div>
+    <div class="meta">{{ _("Last with problems:") }} {% if last_failure %}{{ (last_failure.finished_at or last_failure.started_at)|local_time }}{% else %}{{ _("none") }}{% endif %}</div>
   </div>
   <div class="kpi">
-    <div class="micro">Notifications (7 days)</div>
-    <div class="value">{% if recent_notifications is not none %}{{ recent_notifications }}{% else %}n/a{% endif %}</div>
-    {% if held_alerts %}<div class="meta">{{ held_alerts }} held for the next check</div>{% endif %}
+    <div class="micro">{{ _("Notifications (7 days)") }}</div>
+    <div class="value">{% if recent_notifications is not none %}{{ recent_notifications }}{% else %}{{ _('n/a') }}{% endif %}</div>
+    {% if held_alerts %}<div class="meta">{{ _("{n} held for the next check", n=held_alerts) }}</div>{% endif %}
   </div>
 </div>
 
 <section class="section" aria-labelledby="top-h">
   <div class="section-head">
-    <h2 id="top-h">Top deals right now</h2>
-    <a href="/deals" class="meta">All deals →</a>
+    <h2 id="top-h">{{ _("Top deals right now") }}</h2>
+    <a href="/deals" class="meta">{{ _("All deals →") }}</a>
   </div>
   {% if top_deals %}
   <div class="table-wrap">
     <table class="data-table cards-on-mobile">
       <thead>
         <tr>
-          <th class="num">Score</th><th>Listing</th><th>CPU</th><th>GPU</th><th>RAM · Storage</th>
-          <th class="num">Perf</th><th class="num">Conf</th><th class="num">Age</th><th class="num buy">Price</th>
+          <th class="num">{{ _("Score") }}</th><th>{{ _("Listing") }}</th><th>CPU</th><th>GPU</th><th>{{ _("RAM · Storage") }}</th>
+          <th class="num">{{ _("Perf") }}</th><th class="num">{{ _("Conf") }}</th><th class="num">{{ _("Age") }}</th><th class="num buy">{{ _("Price") }}</th>
         </tr>
       </thead>
       <tbody>
@@ -70,26 +70,26 @@
       </tbody>
     </table>
   </div>
-  <p class="meta" style="margin-top:6px">CPU and GPU scores are benchmark scores out of 100; ~ marks an offline estimate. Green scores reach the alert level.</p>
+  <p class="meta" style="margin-top:6px">{{ _("CPU and GPU scores are benchmark scores out of 100; ~ marks an offline estimate. Green scores reach the alert level.") }}</p>
   {% else %}
-  <div class="empty">No deals found. Scored listings appear here after the first check.</div>
+  <div class="empty">{{ _("No deals found. Scored listings appear here after the first check.") }}</div>
   {% endif %}
 </section>
 
 <section class="section" aria-labelledby="runs-h">
   <div class="section-head">
-    <h2 id="runs-h">Recent runs</h2>
-    <a href="/logs" class="meta">Full log →</a>
+    <h2 id="runs-h">{{ _("Recent runs") }}</h2>
+    <a href="/logs" class="meta">{{ _("Full log →") }}</a>
   </div>
   {% if recent_runs %}
   <div class="table-wrap">
     <table class="data-table">
-      <thead><tr><th>Started</th><th>Status</th><th class="num">Fetched</th><th class="num">New</th><th class="num">Price changes</th><th class="num">Alerts sent</th></tr></thead>
+      <thead><tr><th>{{ _("Started") }}</th><th>{{ _("Status") }}</th><th class="num">{{ _("Fetched") }}</th><th class="num">{{ _("New") }}</th><th class="num">{{ _("Price changes") }}</th><th class="num">{{ _("Alerts sent") }}</th></tr></thead>
       <tbody>
         {% for r in recent_runs %}
         <tr>
           <td class="num" style="text-align:left">{{ r.started_at|local_time }}</td>
-          <td><span class="badge badge-{{ run_level(r.status) }}">{{ r.status }}</span></td>
+          <td><span class="badge badge-{{ run_level(r.status) }}">{{ _(r.status) }}</span></td>
           <td class="num">{{ r.listings_fetched }}</td>
           <td class="num">{{ r.listings_new }}</td>
           <td class="num">{{ r.price_changes }}</td>
@@ -100,7 +100,7 @@
     </table>
   </div>
   {% else %}
-  <div class="empty">No runs yet. Press Run Check to fetch listings now.</div>
+  <div class="empty">{{ _("No runs yet. Press Run Check to fetch listings now.") }}</div>
   {% endif %}
 </section>
 {% endblock %}

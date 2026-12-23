@@ -1,20 +1,20 @@
 {% extends "base.html" %}
 {% from "_location_picker.html" import location_picker %}
 {% set active = 'settings' %}
-{% block title %}General Settings — Config Editor{% endblock %}
+{% block title %}{{ _("General Settings — Config Editor") }}{% endblock %}
 {% block content %}
-<nav class="crumbs" aria-label="Breadcrumb"><a href="/settings">Settings</a> / General</nav>
+<nav class="crumbs" aria-label="{{ _('Breadcrumb') }}"><a href="/settings">{{ _("Settings") }}</a> / {{ _("General") }}</nav>
 <div class="page-head">
   <div>
-    <h1>General Settings</h1>
-    <p class="meta sub">Saved to config.json; the new values apply from the next check.</p>
+    <h1>{{ _("General Settings") }}</h1>
+    <p class="meta sub">{{ _("Saved to config.json; the new values apply from the next check.") }}</p>
   </div>
 </div>
 
 {% if errors %}
 <div class="banner banner-err" role="alert">
   <span class="icon" aria-hidden="true">!</span>
-  <div><strong>Validation errors:</strong> nothing was saved.
+  <div><strong>{{ _("Validation errors:") }}</strong> {{ _("nothing was saved.") }}
     <ul>
       {% for e in errors %}
       <li>{{ e }}</li>
@@ -26,11 +26,28 @@
 
 <form method="post" action="/settings/general" class="config-form">
   <fieldset>
-    <legend>Pipeline</legend>
+    <legend>{{ _("Language") }}</legend>
     <div class="fieldset-body">
     <div class="form-grid">
       <label>
-        Check Interval (minutes)
+        {{ _("Language") }}
+        <select name="language">
+          {% for code, name in languages.items() %}
+          <option value="{{ code }}" lang="{{ code }}" {{ 'selected' if code == form_data.get('language') else '' }}>{{ name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+    </div>
+    <p class="meta">{{ _("Of the dashboard, the alerts and the digest. It applies at once.") }}</p>
+    </div>
+  </fieldset>
+
+  <fieldset>
+    <legend>{{ _("Pipeline") }}</legend>
+    <div class="fieldset-body">
+    <div class="form-grid">
+      <label>
+        {{ _("Check Interval (minutes)") }}
         <input type="number" name="check_interval_minutes" min="1" max="1440"
                value="{{ form_data.get('check_interval_minutes', '') }}" required>
       </label>
@@ -40,60 +57,57 @@
 
   {% for source in sources %}
   <fieldset>
-    <legend>Fetching from {{ source.name }}</legend>
+    <legend>{{ _('Fetching from {source}', source=source.name) }}</legend>
     <div class="fieldset-body">
-    <p class="muted">A check reads the newest result pages until it meets ads it already has, then a few
-      older ones, so prices and “still listed” stay up to date. More pages, or less time between them,
-      find more at once but ask more of the site, which may block the app for it.</p>
+    <p class="muted">{{ _("A check reads the newest result pages until it meets ads it already has, then a few older ones, so prices and “still listed” stay up to date. More pages, or less time between them, find more at once but ask more of the site, which may block the app for it.") }}</p>
     <div class="form-grid">
       <label>
-        Newest pages per check, at most
+        {{ _("Newest pages per check, at most") }}
         <input type="number" name="max_pages:{{ source.name }}" min="1" max="20" required
                value="{{ form_data.get('max_pages:' ~ source.name, '') }}">
       </label>
       <label>
-        Older pages per check (0 = off)
+        {{ _("Older pages per check (0 = off)") }}
         <input type="number" name="older_pages_per_run:{{ source.name }}" min="0" max="20" required
                value="{{ form_data.get('older_pages_per_run:' ~ source.name, '') }}">
       </label>
       <label>
-        Seconds between requests
+        {{ _("Seconds between requests") }}
         <input type="number" name="delay_between_requests_seconds:{{ source.name }}" step="any" required
                min="{{ [min_delay_seconds, source.delay_between_requests_seconds]|min|round(2) }}"
                value="{{ form_data.get('delay_between_requests_seconds:' ~ source.name, '') }}">
       </label>
     </div>
     {% if source.ad_page_delay_seconds is not none %}
-    <p class="meta">Ads' own pages are {{ '%g'|format(source.ad_page_delay_seconds) }} seconds apart instead
-      (<code>ad_page_delay_seconds</code> in config.json). <a href="/logs">Where the scan of older pages is</a></p>
+    <p class="meta">{{ _("Ads' own pages are {seconds} seconds apart instead (ad_page_delay_seconds in config.json).", seconds='%g'|format(source.ad_page_delay_seconds)) }} <a href="/logs">{{ _("Where the scan of older pages is") }}</a></p>
     {% else %}
-    <p class="meta"><a href="/logs">Where the scan of older pages is</a></p>
+    <p class="meta"><a href="/logs">{{ _("Where the scan of older pages is") }}</a></p>
     {% endif %}
     </div>
   </fieldset>
   {% endfor %}
 
   <fieldset>
-    <legend>Notification Thresholds</legend>
+    <legend>{{ _("Notification Thresholds") }}</legend>
     <div class="fieldset-body">
     <div class="form-grid">
       <label>
-        Minimum Score (0–100)
+        {{ _("Minimum Score (0–100)") }}
         <input type="number" name="minimum_score" step="any" min="0" max="100"
                value="{{ form_data.get('minimum_score', '') }}">
       </label>
       <label>
-        Max Notifications Per Run
+        {{ _("Max Notifications Per Run") }}
         <input type="number" name="max_notifications_per_run" min="1" max="100"
                value="{{ form_data.get('max_notifications_per_run', '') }}">
       </label>
       <label>
-        Min Price Drop (%)
+        {{ _("Min Price Drop (%)") }}
         <input type="number" name="min_price_drop_percent" step="any" min="0" max="100"
                value="{{ form_data.get('min_price_drop_percent', '') }}">
       </label>
       <label>
-        Cooldown (hours)
+        {{ _("Cooldown (hours)") }}
         <input type="number" name="cooldown_hours" step="any" min="0"
                value="{{ form_data.get('cooldown_hours', '') }}">
       </label>
@@ -102,32 +116,30 @@
   </fieldset>
 
   <fieldset>
-    <legend>Deal Digest</legend>
+    <legend>{{ _("Deal Digest") }}</legend>
     <div class="fieldset-body">
-    <p class="muted">A daily or weekly message on the alert channels with each active
-      profile's best deals still listed. The first check at or after the chosen time
-      ({{ timezone }} time) sends it.</p>
+    <p class="muted">{{ _("A daily or weekly message on the alert channels with each active profile's best deals still listed. The first check at or after the chosen time ({timezone} time) sends it.", timezone=timezone) }}</p>
     <div class="form-grid">
       <label>
-        Send
+        {{ _("Send") }}
         {% set freq = form_data.get('digest_frequency', 'off') %}
         <select name="digest_frequency">
-          <option value="off" {{ 'selected' if freq == 'off' else '' }}>Never</option>
-          <option value="daily" {{ 'selected' if freq == 'daily' else '' }}>Daily</option>
-          <option value="weekly" {{ 'selected' if freq == 'weekly' else '' }}>Weekly</option>
+          <option value="off" {{ 'selected' if freq == 'off' else '' }}>{{ _("Never") }}</option>
+          <option value="daily" {{ 'selected' if freq == 'daily' else '' }}>{{ _("Daily") }}</option>
+          <option value="weekly" {{ 'selected' if freq == 'weekly' else '' }}>{{ _("Weekly") }}</option>
         </select>
       </label>
       <label>
-        Day (when weekly)
+        {{ _("Day (when weekly)") }}
         {% set weekday = form_data.get('digest_weekday', 'monday') %}
         <select name="digest_weekday">
           {% for day in weekdays %}
-          <option value="{{ day }}" {{ 'selected' if day == weekday else '' }}>{{ day|capitalize }}</option>
+          <option value="{{ day }}" {{ 'selected' if day == weekday else '' }}>{{ _(day|capitalize) }}</option>
           {% endfor %}
         </select>
       </label>
       <label>
-        Time
+        {{ _("Time") }}
         {% set hour = form_data.get('digest_hour', 8)|string %}
         <select name="digest_hour">
           {% for h in range(24) %}
@@ -136,28 +148,26 @@
         </select>
       </label>
       <label>
-        Deals per profile
+        {{ _("Deals per profile") }}
         <input type="number" name="digest_deals_per_profile" min="1" max="10"
                value="{{ form_data.get('digest_deals_per_profile', 5) }}">
       </label>
     </div>
     {% if not alerts_on %}
-    <p class="meta">Alerts are switched off in config.json, so no digest is sent.</p>
+    <p class="meta">{{ _("Alerts are switched off in config.json, so no digest is sent.") }}</p>
     {% elif digest_schedule.next or digest_schedule.last %}
     <p class="meta">
-      {% if digest_schedule.next %}Next digest: {{ digest_schedule.next }}.{% endif %}
-      {% if digest_schedule.last %}Last sent: {{ digest_schedule.last }}.{% endif %}
+      {% if digest_schedule.next %}{{ _('Next digest: {time}.', time=digest_schedule.next) }}{% endif %}
+      {% if digest_schedule.last %}{{ _('Last sent: {time}.', time=digest_schedule.last) }}{% endif %}
     </p>
     {% endif %}
     </div>
   </fieldset>
 
   <fieldset>
-    <legend>Location</legend>
+    <legend>{{ _("Location") }}</legend>
     <div class="fieldset-body">
-    <p class="muted">Where you are, picked like on OLX: the whole country, a canton or region, or some
-      places in one. Nearer ads earn more points through each profile's <em>Distance</em> weight.
-      Distances are straight-line kilometres.</p>
+    <p class="muted">{{ _("Where you are, picked like on OLX: the whole country, a canton or region, or some places in one. Nearer ads earn more points through each profile's Distance weight. Distances are straight-line kilometres.") }}</p>
     <div class="loc-settings">
       {{ location_picker(location) }}
     </div>
@@ -165,10 +175,10 @@
   </fieldset>
 
   <div class="form-footer">
-    <span class="meta">Nothing changes until you save.</span>
+    <span class="meta">{{ _("Nothing changes until you save.") }}</span>
     <div class="actions">
-      <a href="/settings" class="btn btn-secondary">Cancel</a>
-      <button type="submit" class="btn btn-primary">Save settings</button>
+      <a href="/settings" class="btn btn-secondary">{{ _("Cancel") }}</a>
+      <button type="submit" class="btn btn-primary">{{ _("Save settings") }}</button>
     </div>
   </div>
 </form>

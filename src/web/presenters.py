@@ -15,6 +15,7 @@ from typing import Any, Iterable, Mapping
 from urllib.parse import urlencode
 
 from src.services.scheduler import LOOP_JOB_ID, SCAN_POSITION_KEY
+from src.utils.i18n import _, number, plural, sentences, stored_text
 from src.utils.places import CITIES, find_place, location_tree, selection_label
 
 __all__ = [
@@ -66,10 +67,12 @@ def last_runs(storage: Any) -> tuple[dict | None, dict | None]:
 
 def _price_range(lowest: Any, highest: Any) -> str:
     if lowest is None and highest is None:
-        return "Any price"
+        return _("Any price")
     if lowest is None:
-        return f"Up to {highest:,} KM"
-    return f"From {lowest:,} KM" if highest is None else f"{lowest:,}–{highest:,} KM"
+        return _("Up to {price} KM", price=number(highest))
+    if highest is None:
+        return _("From {price} KM", price=number(lowest))
+    return f"{number(lowest)}–{number(highest)} KM"
 
 
 def scans(storage: Any, config: Any) -> list[dict[str, Any]]:
@@ -134,25 +137,25 @@ def finished_check(result: Any) -> dict[str, Any]:
     status = str(getattr(result, "status", "") or "")
     errors = list(getattr(result, "errors", None) or [])
     if status == "failed":
-        summary = errors[0] if errors else "see Logs"
+        summary = errors[0] if errors else _("see Logs")
     else:
         parts = [
-            f"{result.raw_listings_fetched} fetched",
-            f"{result.new_listings} new",
-            f"{result.price_drops} price drop{'' if result.price_drops == 1 else 's'}",
+            _("{n} fetched", n=result.raw_listings_fetched),
+            _("{n} new", n=result.new_listings),
+            plural(result.price_drops, "{n} price drop", "{n} price drops"),
         ]
         if getattr(result, "ad_pages_read", 0):
-            parts.append(f"{result.ad_pages_read} ad page{'' if result.ad_pages_read == 1 else 's'} read")
-        parts.append(f"{result.notifications_sent} alert{'' if result.notifications_sent == 1 else 's'} sent")
+            parts.append(plural(result.ad_pages_read, "{n} ad page read", "{n} ad pages read"))
+        parts.append(plural(result.notifications_sent, "{n} alert sent", "{n} alerts sent"))
         if errors:
-            parts.append(f"{len(errors)} problem{'' if len(errors) == 1 else 's'}, see Logs")
+            parts.append(plural(len(errors), "{n} problem, see Logs", "{n} problems, see Logs"))
         summary = " · ".join(parts)
     duration = getattr(result, "duration_seconds", None)
     return {
         "run_id": result.run_id,
         "status": status,
         "level": run_level(status),
-        "title": _CHECK_TITLES.get(status, "Check finished"),
+        "title": _(_CHECK_TITLES.get(status, "Check finished")),
         "summary": summary,
         "duration": clock(duration) if duration is not None else "",
     }
@@ -173,15 +176,19 @@ def check_status(scheduler: Any) -> dict[str, Any]:
     }
 
 
+def _next_check_job(scheduler: Any) -> Any | None:
+    loop = getattr(scheduler, "loop", None)
+    return loop.get_job(LOOP_JOB_ID) if loop is not None else None
+
+
 def monitor_status(scheduler: Any, config: Any) -> tuple[str, str | None]:
     """Whether checks run on their own, and when the next one is due."""
     if check_running(scheduler):
-        return "Checking now", None
-    loop = getattr(scheduler, "loop", None)
-    job = loop.get_job(LOOP_JOB_ID) if loop is not None else None
+        return _("Checking now"), None
+    job = _next_check_job(scheduler)
     if job is None:
-        return "Off: checks run only on demand", None
-    return f"On: every {config.check_interval_minutes} min", job.next_run_time.isoformat()
+        return _("Off: checks run only on demand"), None
+    return _("On: every {n} min", n=config.check_interval_minutes), job.next_run_time.isoformat()
 
 
 def system_status(storage: Any, scheduler: Any, config: Any) -> dict[str, Any]:
@@ -198,7 +205,7 @@ def system_status(storage: Any, scheduler: Any, config: Any) -> dict[str, Any]:
     last = runs[0] if runs else None
     return {
         "monitor": monitor,
-        "monitor_on": monitor.startswith(("On", "Checking")),
+        "monitor_on": check_running(scheduler) or _next_check_job(scheduler) is not None,
         "next_check": next_check,
         "last_run": last,
         "last_level": run_level(last.get("status")) if last else "off",
@@ -215,7 +222,7 @@ def status_strip(status: Mapping[str, Any], local_time: Any) -> dict[str, Any]:
         "monitor_on": status["monitor_on"],
         "next_check": local_time(status["next_check"]) if status.get("next_check") else "",
         "last_run": {
-            "status": last.get("status"),
+            "status": _(str(last.get("status") or "")),
             "level": status["last_level"],
             "when": local_time(last.get("started_at")),
             "new": last.get("listings_new"),
@@ -249,8 +256,8 @@ def location_text(location: Any) -> str | None:
         return None
     label = selection_label(places)
     if getattr(location, "mode", "area") == "strict":
-        return f"{label} only"
-    return f"{label} + {getattr(location, 'radius_km', 50.0):g} km around"
+        return _("{place} only", place=label)
+    return _("{place} + {km} km around", place=label, km=f"{getattr(location, 'radius_km', 50.0):g}")
 
 
 def location_picker(places: Iterable[str], *, nearby: bool, radius_km: Any) -> dict[str, Any]:
@@ -297,6 +304,11 @@ MODE_LABELS = {
 }
 
 
+def _lower_names(values: Iterable[str]) -> str:
+    """'new, used': config values named in the chosen language."""
+    return ", ".join(_(v.capitalize()).lower() for v in values)
+
+
 def filter_summary(filters: Any) -> list[str]:
     """A profile's mandatory filters as short phrases, in a fixed order."""
     f = filters.model_dump(exclude_none=True) if hasattr(filters, "model_dump") else dict(filters or {})
@@ -305,29 +317,30 @@ def filter_summary(filters: Any) -> list[str]:
     if lo is not None and hi is not None:
         parts.append(f"{lo:g}–{hi:g} BAM")
     elif lo is not None:
-        parts.append(f"From {lo:g} BAM")
+        parts.append(_("From {price} BAM", price=f"{lo:g}"))
     elif hi is not None:
-        parts.append(f"Up to {hi:g} BAM")
+        parts.append(_("Up to {price} BAM", price=f"{hi:g}"))
     if f.get("ram_min_gb"):
-        parts.append(f"RAM ≥ {f['ram_min_gb']} GB")
+        parts.append(_("RAM ≥ {n} GB", n=f["ram_min_gb"]))
     if f.get("storage_min_gb"):
-        parts.append(f"Storage ≥ {f['storage_min_gb']} GB")
+        parts.append(_("Storage ≥ {n} GB", n=f["storage_min_gb"]))
     if f.get("storage_type_required") not in (None, "any"):
-        parts.append(f"{f['storage_type_required']} only")
+        parts.append(_("{kind} only", kind=f["storage_type_required"]))
     if f.get("dedicated_gpu_required"):
-        parts.append("Dedicated GPU")
+        parts.append(_("Dedicated GPU"))
     if f.get("condition_allowed"):
-        parts.append("Condition: " + ", ".join(f["condition_allowed"]))
+        parts.append(_("Condition: {names}", names=_lower_names(f["condition_allowed"])))
     if f.get("exclude_damaged"):
-        parts.append("Not damaged")
+        parts.append(_("Not damaged"))
     if f.get("max_listing_age_hours"):
-        parts.append(f"Listed ≤ {f['max_listing_age_hours']} h ago")
+        parts.append(_("Listed ≤ {n} h ago", n=f["max_listing_age_hours"]))
     if f.get("seller_type_allowed"):
-        parts.append(", ".join(f["seller_type_allowed"]).capitalize() + " sellers")
+        names = _lower_names(f["seller_type_allowed"])
+        parts.append(_("{names} sellers", names=names[:1].upper() + names[1:]))
     if f.get("required_os"):
         parts.append("OS: " + ", ".join(f["required_os"]))
     if f.get("excluded_keywords"):
-        parts.append("Without: " + ", ".join(f["excluded_keywords"]))
+        parts.append(_("Without: {words}", words=", ".join(f["excluded_keywords"])))
     return parts
 
 
@@ -347,7 +360,7 @@ COMPONENT_LABELS = {
 
 
 def component_label(key: str) -> str:
-    return COMPONENT_LABELS.get(key, key.replace("_", " ").capitalize())
+    return _(COMPONENT_LABELS.get(key, key.replace("_", " ").capitalize()))
 
 
 def weight_shares(weights: Mapping[str, float]) -> list[tuple[str, float]]:
@@ -363,7 +376,6 @@ def weight_shares(weights: Mapping[str, float]) -> list[tuple[str, float]]:
 # Score notes: the engine's reasons, each tagged Note / Good / Warning / Error
 # --------------------------------------------------------------------------- #
 
-_SENTENCE_END = re.compile(r"(?<=[.!])\s+(?=[A-Z0-9])")
 _WARN_WORDS = (
     "unknown", "missing", "weak", "old ", "reduced", "lowered", "no numeric price",
     "not scored", "neutral", "high price",
@@ -374,13 +386,12 @@ _GOOD_WORDS = ("strong", "meets", "improves", "recent", "fast ", "at your locati
 def score_notes(explanation: str | None, confidence: float | None = None) -> list[tuple[str, str]]:
     """``[(level, sentence)]`` from a stored explanation.
 
-    The engine joins its reasons with spaces; each ends with a full stop.
-    A score cut by low confidence is an error when little is known at all.
+    The level comes from the English words the engine stores; the sentence is
+    in the chosen language. A score cut by low confidence is an error when
+    little is known at all.
     """
     notes: list[tuple[str, str]] = []
-    for sentence in _SENTENCE_END.split((explanation or "").strip()):
-        if not sentence:
-            continue
+    for sentence in sentences(explanation):
         low = sentence.lower()
         if low.startswith("score lowered"):
             level = "err" if confidence_level(confidence) == "err" else "warn"
@@ -390,7 +401,7 @@ def score_notes(explanation: str | None, confidence: float | None = None) -> lis
             level = "ok"
         else:
             level = "note"
-        notes.append((level, sentence))
+        notes.append((level, stored_text(sentence)))
     return notes
 
 

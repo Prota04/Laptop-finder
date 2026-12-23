@@ -18,6 +18,8 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from src.utils.i18n import _, stored_text
+
 __all__ = [
     "fetch_deals",
     "fetch_profile_names",
@@ -247,8 +249,9 @@ def borrowed_note(part: dict[str, Any]) -> str | None:
     source = part.get("inferred_from")
     if not source:
         return None
-    how = "taken from" if part.get("inferred_exact", True) else "assumed from"
-    return f"Not named in the ad: {how} {source}"
+    if part.get("inferred_exact", True):
+        return _("Not named in the ad: taken from {origin}", origin=stored_text(source))
+    return _("Not named in the ad: assumed from {origin}", origin=stored_text(source))
 
 
 def _ram_display(specs: dict[str, Any]) -> str | None:
@@ -304,8 +307,8 @@ def humanize_age(iso: str | None, now: datetime | None = None) -> str | None:
     if minutes < 0:
         minutes = 0
     if minutes < 60:
-        return f"{minutes}m"
+        return _("{n}m", n=minutes)
     hours = minutes // 60
     if hours < 48:
-        return f"{hours}h"
-    return f"{hours // 24}d"
+        return _("{n}h", n=hours)
+    return _("{n}d", n=hours // 24)

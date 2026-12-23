@@ -14,6 +14,7 @@ from urllib.parse import parse_qsl, urlencode, urlparse
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 
+from src.utils.i18n import _
 from src.web.presenters import check_running, status_strip, system_status
 
 logger = logging.getLogger(__name__)
@@ -67,10 +68,10 @@ async def trigger_pipeline_run(request: Request):
     scheduler = app_scheduler(request)
     if scheduler is None:
         return _redirect_back(
-            request, "Cannot run check: configuration or storage not initialized.", is_error=True
+            request, _("Cannot run check: configuration or storage not initialized."), is_error=True
         )
     if check_running(scheduler):
-        return _redirect_back(request, "A check is already running.", is_error=True)
+        return _redirect_back(request, _("A check is already running."), is_error=True)
 
     logger.info("Triggering manual pipeline check via web dashboard.")
     # Kept on the app so the task is not garbage-collected while it runs.

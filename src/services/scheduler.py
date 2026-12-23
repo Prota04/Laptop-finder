@@ -64,6 +64,7 @@ from ..models.domain import AdDetails, Listing, RunLogEntry, ScoreResult
 from ..sources.base import BaseSourceAdapter, FetchPlan, FetchResult, PriceRange
 from ..sources.olx_adapter import OlxAdapter
 from ..sources import spec_catalog
+from ..utils import i18n
 from ..utils.formatters import format_deal_digest
 from ..utils.rate_limit import BlockedError, RateLimitExceeded
 from . import digest
@@ -375,6 +376,7 @@ class PipelineScheduler:
         lock_path: Path | None = None,
         catalog_lookup: Callable[..., Any] | None = None,
     ) -> None:
+        i18n.use(config.language)
         self.config = config
         self.storage = storage
         self.adapter_factory = adapter_factory or make_default_adapter_factory()
@@ -428,6 +430,7 @@ class PipelineScheduler:
 
     def update_config(self, config: AppConfig) -> None:
         """Apply edited settings; they take effect from the next run on."""
+        i18n.use(config.language)
         interval_changed = config.check_interval_minutes != self.config.check_interval_minutes
         self.config = config
         self.parser = ListingParser(config)

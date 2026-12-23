@@ -18,6 +18,15 @@ if str(ROOT) not in sys.path:
 REPO_CONFIG = ROOT / "tests" / "fixtures" / "config.json"
 
 
+@pytest.fixture(autouse=True)
+def _english():
+    """Texts are in English again after a test that chose another language."""
+    yield
+    from src.utils import i18n
+
+    i18n.use("en")
+
+
 def _minimal_profiles() -> list[dict]:
     return [
         {

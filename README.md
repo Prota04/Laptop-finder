@@ -19,6 +19,7 @@ Key features:
 - **Location** — pick where you are like on OLX (the whole country, a canton or region, or some places in one); keep only ads from there or also from a radius around it, and score nearer ads higher.
 - **SQLite persistence** — listings, parsed specs, scores, price history, notification history and run logs with versioned schema migrations.
 - **FastAPI web dashboard** — server-rendered Jinja2 pages: overview, filterable deals table, deal detail, logs, and editors for profiles and settings.
+- **English or Serbian** — the dashboard, the alerts and the digest, chosen in the settings.
 - **Notifications** — console alerts (the terminal and the log file), each ad announced once (under the profile it suits best, never again for another profile or as a repost), price-drop re-alerts, minimum-score thresholds and per-run caps.
 
 ## 2. Prerequisites
@@ -62,10 +63,30 @@ Pydantic at load time; all problems are aggregated into one readable error.
 ```json
 {
   "check_interval_minutes": 10,
+  "language": "en",
   "currency": "BAM",
   "timezone": "Europe/Sarajevo"
 }
 ```
+
+#### Language
+
+`language` is `en` (English, the default) or `sr` (Serbian, in Latin script
+and the ijekavian of OLX.ba's own ads). Choose it under **Settings → General →
+Language**; it applies at once, without a restart.
+
+- It covers every dashboard page, the alerts and the deal digest. Score
+  explanations are kept in English in the database and translated when shown,
+  so the ones saved before a change follow it too.
+- These stay in English: the app's own lines in the log file (the alerts in it
+  are translated), config errors, and the rarer technical problems on the Logs
+  page. Text from ads and from makers' catalogs is shown as it was written.
+- A premade profile gets its name and description in the language you add it
+  in, and keeps them, since they are yours to edit from then on.
+
+`src/utils/serbian.py` holds the translations, keyed by the English text. A
+text missing there is shown in English, and `tests/unit/test_i18n.py` fails
+until it is added.
 
 ### Sources
 
@@ -701,7 +722,7 @@ reload, since the page's data is from before the check.
 | `/profiles/premade` | Every premade profile, marked when you already have one by that name. **Add and turn on** (POST `/profiles/premade/add`) copies one into the config; **Customize** opens it in the profile editor (`/settings/profiles/new?preset=…`). |
 | `/logs` | Recent runs with their status (`success`, `partial`, `interrupted`, `failed`, …) and the warnings and errors each one reported. Under them, where the scan of older pages is: the next page of each search, how many the last whole scan had, and when it last started over. |
 | `/settings` | Summary of sources and notification thresholds. |
-| `/settings/profiles`, `/settings/general` | Editors for search profiles and general settings (check interval, pages per check and the seconds between requests of each source, alert thresholds, deal digest, location). The digest section shows when the next digest goes and when the last one went. Saved changes reach the running scheduler without a restart. |
+| `/settings/profiles`, `/settings/general` | Editors for search profiles and general settings (language, check interval, pages per check and the seconds between requests of each source, alert thresholds, deal digest, location). The digest section shows when the next digest goes and when the last one went. Saved changes reach the running scheduler without a restart. |
 | `/pipeline/run` (POST) | The **Run Check** button: starts one pipeline run in the background and returns to the page, which shows its progress. Refused while a check runs. |
 | `/pipeline/status` | JSON: whether a check is running, its progress, how the last one ended and the status strip's values. The page asks every second during a check, every 15 seconds otherwise. |
 
@@ -830,7 +851,8 @@ storage uses `tmp_path` SQLite databases, and schedulers use fake clocks.
 │   │   ├── notification_service.py        # Console alerts + dedupe
 │   │   └── digest.py           # When the daily/weekly deal digest is due, and its deals
 │   ├── storage/database.py     # Storage facade, schema v6 + migrations
-│   ├── utils/                  # formatters, logger, rate_limit, places (BiH cities)
+│   ├── utils/                  # formatters, logger, rate_limit, places (BiH cities),
+│   │                           # i18n (the chosen language) + serbian (its texts)
 │   └── web/                    # FastAPI dashboard (Module 10)
 │       ├── app.py              # create_app(storage, config) factory
 │       ├── deal_queries.py     # Dashboard SQL

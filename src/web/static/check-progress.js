@@ -17,6 +17,11 @@
   const field = (root, name) => root.querySelector(`[data-field="${name}"]`);
   const strip = (name) => document.querySelector(`[data-strip="${name}"]`);
 
+  // The page's texts in the chosen language, with their {name} parts filled in.
+  const texts = JSON.parse(document.getElementById("texts").textContent);
+  const _ = (text, values = {}) =>
+    texts[text].replace(/\{(\w+)\}/g, (_match, name) => values[name]);
+
   const FAST = 1000;
   const SLOW = 15000;
   let watching = bar.dataset.runId || null; // the check this page has seen running
@@ -30,7 +35,7 @@
   function setButton(isRunning) {
     if (!button) return;
     button.disabled = isRunning;
-    button.textContent = isRunning ? "Checking…" : "Run Check";
+    button.textContent = isRunning ? _("Checking…") : _("Run Check");
   }
 
   function showProgress(p) {
@@ -45,13 +50,14 @@
     field(running, "detail").textContent = p.detail;
     field(running, "percent").textContent = `${p.percent}%`;
     field(running, "step").textContent = p.step_number;
+    field(running, "steps").textContent = p.steps;
     field(running, "elapsed").textContent = p.elapsed;
     fill.style.width = `${p.percent}%`;
     meter.setAttribute("aria-valuenow", p.percent);
     meter.setAttribute("aria-valuetext", `${p.percent}%, ${p.label}`);
     if (p.label !== lastLabel) {
       lastLabel = p.label;
-      announce(`Checking: ${p.label}`);
+      announce(_("Checking: {step}", { step: p.label }));
     }
     setButton(true);
   }
@@ -62,7 +68,7 @@
     const dot = field(done, "level");
     dot.className = `dot dot-${last.level === "note" ? "ok" : last.level}`;
     field(done, "title").textContent = last.title;
-    field(done, "duration").textContent = last.duration ? `in ${last.duration}` : "";
+    field(done, "duration").textContent = last.duration ? _("in {time}", { time: last.duration }) : "";
     field(done, "summary").textContent = last.summary;
     announce(`${last.title}: ${last.summary}`);
     setButton(false);

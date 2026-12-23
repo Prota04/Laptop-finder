@@ -1,27 +1,27 @@
 {# One listing as a dense table row; turns into a card under 768px. #}
 {% macro promoted_badge(level) -%}
-{% if level %}<span class="badge" title="The seller paid OLX to show this ad higher{{ ', on the home page too' if level >= 2 else '' }}. It is scored like any other ad.">Promoted</span>{% endif %}
+{% if level %}<span class="badge" title="{{ _('The seller paid OLX to show this ad higher, on the home page too. It is scored like any other ad.') if level >= 2 else _('The seller paid OLX to show this ad higher. It is scored like any other ad.') }}">{{ _("Promoted") }}</span>{% endif %}
 {%- endmacro %}
 
 {% macro deal_row(d, full_trust, alert_score, compare=false, explain=false) -%}
 {% set conf_level = confidence_level(d.confidence, full_trust) %}
 <tr>
   {% if compare %}<td class="check">
-    <label><input type="checkbox" name="id" value="{{ d.source }}/{{ d.listing_id }}" form="compare" aria-label="Compare {{ d.title }}"></label>
+    <label><input type="checkbox" name="id" value="{{ d.source }}/{{ d.listing_id }}" form="compare" aria-label="{{ _('Compare {title}', title=d.title) }}"></label>
   </td>{% endif %}
-  <td class="num" data-label="Score">
+  <td class="num" data-label="{{ _('Score') }}">
     <span class="score{{ ' score-deal' if d.final_score is not none and d.final_score >= alert_score else '' }}"
-          title="{{ d.explanation or '' }}">{{ "%.1f"|format(d.final_score) if d.final_score is not none else "—" }}</span>
+          title="{{ stored_text(d.explanation) }}">{{ "%.1f"|format(d.final_score) if d.final_score is not none else "—" }}</span>
   </td>
   <td class="title-cell">
     <a href="/deals/{{ d.source }}/{{ d.listing_id }}" class="clamp-2">{{ d.title }}</a>
     <div class="meta one-line">
-      {% if d.is_new %}<span class="badge badge-new">New</span> {% endif %}
+      {% if d.is_new %}<span class="badge badge-new">{{ _("New") }}</span> {% endif %}
       {% if d.promoted %}{{ promoted_badge(d.promoted) }} {% endif %}
-      {{ (d.condition or 'unknown')|capitalize }}{% if d.location %} · {{ d.location }}{% endif %}
-      {%- if d.copies %} · <span title="The same title, price and place in {{ d.copies + 1 }} ads; the others are listed on its page">Posted {{ d.copies + 1 }} times</span>{% endif %}
+      {{ _((d.condition or 'unknown')|capitalize) }}{% if d.location %} · {{ d.location }}{% endif %}
+      {%- if d.copies %} · <span title="{{ _('The same title, price and place in {n} ads; the others are listed on its page', n=d.copies + 1) }}">{{ _("Posted {n} times", n=d.copies + 1) }}</span>{% endif %}
     </div>
-    {% if explain and d.explanation %}<div class="meta clamp-2" style="margin-top:2px">{{ d.explanation }}</div>{% endif %}
+    {% if explain and d.explanation %}<div class="meta clamp-2" style="margin-top:2px">{{ stored_text(d.explanation) }}</div>{% endif %}
   </td>
   <td class="spec" data-label="CPU">
     <div class="one-line" title="{{ d.cpu_name or '' }}{% if d.cpu_note %} — {{ d.cpu_note }}{% endif %}">{% if d.cpu_assumed %}≈ {% endif %}{{ d.cpu_name or "—" }}</div>
@@ -31,24 +31,24 @@
     <div class="one-line" title="{{ d.gpu_name or '' }}{% if d.gpu_note %} — {{ d.gpu_note }}{% endif %}">{{ d.gpu_name or "—" }}</div>
     <div class="meta num" style="text-align:left">{{ hardware_score(d.gpu_score, d.hardware_data_source) }}</div>
   </td>
-  <td class="spec mem" data-label="RAM · Storage">
+  <td class="spec mem" data-label="{{ _('RAM · Storage') }}">
     <div class="one-line">{{ d.ram_display or "— RAM" }}</div>
-    <div class="one-line">{{ d.storage_display or "— storage" }}</div>
+    <div class="one-line">{{ d.storage_display or _("— storage") }}</div>
   </td>
-  <td class="num" data-label="Performance">{{ hardware_score(d.performance_score, d.hardware_data_source) }}</td>
-  <td class="num" data-label="Confidence">
+  <td class="num" data-label="{{ _('Performance') }}">{{ hardware_score(d.performance_score, d.hardware_data_source) }}</td>
+  <td class="num" data-label="{{ _('Confidence') }}">
     {% if d.confidence is not none %}<span class="conf conf-{{ conf_level }}">{{ "%.0f"|format(d.confidence * 100) }}%</span>{% else %}—{% endif %}
   </td>
-  <td class="num" data-label="Age">{{ d.age_display or "—" }}</td>
+  <td class="num" data-label="{{ _('Age') }}">{{ d.age_display or "—" }}</td>
   <td class="buy">
     <div class="buy-inner">
       <div class="price-col">
         <div class="price num">{{ format_price(d.price_bam, d.currency or "BAM") }}</div>
         {% if d.price_drop %}
-        <div class="drop" title="Was {{ format_price(d.price_drop.was, 'BAM') }}">↓ {{ "%.0f"|format(d.price_drop.amount) }} ({{ "%.0f"|format(d.price_drop.percent) }}%)</div>
+        <div class="drop" title="{{ _('Was {price}', price=format_price(d.price_drop.was, 'BAM')) }}">↓ {{ "%.0f"|format(d.price_drop.amount) }} ({{ "%.0f"|format(d.price_drop.percent) }}%)</div>
         {% endif %}
       </div>
-      {% if d.url %}<a href="{{ d.url }}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">Open ↗</a>{% endif %}
+      {% if d.url %}<a href="{{ d.url }}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">{{ _("Open ↗") }}</a>{% endif %}
     </div>
   </td>
 </tr>

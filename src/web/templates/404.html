@@ -1,6 +1,6 @@
 {% extends "base.html" %}
-{% block title %}Not found{% endblock %}
+{% block title %}{{ _("Not found") }}{% endblock %}
 {% block content %}
-<div class="page-head"><h1>Not found</h1></div>
-<div class="empty">{{ detail or 'The requested page does not exist.' }} <a href="/deals">Back to deals</a></div>
+<div class="page-head"><h1>{{ _("Not found") }}</h1></div>
+<div class="empty">{{ detail or _('The requested page does not exist.') }} <a href="/deals">{{ _("Back to deals") }}</a></div>
 {% endblock %}

@@ -215,7 +215,7 @@ async def test_logs_page_shows_where_the_scans_are(app, client, storage, base_co
     assert "Up to 400 KM" in rows[0] and "Not known yet" in rows[0]
     for shown in ("1,500–2,500 KM", "your places only", "of about 36", "2026-12-17 18:02", "2026-12-17 19:20"):
         assert shown in rows[1], shown
-    assert "of one search, in turn" in text
+    assert "The searches take turns" in text
 
 
 @pytest.mark.asyncio

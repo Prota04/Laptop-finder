@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Mapping
 
+from ..utils.i18n import _, plural
+
 __all__ = ["STEPS", "RunProgress"]
 
 #: (key, label) in the order a check runs them.
@@ -133,21 +135,21 @@ class RunProgress:
         return min(1.0, done / total)
 
     def snapshot(self, now: datetime) -> dict[str, Any]:
-        """What the dashboard shows, as plain data."""
+        """What the dashboard shows, as plain data in the chosen language."""
         step = self.step
         detail = ""
         if step is not None and step.total is not None:
             if step.total_is_bound:
                 if step.done:
-                    detail = f"{step.done} page{'' if step.done == 1 else 's'} read"
+                    detail = plural(step.done, "{n} page read", "{n} pages read")
             elif step.total:
-                detail = f"{min(step.done, step.total)} of {step.total}"
+                detail = _("{done} of {total}", done=min(step.done, step.total), total=step.total)
         return {
             "run_id": self.run_id,
             "started_at": self.started_at.isoformat(),
             "elapsed_seconds": max(0, int((now - self.started_at).total_seconds())),
             "step": step.key if step else None,
-            "label": step.label if step else "Starting",
+            "label": _(step.label if step else "Starting"),
             "detail": detail,
             "step_number": self._current + 1 if step else 0,
             "steps": len(self._steps),

@@ -1,6 +1,6 @@
 {# Tabs of the Profiles section; set `tab` before including. #}
-<nav class="tabs" aria-label="Profiles">
+<nav class="tabs" aria-label="{{ _('Profiles') }}">
   {% for key, href, label in [('yours', '/profiles', 'Your profiles'), ('choose', '/profiles/choose', 'Help me choose'), ('premade', '/profiles/premade', 'Premade profiles')] %}
-  <a href="{{ href }}" class="tab{{ ' current' if tab == key else '' }}"{% if tab == key %} aria-current="page"{% endif %}>{{ label }}</a>
+  <a href="{{ href }}" class="tab{{ ' current' if tab == key else '' }}"{% if tab == key %} aria-current="page"{% endif %}>{{ _(label) }}</a>
   {% endfor %}
 </nav>

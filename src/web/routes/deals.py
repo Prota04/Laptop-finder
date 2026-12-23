@@ -13,6 +13,7 @@ from fastapi import APIRouter, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from src.config import LocationConfig
+from src.utils.i18n import _
 from src.web.catalog import AGES, CatalogQuery, build_catalog
 from src.web.deal_queries import fetch_profile_names, humanize_age, parse_specs, storage_size
 from src.web.presenters import (
@@ -68,13 +69,13 @@ def _chips(q: CatalogQuery, params: list[tuple[str, str]], facets: dict) -> list
         chips.append({"label": label, "url": query_url("/deals", params, **{k: None for k in keys})})
 
     if q.confident_only:
-        add("Confident only", "confident")
+        add(_("Confident only"), "confident")
     if q.text:
         add(f"“{q.text}”", "q")
     if q.profile_name:
         add(q.profile_name, "profile_name")
     if q.min_score is not None:
-        add(f"Score ≥ {q.min_score:g}", "min_score")
+        add(_("Score ≥ {score}", score=f"{q.min_score:g}"), "min_score")
     if q.price_min is not None or q.price_max is not None:
         lo = f"{q.price_min:g}" if q.price_min is not None else "0"
         hi = f"{q.price_max:g}" if q.price_max is not None else "∞"
@@ -82,13 +83,13 @@ def _chips(q: CatalogQuery, params: list[tuple[str, str]], facets: dict) -> list
     if q.storage_min is not None or q.storage_max is not None:
         lo = storage_size(q.storage_min) if q.storage_min is not None else "0 GB"
         hi = storage_size(q.storage_max) if q.storage_max is not None else "∞"
-        add(f"Storage {lo}–{hi}", "storage_min", "storage_max")
+        add(_("Storage {low}–{high}", low=lo, high=hi), "storage_min", "storage_max")
     for facet in ("ram", "graphics", "condition"):
         for opt in facets[facet]:
             if opt["checked"]:
-                chips.append({"label": opt["label"], "url": without_value("/deals", params, facet, opt["value"])})
+                chips.append({"label": _(opt["label"]), "url": without_value("/deals", params, facet, opt["value"])})
     if q.max_age_days:
-        add(dict(AGES)[str(q.max_age_days)], "age")
+        add(_(dict(AGES)[str(q.max_age_days)]), "age")
     return chips
 
 
@@ -185,9 +186,9 @@ async def save_deals_location(request: Request):
         )
 
     after = request.app.state.config.location
-    where = location_text(after) or "All of Bosnia and Herzegovina"
+    where = location_text(after) or _("All of Bosnia and Herzegovina")
     if after == before:
-        message = ("flash", f"Location unchanged: {where}.")
+        message = ("flash", _("Location unchanged: {place}.", place=where))
     else:
         message = await _rescore(request, where)
     return RedirectResponse(f"/deals?{urlencode([*query, message])}", status_code=303)
@@ -199,18 +200,18 @@ async def _rescore(request: Request, where: str) -> tuple[str, str]:
     scheduler = app_scheduler(request)
     rescore = getattr(scheduler, "rescore", None)
     if not callable(rescore):
-        return ("flash", f"Location saved: {where}. The next check scores the deals for it.")
+        return ("flash", _("Location saved: {place}. The next check scores the deals for it.", place=where))
     if check_running(scheduler):
         # Kept on the app so the task is not garbage-collected while it waits.
         request.app.state.rescore_task = asyncio.create_task(rescore())
-        return ("flash", f"Location saved: {where}. A check is running; "
-                         "the deals are scored for the new location when it ends.")
+        return ("flash", _("Location saved: {place}. A check is running; "
+                           "the deals are scored for the new location when it ends.", place=where))
     result = await rescore()
     if result.errors:
         logger.warning("re-scoring after a location change: %s", "; ".join(result.errors))
-        return ("error", f"Location saved: {where}, but the deals could not be scored "
-                         "again; the next check does it.")
-    return ("flash", f"Location saved: {where}. The deals were scored again for it.")
+        return ("error", _("Location saved: {place}, but the deals could not be scored "
+                           "again; the next check does it.", place=where))
+    return ("flash", _("Location saved: {place}. The deals were scored again for it.", place=where))
 
 
 def _current_scores(storage: Any, source: str, listing_id: str) -> list[dict]:
@@ -291,7 +292,7 @@ def _compare_row(label: str, cells: list[str], values: list | None = None, *, lo
     if len(known) > 1 and max(known) != min(known):
         target = min(known) if lower_is_better else max(known)
         best = {i for i, v in enumerate(values or []) if v == target}
-    return {"label": label, "cells": cells, "best": best, "same": len(set(cells)) == 1}
+    return {"label": _(label), "cells": cells, "best": best, "same": len(set(cells)) == 1}
 
 
 def _compare_rows(items: list[dict], format_price: Any, hardware_score: Any) -> list[dict]:
@@ -322,9 +323,9 @@ def _compare_rows(items: list[dict], format_price: Any, hardware_score: Any) -> 
                      [x.get("ram_gb") for x in S]),
         _compare_row("Storage", [storage(x) for x in S], [x.get("storage_gb") for x in S]),
         _compare_row("Screen", [f"{x['screen_size_inches']:g}″" if x.get("screen_size_inches") else "—" for x in S]),
-        _compare_row("Condition", [(x.get("condition") or "unknown").capitalize() for x in L]),
+        _compare_row("Condition", [_((x.get("condition") or "unknown").capitalize()) for x in L]),
         _compare_row("Location", [x.get("location") or "—" for x in L]),
-        _compare_row("Listed", [f"{it['age']} ago" if it["age"] else "—" for it in items]),
+        _compare_row("Listed", [_("{age} ago", age=it["age"]) if it["age"] else "—" for it in items]),
         _compare_row("Confidence", [f"{(x.get('confidence') or 0) * 100:.0f}%" for x in L],
                      [x.get("confidence") for x in L]),
     ]
@@ -369,7 +370,7 @@ async def deal_detail_page(request: Request, source: str, listing_id: str):
     config = request.app.state.config
     listing = storage.get_listing(listing_id, source=source)
     if listing is None:
-        return _not_found(request, f"Listing {source}/{listing_id} not found.")
+        return _not_found(request, _("Listing {ad} not found.", ad=f"{source}/{listing_id}"))
 
     specs = parse_specs(listing.get("parsed_specs_json"))
     price_history = _price_history(storage, source, listing_id)

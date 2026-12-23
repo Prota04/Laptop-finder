@@ -1,16 +1,16 @@
 {% extends "base.html" %}
 {% set active = 'settings' %}
-{% block title %}Profiles — Config Editor{% endblock %}
+{% block title %}{{ _("Profiles — Config Editor") }}{% endblock %}
 {% block content %}
-<nav class="crumbs" aria-label="Breadcrumb"><a href="/settings">Settings</a> / Profiles</nav>
+<nav class="crumbs" aria-label="{{ _('Breadcrumb') }}"><a href="/settings">{{ _("Settings") }}</a> / {{ _("Profiles") }}</nav>
 <div class="page-head">
   <div>
-    <h1>Search Profiles</h1>
-    <p class="meta sub">Changes are saved to config.json and used from the next check.</p>
+    <h1>{{ _("Search Profiles") }}</h1>
+    <p class="meta sub">{{ _("Changes are saved to config.json and used from the next check.") }}</p>
   </div>
   <div class="head-actions">
-    <a href="/profiles/premade" class="btn btn-secondary">Add premade profile</a>
-    <a href="/settings/profiles/new" class="btn btn-primary">＋ Create New Profile</a>
+    <a href="/profiles/premade" class="btn btn-secondary">{{ _("Add premade profile") }}</a>
+    <a href="/settings/profiles/new" class="btn btn-primary">{{ _("＋ Create New Profile") }}</a>
   </div>
 </div>
 
@@ -18,7 +18,7 @@
 <div class="table-wrap">
   <table class="data-table cards-on-mobile">
     <thead>
-      <tr><th>Profile</th><th>Status</th><th>Must have</th><th>Weights</th><th class="buy"><span class="sr-only">Actions</span></th></tr>
+      <tr><th>{{ _("Profile") }}</th><th>{{ _("Status") }}</th><th>{{ _("Must have") }}</th><th>{{ _("Weights") }}</th><th class="buy"><span class="sr-only">{{ _("Actions") }}</span></th></tr>
     </thead>
     <tbody>
       {% for p in profiles %}
@@ -26,22 +26,22 @@
         <td class="title-cell">
           <strong>{{ p.name }}</strong>
           {% if p.description %}<div class="meta clamp-2">{{ p.description }}</div>{% endif %}
-          <div class="meta">{{ mode_labels.get(p.mode, p.mode) }}</div>
+          <div class="meta">{{ _(mode_labels.get(p.mode, p.mode)) }}</div>
         </td>
-        <td data-label="Status"><span class="badge {{ 'badge-ok' if p.active else '' }}">{{ 'Active' if p.active else 'Inactive' }}</span></td>
-        <td data-label="Must have">
+        <td data-label="{{ _('Status') }}"><span class="badge {{ 'badge-ok' if p.active else '' }}">{{ _('Active') if p.active else _('Inactive') }}</span></td>
+        <td data-label="{{ _('Must have') }}">
           {% set parts = filter_summary(p.filters) %}
-          {% if parts %}<div class="chips">{% for x in parts %}<span class="chip">{{ x }}</span>{% endfor %}</div>{% else %}<span class="muted">No filters</span>{% endif %}
+          {% if parts %}<div class="chips">{% for x in parts %}<span class="chip">{{ x }}</span>{% endfor %}</div>{% else %}<span class="muted">{{ _("No filters") }}</span>{% endif %}
         </td>
-        <td data-label="Weights" class="meta">
+        <td data-label="{{ _('Weights') }}" class="meta">
           {% for label, share in weight_shares(p.weights) %}{{ label }} <span class="num">{{ '%.0f'|format(share) }}%</span>{% if not loop.last %} · {% endif %}{% endfor %}
         </td>
         <td class="buy">
           <div class="row-actions">
-            <a href="/settings/profiles/{{ p.name|urlencode }}/edit" class="btn btn-secondary btn-sm">Edit</a>
+            <a href="/settings/profiles/{{ p.name|urlencode }}/edit" class="btn btn-secondary btn-sm">{{ _("Edit") }}</a>
             <form method="post" action="/settings/profiles/{{ p.name|urlencode }}/delete"
-                  onsubmit='return confirm({{ ("Delete profile \"" ~ p.name ~ "\"?") | tojson }})'>
-              <button type="submit" class="btn btn-sm btn-danger">Delete</button>
+                  onsubmit='return confirm({{ _('Delete profile "{name}"?', name=p.name) | tojson }})'>
+              <button type="submit" class="btn btn-sm btn-danger">{{ _("Delete") }}</button>
             </form>
           </div>
         </td>
@@ -51,6 +51,6 @@
   </table>
 </div>
 {% else %}
-<div class="empty">No profiles configured. <a href="/profiles/choose">Answer three questions</a> to get one, or click "Create New Profile".</div>
+<div class="empty">{{ _("No profiles configured.") }} <a href="/profiles/choose">{{ _("Answer three questions") }}</a> {{ _('to get one, or click "Create New Profile".') }}</div>
 {% endif %}
 {% endblock %}
