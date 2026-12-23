@@ -4,11 +4,12 @@ An ad that names its laptop's exact code (see :mod:`src.services.laptop_models`)
 can be looked up, and :mod:`src.services.catalog_check` compares the ad with
 the answer:
 
-* **Icecat's open catalog** for Lenovo, ASUS and Acer codes
+* **Icecat's open catalog** for Lenovo and ASUS codes
   (``live.icecat.biz``, with a free Open Icecat account's username in
   ``catalog.icecat_username``; without one it is not asked). It names the CPU,
   the graphics, the memory, the storage, the screen, the battery and the
-  build. In December 2026 it knew 49 of 134 such codes from CPU-less ads.
+  build. In December 2026 it knew 54 of 169 such codes. It is not asked about
+  Acer (1 of 18 known), nor MSI, Dell and Gigabyte (0 of 8).
 * **HP PartSurfer**, HP's parts lookup, for HP product numbers ("B9YX4ET"; it
   does not know model names such as "15-fd0127dx"). The product name says the
   CPU in HP's short form, the memory and the storage ("HP P4G1i16 U5 225U 16
@@ -42,7 +43,7 @@ __all__ = ["PARTS", "CatalogAnswer", "catalog_for", "hp_cpu", "look_up", "parse_
 ICECAT_URL = "https://live.icecat.biz/api"
 PARTSURFER_URL = "https://partsurfer.hpcloud.hp.com/bff/proxy/get"
 #: Model-code brand (as :mod:`laptop_models` keys it) -> Icecat's brand name.
-ICECAT_BRANDS = {"lenovo": "Lenovo", "asus": "ASUS", "acer": "Acer"}
+ICECAT_BRANDS = {"lenovo": "Lenovo", "asus": "ASUS"}
 #: Seconds between two requests to a catalog.
 DELAY_SECONDS = 1.5
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; laptop-deal-tracker)"}

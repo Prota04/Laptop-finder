@@ -105,20 +105,22 @@ async def test_look_up_asks_the_right_catalog(monkeypatch):
         "21UT000QSC": (200, fixture("icecat_lenovo_21UT000QSC.json")),
         "M1502YA-BQ928W": (200, fixture("icecat_lenovo_21UT000QSC.json")),
         "/Search/GenericSearch/B9YX4ET/country/US/usertype/EXT": (200, fixture("partsurfer_hp_B9YX4ET.json")),
-        "NX.JL5EX.005": (500, {}),
+        "82XM01AFSC": (500, {}),
     }
     async with _client(answers, asked) as client:
         lenovo = await look_up(client, "lenovo 21ut000qsc", icecat_username="me")
         hp = await look_up(client, "hp b9yx4et", icecat_username=None)
         asus = await look_up(client, "asus m1502ya-bq928", icecat_username="me")  # found with the W
-        acer_down = await look_up(client, "acer nx.jl5ex.005", icecat_username="me")
+        down = await look_up(client, "lenovo 82xm01afsc", icecat_username="me")
+        acer = await look_up(client, "acer nx.jl5ex.005", icecat_username="me")
         unknown = await look_up(client, "lenovo 83rr00gghv", icecat_username="me")
         no_account = await look_up(client, "lenovo 21ut000qsc", icecat_username=None)
     assert lenovo.cpu == "AMD Ryzen™ 7 250" and hp.cpu == "Intel Core Ultra 5 225U" and asus.found
-    assert acer_down is None  # could not be asked: tried again later
+    assert down is None  # could not be asked: tried again later
+    assert acer is None  # Icecat knows next to no Acer codes
     assert unknown == CatalogAnswer("icecat", found=False)
     assert no_account is None
     assert asked == [
         "21UT000QSC", "/Search/GenericSearch/B9YX4ET/country/US/usertype/EXT",
-        "M1502YA-BQ928", "M1502YA-BQ928W", "NX.JL5EX.005", "83RR00GGHV",
+        "M1502YA-BQ928", "M1502YA-BQ928W", "82XM01AFSC", "83RR00GGHV",
     ]

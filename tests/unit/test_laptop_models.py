@@ -29,7 +29,17 @@ def named(title: str, description: str = "") -> list[tuple[str, bool]]:
         ("ASUS laptop E1504FA-BQA2786 15.6\"", [("ASUS E1504FA-BQA2786", True), ("ASUS E1504FA", False)]),
         ("Acer Aspire Lite AL15-36P-30K6 15.6\"", [("Acer AL15-36P-30K6", True), ("Acer AL15-36P", False)]),
         ("DELL Pro 16 PC16255 8GB RAM", [("Dell Pro PC16255", False)]),
-        ("Laptop DELL 15 DC15250 LDC15250-7292BLK", [("Dell DC15250", False)]),
+        ("Laptop DELL 15 DC15250 LDC15250-7292BLK", [("Dell DC15250-7292", True), ("Dell DC15250", False)]),
+        ("Dell Pro 15 Essential PV15250_RPLU_001_P8L-56", [("Dell PV15250_RPLU_001", True), ("Dell Pro PV15250", False)]),
+        ("DELL 16 DC16250_RPLU-R_012_UBU-56", [("Dell DC16250_RPLU-R_012", True), ("Dell DC16250", False)]),
+        ("DELL Pro 15 PV15250 CQ39661 PV15250_RPLU_00", [("Dell Pro PV15250", False)]),  # cut short
+        ("Dell Pro 16 PC16250-008 Core 5-120U", [("Dell PC16250-008", True), ("Dell Pro PC16250", False)]),
+        ("Dell Pro 14 PC14250 BTO010 Core 5 120U", [("Dell PC14250 BTO010", True), ("Dell Pro PC14250", False)]),
+        ("MSI Modern A15 AI F2HMG-033 9S7-15SK21-033", [
+            ("MSI 9S7-15SK21-033", True), ("MSI F2HMG-033", True), ("MSI F2HMG", False)]),
+        ("MSI Cyborg 15 Max C2WE-223XHU 9S7-15T111-2", [("MSI C2WE-223", True), ("MSI C2WE", False)]),
+        ("GIGABYTE GAMING A16 3TH 3THK3HU894SD Black", [("Gigabyte 3THK3HU894SD", True)]),
+        ("Gigabyte NB G5 MF5-H2EE354KD 15,6/FHD/144/i7-13620H", [("Gigabyte MF5-H2EE354KD", True)]),
         ("Dell Latitude 5520 i5", [("Dell Latitude 5520", False)]),
         ("APPLE MacBook Neo 13\" Liquid Retina", [("MacBook Neo", False)]),
         ("MacBook Air 13 2020", [("MacBook Air 13 2020", False)]),
@@ -47,6 +57,8 @@ def test_models(title, expected):
         "ASUS RX7600S laptop",                # a GPU, not a model
         "HP 16GB2133 ram",
         "Laptop Geta S410 G3",                # no brand known here
+        "MSI GF63 Thin 15.6 16GB 512GB i5",
+        "Gigabyte Gaming A16 165Hz Ultra 9 185H 64GB RTX 5070 2TB",
     ],
 )
 def test_not_models(title):

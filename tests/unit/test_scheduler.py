@@ -1699,6 +1699,32 @@ async def test_a_check_compares_ads_with_the_makers_catalog(base_config_dict, db
 
 
 @pytest.mark.asyncio
+async def test_the_catalog_that_knows_most_codes_is_asked_first(base_config_dict, db, monkeypatch):
+    """HP's own list answers nearly every code, Icecat a third; ads without a CPU still come first."""
+    from src.sources import spec_catalog
+    from src.sources.spec_catalog import CatalogAnswer
+
+    monkeypatch.setattr(spec_catalog, "DELAY_SECONDS", 0)
+    cfg = make_app_cfg({**base_config_dict, "catalog": {"icecat_username": "me"}})
+    ads = [
+        make_raw_listing("L1", "HP ProBook 4 G1i 14 B9YX8ET", 700, cpu="Intel Core Ultra 5 225U"),
+        make_raw_listing("L2", "Lenovo IdeaPad Slim 3 83K101N2HV", 750, cpu=""),
+        make_raw_listing("L3", "Acer Aspire Lite NX.JSVEU.00P", 750, cpu=""),
+        make_raw_listing("L4", "HP ProBook 4 G1i 14 B9YX6ET", 800, cpu=""),
+    ]
+    asked: list[str] = []
+
+    async def look_up(client, code, *, icecat_username):
+        asked.append(code)
+        return CatalogAnswer("x", False)
+
+    scheduler = sqlite_scheduler(cfg, db, ads)
+    scheduler.catalog_lookup = look_up
+    await scheduler.run_once()
+    assert asked == ["hp b9yx6et", "lenovo 83k101n2hv", "hp b9yx8et"]
+
+
+@pytest.mark.asyncio
 async def test_a_check_takes_the_cpu_from_another_ad_for_the_same_laptop(base_config_dict, db):
     cfg = make_app_cfg(base_config_dict, notification={"minimum_score": 0.0})
     scheduler = sqlite_scheduler(cfg, db, [

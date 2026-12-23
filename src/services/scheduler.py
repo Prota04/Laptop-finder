@@ -1351,7 +1351,7 @@ class PipelineScheduler:
     ) -> None:
         """Look up the exact model codes of ``wanted`` ads in the makers'
         catalogs (:mod:`src.sources.spec_catalog`), those of ads that do not
-        name their CPU first; the borrow phase compares the ads with the
+        name their CPU first, and HP's before others; the borrow phase compares the ads with the
         answers kept."""
         left = CATALOG_LOOKUPS_PER_RUN - self._catalog_asked
         if left <= 0 or self.catalog_lookup is None:
@@ -1376,7 +1376,9 @@ class PipelineScheduler:
                 if answer and (answer["found"] or now - datetime.fromisoformat(answer["looked_up_at"]) < CATALOG_RETRY):
                     continue
                 unnamed[model.key] = unnamed.get(model.key, False) or cpu_unnamed
-        codes = sorted(unnamed, key=lambda code: not unnamed[code])  # stable: new ads' order kept
+        # HP's own list knows nearly every code it is asked, Icecat a third.
+        # Stable, so new ads' order is kept.
+        codes = sorted(unnamed, key=lambda code: (not unnamed[code], not code.startswith("hp ")))
         refused: set[str] = set()
         async with httpx.AsyncClient(timeout=20.0) as client:
             for code in codes[:left]:

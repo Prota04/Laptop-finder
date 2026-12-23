@@ -253,8 +253,10 @@ one, active or expired:
 
 - **The same exact code** (one configuration): a Lenovo or HP part number
   ("83K101N2HV", "B9YX6ET"), an HP product number ("15-fd0127dx"), an ASUS
-  or Acer model with its configuration ("X1504VA-BQ1649", "A315-59-76ZH") or
-  an Acer part number ("NX.JSVEU.00P"). Their CPU is taken if at least two
+  or Acer model with its configuration ("X1504VA-BQ1649", "A315-59-76ZH"),
+  an Acer part number ("NX.JSVEU.00P"), an MSI part number or model
+  ("9S7-15SK21-033", "F2HMG-033"), a Dell configuration ("PV15250_RPLU_001",
+  "PC14250 BTO010") or a Gigabyte part number ("9LJR2EEF93SD"). Their CPU is taken if at least two
   thirds of them name it. This is as good as the ad naming it. A dedicated
   GPU is taken the same way, when the other ads for the code all name the
   same one.
@@ -262,7 +264,7 @@ one, active or expired:
   G1i", "EliteBook 840 G8", "250R G10"), a Lenovo product name ("15IRH10",
   "V15 G4 AMN", "ThinkPad T14 Gen 3") or machine type ("83K1"), an ASUS
   model ("X1504VA"), an Acer model ("A315-59"), a Dell model ("Latitude
-  5520", "Pro PV15250"), an HP product series ("15-fd0") or a MacBook
+  5520", "Pro PV15250"), an MSI model ("A13VEK"), an HP product series ("15-fd0") or a MacBook
   ("MacBook Neo", "MacBook Air 13 2020"). A model line comes with several
   CPUs, so only the CPUs that fit what the ad says count ("Core i5",
   "Ryzen 7", "11th gen"). One of them is assumed if at least two ads name it
@@ -296,10 +298,12 @@ An ad that names an exact code is looked up in the maker's catalog
   platform, a part is read only when every choice agrees. PartSurfer does not
   know model names ("15-fd0127dx"), so they are not looked up. This is the
   API PartSurfer's own page uses, not a documented one, so HP may change it.
-- **Lenovo, ASUS and Acer codes**: Icecat's open catalog, which needs a free
+- **Lenovo and ASUS codes**: Icecat's open catalog, which needs a free
   Open Icecat account (register at icecat.biz) and its username in
   `config.json`: `"catalog": {"icecat_username": "your-name"}`. Without one,
-  only HP codes are looked up.
+  only HP codes are looked up. It knows a third of the codes; of Acer's it
+  knew 1 in 18, and of MSI's, Dell's and Gigabyte's none, so it is not asked
+  about those.
 - **MacBooks**: the specs of every Apple-silicon MacBook are kept in
   `src/services/macbooks.py`, as no catalog covers Apple. The model is told
   from Air, Pro or Neo, the chip, the size and the year; what all the models
@@ -307,7 +311,8 @@ An ad that names an exact code is looked up in the maker's catalog
   MacBooks are left out: one model came with several CPUs.
 
 Each check looks up at most 10 codes, 1.5 seconds apart, those of ads that do
-not name their CPU first: new ads' codes before scoring, the others after the
+not name their CPU first, and HP's before the others (its own list knows 97%
+of the codes asked, Icecat a third): new ads' codes before scoring, the others after the
 alerts. Every answer is kept: a code is never asked again, or only after 30
 days if the catalog did not know it.
 
@@ -547,7 +552,7 @@ A score is looked up in this order:
    formula's 2.1.
 
 Both 1 and 2 count as listed models (−5 confidence). On December 2026 data,
-91% of the ads that name a CPU got a listed one and nearly all the rest name
+90% of the ads that name a CPU got a listed one and nearly all the rest name
 no model number ("Core i7", "Ryzen 5"); 99% of the graphics named were listed.
 
 A few of PassMark's laptop figures rest on few results and come out in the
