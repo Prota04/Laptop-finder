@@ -45,6 +45,7 @@ from src.models.domain import (
 from src.services import faults, integrated_graphics, memory_power
 from src.services import spec_normalizer as sn
 from src.sources.base import RawListing as AdapterRawListing
+from src.utils.pacing import Steps, finish
 
 __all__ = [
     "ParseError",
@@ -232,10 +233,18 @@ class ListingParser:
         raw_listings: list[Any],
         source_config: SourceConfig | str | None = None,
     ) -> ParseResult:
+        return finish(self.parse_steps(raw_listings, source_config))
+
+    def parse_steps(
+        self,
+        raw_listings: list[Any],
+        source_config: SourceConfig | str | None = None,
+    ) -> Steps[ParseResult]:
         result = ParseResult()
         seen_keys: set[tuple[str, str]] = set()
 
         for raw in raw_listings:
+            yield
             try:
                 data = _as_dict(raw)
             except TypeError as exc:  # pragma: no cover - defensive

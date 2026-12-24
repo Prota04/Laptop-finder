@@ -86,6 +86,7 @@ from src.services.family_cpu import FamilyCpus, names_only_a_family
 from src.services.market_price import MarketPrices, PriceJudgement, Sample
 from src.services.memory_power import graphics_factor, likely_factors, unknown_build
 from src.services.spec_normalizer import ram_generation
+from src.utils.pacing import Steps, finish
 from src.utils.places import Place, find_place, place_distance_km, selection_label
 
 # --------------------------------------------------------------------------- #
@@ -844,6 +845,19 @@ class ScoringEngine:
         allow_sponsored: bool = False,
         allow_missing_price: bool = False,
     ) -> ScoringResult:
+        return finish(self.score_steps(
+            listings, mode=mode, now=now, allow_sponsored=allow_sponsored, allow_missing_price=allow_missing_price,
+        ))
+
+    def score_steps(
+        self,
+        listings: Sequence[Listing],
+        *,
+        mode: str | None = None,
+        now: datetime | None = None,
+        allow_sponsored: bool = False,
+        allow_missing_price: bool = False,
+    ) -> Steps[ScoringResult]:
         mode = mode or getattr(self.profile, "mode", None) or "best_value"
         if mode not in MODES:
             raise ValueError(f"unknown scoring mode '{mode}'; expected one of {MODES}")
@@ -855,6 +869,7 @@ class ScoringEngine:
         eligible: list[Listing] = []
 
         for listing in listings:
+            yield
             reasons = _apply_mandatory_filters(
                 listing,
                 self.profile.filters,
@@ -884,6 +899,7 @@ class ScoringEngine:
             hi_eur = max(prices) if len(prices) > 1 else None
 
         for listing in eligible:
+            yield
             price_eur = _listing_effective_eur(listing)
             components, flags = self._component_scores(listing, price_eur, lo_eur, hi_eur, clock)
             cpu_s = components["cpu_score"]
@@ -1298,6 +1314,20 @@ class ScoringEngine:
 # --------------------------------------------------------------------------- #
 
 
+def score_listings_steps(
+    listings: Sequence[Listing],
+    profile: SearchProfile,
+    hardware_provider: Any | None,
+    app_config: Any | None,
+    *,
+    now: datetime,
+    market: Any | None,
+) -> Steps[ScoringResult]:
+    """:func:`score_listings` in steps, in the profile's own mode."""
+    engine = ScoringEngine(profile, hardware_provider=hardware_provider, app_config=app_config, market=market)
+    return engine.score_steps(listings, mode=profile.mode, now=now)
+
+
 def score_listings(
     listings: Sequence[Listing],
     profile: SearchProfile,
@@ -1331,19 +1361,24 @@ def score_listings(
 
 
 def market_prices(listings: Sequence[Listing], hardware_provider: Any | None) -> MarketPrices | None:
+    """:func:`market_prices_steps` in one go."""
+    return finish(market_prices_steps(listings, hardware_provider))
+
+
+def market_prices_steps(
+    listings: Sequence[Listing], hardware_provider: Any | None
+) -> Steps[MarketPrices | None]:
     """What ads with the same hardware ask, learnt from ``listings`` (the
     active ads); None with too few priced ads with a known CPU. Hardware
     scores come from ``hardware_provider``, as when scoring; that of a CPU
     named only by its family comes from the ads that name theirs."""
-    rows = [
-        (
-            listing,
-            _listing_effective_eur(listing),
-            _lookup_hardware(hardware_provider, "cpu", listing.parsed_specs.cpu.normalized_name)[0],
-        )
-        for listing in listings
-    ]
+    rows = []
+    for listing in listings:
+        cpu = _lookup_hardware(hardware_provider, "cpu", listing.parsed_specs.cpu.normalized_name)[0]
+        rows.append((listing, _listing_effective_eur(listing), cpu))
+        yield
     families = FamilyCpus(rows)
+    yield
     samples = []
     for listing, price_eur, cpu in rows:
         guess = families.guess(listing, price_eur)
@@ -1351,5 +1386,6 @@ def market_prices(listings: Sequence[Listing], hardware_provider: Any | None) ->
             listing, price_eur, cpu if guess is None else guess.whatever_the_price,
             _lookup_hardware(hardware_provider, "gpu", listing.parsed_specs.gpu.normalized_name)[0],
         ))
-    market = MarketPrices.fit(samples)
+        yield
+    market = yield from MarketPrices.fit_steps(samples)
     return None if market is None else replace(market, families=families)

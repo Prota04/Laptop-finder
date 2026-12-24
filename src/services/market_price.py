@@ -41,6 +41,7 @@ from src.services.condition import judged_condition
 from src.services.cpu_age import launch_year
 from src.services.family_cpu import CpuGuess, FamilyCpus
 from src.services.laptop_models import price_groups
+from src.utils.pacing import Steps, finish
 
 __all__ = [
     "Defaults",
@@ -167,7 +168,7 @@ def _row(listing: Listing, cpu: float, gpu: float | None, defaults: Defaults) ->
     ]
 
 
-def _least_squares(rows: list[list[float]], targets: list[float]) -> list[float]:
+def _least_squares_steps(rows: list[list[float]], targets: list[float]) -> Steps[list[float]]:
     """Coefficients minimising the squared error (normal equations).
 
     A tiny ridge on every coefficient but the constant keeps a column the
@@ -183,6 +184,7 @@ def _least_squares(rows: list[list[float]], targets: list[float]) -> list[float]
             ai = a[i]
             for j, rj in said[at:]:
                 ai[j] += ri * rj
+        yield
     for i in range(k):
         for j in range(i):
             a[i][j] = a[j][i]
@@ -287,6 +289,10 @@ class MarketPrices:
     @classmethod
     def fit(cls, samples: Iterable[Sample]) -> MarketPrices | None:
         """Learn from ``samples``; None with fewer than :data:`MIN_ADS` usable."""
+        return finish(cls.fit_steps(samples))
+
+    @classmethod
+    def fit_steps(cls, samples: Iterable[Sample]) -> Steps[MarketPrices | None]:
         usable = [s for s in samples if _usable(s)]
         if len(usable) < MIN_ADS:
             return None
@@ -302,19 +308,26 @@ class MarketPrices:
             storage_gb=median((x.storage_gb for x in specs), 256.0),
             newest=max((launch_year(x.cpu.normalized_name) or 0 for x in specs)) or 2026,
         )
-        rows = [_row(s.listing, s.cpu, s.gpu, defaults) for s in usable]
+        rows = []
+        for s in usable:
+            rows.append(_row(s.listing, s.cpu, s.gpu, defaults))
+            yield
         targets = [math.log(s.price_eur) for s in usable]
-        misses = _misses(_least_squares(rows, targets), rows, targets)
+        misses = _misses((yield from _least_squares_steps(rows, targets)), rows, targets)
+        yield
         spread = statistics.pstdev(misses)
         if not spread > 1e-9:  # every price explained exactly: no misses to judge by
             return None
         kept = [i for i, e in enumerate(misses) if abs(e) <= OUTLIER_MISSES * spread]
-        coefficients = _least_squares([rows[i] for i in kept], [targets[i] for i in kept])
+        coefficients = yield from _least_squares_steps([rows[i] for i in kept], [targets[i] for i in kept])
 
         # What each group asks above or below the fit, then the narrower ones
         # above or below that.
         above = _misses(coefficients, rows, targets)
-        keys = [_groups(s.listing) for s in usable]
+        keys = []
+        for s in usable:
+            keys.append(_groups(s.listing))
+            yield
         levels: list[dict[str, _Group]] = []
         for level, weight in enumerate(GROUP_WEIGHTS):
             asks: dict[str, list[_Ask]] = {}
@@ -322,7 +335,10 @@ class MarketPrices:
                 for key in k[level]:
                     asks.setdefault(key, []).append(
                         _Ask(_title_key(s.listing.title), s.listing.location, target, a))
-            groups = {key: _Group(tuple(group), _offset(group, weight)) for key, group in asks.items()}
+            groups = {}
+            for key, group in asks.items():
+                groups[key] = _Group(tuple(group), _offset(group, weight))
+                yield
             above = [
                 a - (statistics.fmean(groups[key].offset.above for key in k[level]) if k[level] else 0.0)
                 for a, k in zip(above, keys)
@@ -334,16 +350,17 @@ class MarketPrices:
             defaults=defaults, groups=tuple(levels),
         )
         # Each ad judged as it will be: without itself.
-        left_out = tuple(
-            LeftOut(s.listing.source, s.listing.listing_id, s.price_eur, market._expected(s.listing, row, target)[0])
-            for s, row, target in zip(usable, rows, targets)
-        )
+        left_out = []
+        for s, row, target in zip(usable, rows, targets):
+            expected_eur = market._expected(s.listing, row, target)[0]
+            left_out.append(LeftOut(s.listing.source, s.listing.listing_id, s.price_eur, expected_eur))
+            yield
         left = [math.log(ad.expected_eur / ad.price_eur) for ad in left_out]
         limit = OUTLIER_MISSES * statistics.pstdev(left)
         spread = statistics.pstdev([e for e in left if abs(e) <= limit])
         if not math.isfinite(spread) or not spread > 1e-9:
             return None
-        return replace(market, typical_miss=spread, left_out=left_out)
+        return replace(market, typical_miss=spread, left_out=tuple(left_out))
 
     def _expected(self, listing: Listing, row: list[float], log_price: float | None) -> tuple[float, int]:
         """The price expected in EUR, and how many ads for the same code tell."""

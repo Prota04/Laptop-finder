@@ -884,6 +884,14 @@ sources/adapters ──► parser / spec normalizer ──► benchmark table �
   from the `ADAPTER_REGISTRY` keyed by `adapter_type` in config.
 - **Async I/O fetching** — `httpx.AsyncClient` in the adapters, with
   injectable clients for offline testing.
+- **Pages open during a check** — checks and the dashboard share one thread
+  (`main.py --with-web`), so a check's long work is written as generators
+  (`…_steps`) and run in slices of 10 ms, with waiting pages let in between
+  (`src/utils/pacing.py`). On a copy of the database with 5,550 ads, the slowest
+  page took half a second during a check instead of waiting 10 for it to end.
+  Alerts are sent in one go. A second thread would be worse: beside a busy one
+  the dashboard took 34 seconds, as a page gives up its turn at every row it
+  reads.
 - **Honest fetching** — requests carry the configured `user_agent`. If a source
   refuses or answers with a bot-check page, the app does not try to get around
   it and leaves that source alone for 6 hours.
@@ -1005,6 +1013,7 @@ there: 7 of 1,318 parts. A change to the parser that misreads one more fails.
 │   │   └── digest.py           # When the daily/weekly deal digest is due, and its deals
 │   ├── storage/database.py     # Storage facade, schema v6 + migrations
 │   ├── utils/                  # formatters, logger, rate_limit, places (BiH cities),
+│   │                           # pacing (long work in slices, so that pages open meanwhile),
 │   │                           # i18n (the chosen language) + serbian (its texts)
 │   └── web/                    # FastAPI dashboard (Module 10)
 │       ├── app.py              # create_app(storage, config) factory

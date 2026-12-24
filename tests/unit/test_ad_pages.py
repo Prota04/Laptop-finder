@@ -958,6 +958,31 @@ class TestPagesBetweenChecks:
         assert order == ["page", "page read", "search"]
 
     @pytest.mark.asyncio
+    async def test_scoring_again_waits_for_the_page_being_read(self, waiting):
+        """Else it could save the ad's older specs over what the page says."""
+        sched, adapter, _ = waiting
+        order = []
+        fetch_page, stored = adapter.fetch_ad_details, sched._stored_listings
+
+        async def slow_page(listing_id, url):
+            order.append("page")
+            await asyncio.sleep(0.01)
+            order.append("page read")
+            return await fetch_page(listing_id, url)
+
+        def noted(*args, **kwargs):
+            order.append("scoring")
+            return stored(*args, **kwargs)
+
+        adapter.fetch_ad_details, sched._stored_listings = slow_page, noted
+        sched.loop.minutes = 1  # all six pages at once, but for the scoring that waits
+        reading = asyncio.create_task(sched.read_waiting_pages())
+        await asyncio.sleep(0)
+        assert (await sched.rescore()).status == "success"
+        assert await reading == 1
+        assert order == ["page", "page read", "scoring"]
+
+    @pytest.mark.asyncio
     async def test_not_while_a_check_runs_here_or_in_another_process(self, waiting, tmp_path):
         sched, adapter, _ = waiting
         async with sched._run_lock:

@@ -27,8 +27,9 @@ from typing import Any
 from src.models.domain import Listing, ParsedSpecs
 from src.services.listing_parser import hardware_attributes, parse_specs
 from src.services.market_price import MarketPrices
+from src.utils.pacing import Steps, finish
 
-__all__ = ["FIGURES", "FURTHEST", "furthest_from_expected", "measure", "what_got_worse"]
+__all__ = ["FIGURES", "FURTHEST", "furthest_from_expected", "measure", "measure_steps", "what_got_worse"]
 
 #: Figure -> (its name on the Logs page, whether more is better).
 FIGURES: dict[str, tuple[str, bool]] = {
@@ -54,6 +55,11 @@ _MISS_GROWTH = 0.15
 
 
 def measure(listings: Sequence[Listing], market: MarketPrices | None) -> dict[str, float]:
+    """:func:`measure_steps` in one go."""
+    return finish(measure_steps(listings, market))
+
+
+def measure_steps(listings: Sequence[Listing], market: MarketPrices | None) -> Steps[dict[str, float]]:
     """Today's :data:`FIGURES`, in percent; one that cannot be told is left out."""
     ads = [l for l in listings if not l.is_accessory_or_parts]
     figures: dict[str, float | None] = {
@@ -65,7 +71,7 @@ def measure(listings: Sequence[Listing], market: MarketPrices | None) -> dict[st
             part not in l.parsed_specs.catalog.disagreed
             for l in ads if l.parsed_specs.catalog for part in l.parsed_specs.catalog.checked
         ),
-        **_agreement(ads),
+        **(yield from _agreement_steps(ads)),
     }
     if market is not None and market.left_out:
         misses = [abs(math.log(ad.expected_eur / ad.price_eur)) for ad in market.left_out]
@@ -78,7 +84,7 @@ def _share(those: Iterable[bool]) -> float | None:
     return 100.0 * sum(all_of_them) / len(all_of_them) if all_of_them else None
 
 
-def _agreement(ads: Sequence[Listing]) -> dict[str, float | None]:
+def _agreement_steps(ads: Sequence[Listing]) -> Steps[dict[str, float | None]]:
     # The same ads every day, as long as they are for sale: chosen by their number.
     said_twice = [l for l in ads if l.description or hardware_attributes(l)]
     chosen = sorted(said_twice, key=lambda l: hashlib.md5(l.listing_id.encode()).digest())[:AGREEMENT_ADS]
@@ -92,6 +98,7 @@ def _agreement(ads: Sequence[Listing]) -> dict[str, float | None]:
         for part, said in pairs.items():
             named = [v for v in (_part(specs, part) for specs in places) if v is not None]
             said.extend(a == b for a, b in combinations(named, 2))
+        yield
     return {f"agree_{part}": _share(said) for part, said in pairs.items()}
 
 

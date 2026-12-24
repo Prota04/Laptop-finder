@@ -66,6 +66,7 @@ from ..sources.olx_adapter import OlxAdapter
 from ..sources import spec_catalog
 from ..utils import i18n
 from ..utils.formatters import format_deal_digest
+from ..utils.pacing import Steps, in_slices
 from ..utils.rate_limit import BlockedError, RateLimitExceeded
 from . import digest
 from .listing_parser import ListingParser, ParseError, ParseResult, parser_version
@@ -75,7 +76,7 @@ from .catalog_check import check_against_maker, maker_specs
 from .laptop_models import laptop_models
 from .model_inference import ModelEvidence, borrow_hardware
 from .hardware_benchmarks import BenchmarkMatch, benchmark_score
-from .best_case import ProfileBar, could_be_a_deal
+from .best_case import ProfileBar, could_be_a_deal_steps
 from .market_price import MIN_ADS, MarketPrices
 from .run_progress import RunProgress
 from .scoring_engine import (
@@ -83,8 +84,8 @@ from .scoring_engine import (
     ScoredListing,
     ScoringEngine,
     ScoringResult,
-    market_prices,
-    score_listings,
+    market_prices_steps,
+    score_listings_steps,
 )
 
 if TYPE_CHECKING:
@@ -426,8 +427,12 @@ class PipelineScheduler:
         #: Sources whose ad pages OLX blocked at a shorter delay than search pages'.
         self._slower_ad_pages: set[str] = set()
         self.active_run_id: str | None = None
+        #: Whether a check runs, or waits for ads being re-scored.
+        self._checking = False
         #: The task running the check in progress, for :meth:`stop`.
         self._check_task: asyncio.Task[Any] | None = None
+        #: Those re-scoring the stored ads, or waiting to.
+        self._rescore_tasks: set[asyncio.Task[Any]] = set()
         #: How far the check in progress is (None between checks).
         self.progress: RunProgress | None = None
         #: The outcome of the last check that ran to its end.
@@ -459,7 +464,8 @@ class PipelineScheduler:
 
     @property
     def is_running(self) -> bool:
-        return self._run_lock.locked()
+        """Whether a check is in progress; re-scoring (:meth:`rescore`) is none."""
+        return self._checking
 
     def progress_snapshot(self) -> dict[str, Any] | None:
         """How far the check in progress is, as plain data; None between checks."""
@@ -485,29 +491,30 @@ class PipelineScheduler:
         self, *, dry_run: bool = False, run_id: str | None = None
     ) -> RunResult:
         """Execute one full pipeline cycle. Overlapping calls are refused,
-        also from another process on the same database."""
-        if self._run_lock.locked():
+        also from another process on the same database; ads being re-scored
+        are waited for."""
+        if self._checking:
             return self._skipped(run_id, dry_run, "another pipeline run is already in progress")
 
-        async with self._run_lock:
-            self._check_task = asyncio.current_task()
-            try:
+        self._checking, self._check_task = True, asyncio.current_task()
+        try:
+            async with self._run_lock:
                 async with self._pages_lock:
                     pass  # ad pages being read between checks: their reader stops at the next one
                 with _process_lock(self._lock_path) as held:
                     if not held:
                         return self._skipped(run_id, dry_run, "another process is running a check")
                     return await self._run_guarded(dry_run=dry_run, run_id=run_id)
-            finally:
-                self._check_task = None
+        finally:
+            self._checking, self._check_task = False, None
 
     async def stop(self) -> None:
-        """Stop the check in progress in this process, if any, and the reading
-        of ad pages between checks, and wait until the check has recorded how
-        far it got. Call it before closing the storage: a check stopped later
-        cannot write its run log."""
+        """Stop the check in progress in this process, if any, the reading of
+        ad pages between checks and the re-scoring of stored ads, and wait
+        until the check has recorded how far it got. Call it before closing the
+        storage: a check stopped later cannot write its run log."""
         tasks = {
-            task for task in (self._check_task, self._pages_task)
+            task for task in (self._check_task, self._pages_task, *self._rescore_tasks)
             if task is not None and not task.done() and task is not asyncio.current_task()
         }
         for task in tasks:
@@ -590,25 +597,35 @@ class PipelineScheduler:
         in progress in this process is waited for first; one in another
         process makes it give up.
         """
-        async with self._run_lock:
-            r = RunResult(run_id=self._new_run_id(), started_at=self._now_fn())
-            with _process_lock(self._lock_path) as held:
-                if not held:
-                    r.errors.append("re-scoring skipped: another process is running a check")
-                else:
-                    try:
-                        listings = self._stored_listings(r, set(), borrow=True)
-                        self._score_phase(r, listings, self._build_score_provider())
-                    except Exception as exc:  # defensive: scoring records its own failures
-                        log.exception("re-scoring stored ads failed")
-                        r.errors.append(f"re-scoring failed: {exc}")
-            if r.errors:
-                r.status = "failed"
-            r.finished_at = self._now_fn()
-            log.info(
-                "re-scored stored ads: %d scores, %d left out", r.scored_count, r.excluded_count
-            )
-            return r
+        task = asyncio.current_task()
+        self._rescore_tasks.add(task)
+        try:
+            async with self._run_lock:
+                async with self._pages_lock:
+                    pass  # as for a check: what the page being read says is saved first
+                return await self._rescore_stored_ads()
+        finally:
+            self._rescore_tasks.discard(task)
+
+    async def _rescore_stored_ads(self) -> RunResult:
+        r = RunResult(run_id=self._new_run_id(), started_at=self._now_fn())
+        with _process_lock(self._lock_path) as held:
+            if not held:
+                r.errors.append("re-scoring skipped: another process is running a check")
+            else:
+                try:
+                    listings = await in_slices(self._stored_listings(r, set(), borrow=True))
+                    await in_slices(self._score_phase(r, listings, self._build_score_provider()))
+                except Exception as exc:  # defensive: scoring records its own failures
+                    log.exception("re-scoring stored ads failed")
+                    r.errors.append(f"re-scoring failed: {exc}")
+        if r.errors:
+            r.status = "failed"
+        r.finished_at = self._now_fn()
+        log.info(
+            "re-scored stored ads: %d scores, %d left out", r.scored_count, r.excluded_count
+        )
+        return r
 
     # -- internals ------------------------------------------------------------ #
 
@@ -705,16 +722,16 @@ class PipelineScheduler:
 
         # 3) Parse ----------------------------------------------------------- #
         self._step("save")
-        listings = self._parse_phase(r, {name: b.items for name, b in batches.items()})
-        listings = self._with_stored_details(r, listings)
+        listings = await in_slices(self._parse_phase(r, {name: b.items for name, b in batches.items()}))
+        listings = await in_slices(self._with_stored_details(r, listings))
 
         # 4) Store + 5/6) new & price-drop detection -------------------------- #
-        new_keys, drops = self._store_phase(r, listings)
+        new_keys, drops = await in_slices(self._store_phase(r, listings))
         self._sweep_phase(r, batches)
         self._save_scan_positions(r, batches)
         fetched_keys = {_key(l) for l in listings}
         self._restore_given_up(r)
-        listings = listings + self._stored_listings(r, fetched_keys)
+        listings = listings + await in_slices(self._stored_listings(r, fetched_keys))
         # An ad stays new until a check gets through its alerts with what its
         # page says, so the ads of a check that stopped before its alerts, or
         # that had no time left for their pages, are new here too.
@@ -725,13 +742,15 @@ class PipelineScheduler:
             r, listings, new_keys, new_ads=True, first=new_keys - found_keys
         )
         await self._catalog_phase(r, listings, lambda l: _key(l) in new_keys)
-        listings = self._borrow_phase(r, listings)
+        listings = await in_slices(self._borrow_phase(r, listings))
 
         # 7) Score per profile ------------------------------------------------- #
         self._step("scoring")
-        self._score_phase(r, listings, self._build_score_provider())
+        await in_slices(self._score_phase(r, listings, self._build_score_provider()))
 
         # 9) Candidates + 11) send --------------------------------------------- #
+        # In one go up to the digest: a check stopped halfway through would send
+        # an alert again, or never.
         self._step("alerts")
         on_pages = self._drops_on_pages()
         r.price_drops += len(on_pages.keys() - drops.keys())
@@ -935,12 +954,12 @@ class PipelineScheduler:
 
     def _parse_phase(
         self, r: RunResult, raw_by_source: Mapping[str, Sequence[Any]]
-    ) -> list[Listing]:
+    ) -> Steps[list[Listing]]:
         listings: list[Listing] = []
         for source_name, items in raw_by_source.items():
             sc = self.config.get_source(source_name)
             try:
-                pr: ParseResult = self.parser.parse(list(items), sc)
+                pr: ParseResult = yield from self.parser.parse_steps(list(items), sc)
             except Exception as exc:
                 r.errors.append(f"parse batch for '{source_name}' failed: {exc}")
                 log.exception("parse batch failed for %s", source_name)
@@ -955,12 +974,13 @@ class PipelineScheduler:
 
     def _store_phase(
         self, r: RunResult, listings: Sequence[Listing]
-    ) -> tuple[set[ListingKey], dict[ListingKey, tuple[float, float]]]:
+    ) -> Steps[tuple[set[ListingKey], dict[ListingKey, tuple[float, float]]]]:
         """Persist the listings; report the new ones and the (old, new) EUR
         prices of those that got cheaper."""
         new_keys: set[ListingKey] = set()
         drops: dict[ListingKey, tuple[float, float]] = {}
         for listing in listings:
+            yield
             key = _key(listing)
             old = self._previous_effective_eur(listing)
             try:
@@ -1070,14 +1090,18 @@ class PipelineScheduler:
 
     # -- ad pages ------------------------------------------------------------------- #
 
-    def _with_stored_details(self, r: RunResult, listings: Sequence[Listing]) -> list[Listing]:
+    def _with_stored_details(self, r: RunResult, listings: Sequence[Listing]) -> Steps[list[Listing]]:
         """Freshly parsed ads with what their own pages said when read earlier.
 
         A search result carries only some characteristics; without this, the
         next run would forget the CPU an ad page named.
         """
         read = self._read_ad_pages(r, {l.source for l in listings})
-        return [self.parser.with_details(l, read.get(l.source, {}).get(l.listing_id)) for l in listings]
+        out = []
+        for l in listings:
+            out.append(self.parser.with_details(l, read.get(l.source, {}).get(l.listing_id)))
+            yield
+        return out
 
     def _read_ad_pages(self, r: RunResult, sources: set[str]) -> dict[str, dict[str, AdDetails]]:
         out: dict[str, dict[str, AdDetails]] = {}
@@ -1140,7 +1164,7 @@ class PipelineScheduler:
                 and (_key(l) in new_keys) == new_ads
                 and self._needs_ad_page(l, done)
             ]
-            worth = self._could_be_deals(r, unclear, out)
+            worth = await in_slices(self._could_be_deals(r, unclear, out))
             r.ad_pages_ruled_out += len(unclear) - len(worth)
             queue = sorted(worth, key=lambda l: l.posted_at or l.first_seen_at, reverse=True)
             queue.sort(key=lambda l: _key(l) not in first)
@@ -1321,7 +1345,7 @@ class PipelineScheduler:
 
     def _could_be_deals(
         self, r: RunResult, listings: Sequence[Listing], on_offer: Sequence[Listing]
-    ) -> list[Listing]:
+    ) -> Steps[list[Listing]]:
         """The listings whose page could make them a deal for some active
         profile, at the prices the ads ``on_offer`` ask; all of them if that
         cannot be worked out."""
@@ -1336,8 +1360,9 @@ class PipelineScheduler:
             for p in self.config.active_profiles
         ]
         try:
-            market = market_prices([*on_offer, *self._gone_lately()], self._build_score_provider())
-            keep = could_be_a_deal(listings, bars, self.config, market=market, now=self._now_fn())
+            gone = yield from self._gone_lately()
+            market = yield from market_prices_steps([*on_offer, *gone], self._build_score_provider())
+            keep = yield from could_be_a_deal_steps(listings, bars, self.config, market=market, now=self._now_fn())
         except Exception as exc:  # defensive: reading too many pages beats reading none
             r.warnings.append(f"could not tell which ad pages are worth reading: {exc}")
             return list(listings)
@@ -1457,7 +1482,7 @@ class PipelineScheduler:
             tally.update(f"disagree on {part}" for part in result.disagreed)
         return checked
 
-    def _borrow_phase(self, r: RunResult, listings: Sequence[Listing]) -> list[Listing]:
+    def _borrow_phase(self, r: RunResult, listings: Sequence[Listing]) -> Steps[list[Listing]]:
         """``listings`` checked against the maker's specs for their laptop
         (:mod:`src.services.catalog_check`), then with the CPU and GPU they
         still leave out taken from other ads for the same laptop (see
@@ -1468,7 +1493,7 @@ class PipelineScheduler:
         changes, and changed specs are saved, so the dashboard shows them.
         """
         try:
-            evidence = ModelEvidence.gather(self._evidence_listings(listings))
+            evidence = yield from ModelEvidence.gather_steps((yield from self._evidence_listings(listings)))
             answers = self._catalog_answers()
             scores = self._build_score_provider()
         except Exception as exc:  # defensive: the ads are scored as they are
@@ -1479,6 +1504,7 @@ class PipelineScheduler:
         failed = 0
         tally: Counter[str] = Counter()
         for listing in listings:
+            yield
             try:
                 specs = listing.parsed_specs
                 borrowed = (specs.cpu.inferred_from or specs.gpu.inferred_from or specs.ram_channels_from
@@ -1502,15 +1528,15 @@ class PipelineScheduler:
             )
         return out
 
-    def _evidence_listings(self, listings: Sequence[Listing]) -> list[Listing]:
+    def _evidence_listings(self, listings: Sequence[Listing]) -> Steps[list[Listing]]:
         """Every stored ad, expired ones too, as this check has them."""
-        by_key = {_key(l): l for l in self.storage.all_listings()}
+        by_key = {_key(l): l for l in (yield from self.storage.all_listings_steps())}
         by_key.update((_key(l), l) for l in listings)
         return list(by_key.values())
 
     def _stored_listings(
         self, r: RunResult, fetched_keys: set[ListingKey], *, borrow: bool = False
-    ) -> list[Listing]:
+    ) -> Steps[list[Listing]]:
         """Active listings from earlier runs, to be scored again (PRD §15).
 
         After an update to spec reading, their specs are read again from their
@@ -1521,7 +1547,7 @@ class PipelineScheduler:
         both are skipped.
         """
         try:
-            stored = [l for l in self.storage.active_listings() if _key(l) not in fetched_keys]
+            stored = [l for l in (yield from self.storage.active_listings_steps()) if _key(l) not in fetched_keys]
         except Exception as exc:  # defensive
             r.warnings.append(f"earlier listings could not be re-scored: {exc}")
             return []
@@ -1536,6 +1562,7 @@ class PipelineScheduler:
         failed = 0
         pages = self._read_ad_pages(r, {l.source for l in stored})
         for listing in stored:
+            yield
             try:
                 page = pages[listing.source].get(listing.listing_id)
                 fresh = self.parser.refresh_specs(self.parser.with_details(listing, page))
@@ -1553,7 +1580,7 @@ class PipelineScheduler:
                 self.storage.set_meta(PARSER_VERSION_KEY, version)
             except Exception as exc:  # defensive: they are read again next check
                 r.warnings.append(f"spec reading version not saved: {exc}")
-        return self._borrow_phase(r, out) if borrow else out
+        return (yield from self._borrow_phase(r, out)) if borrow else out
 
     def _previous_effective_eur(self, listing: Listing) -> float | None:
         """Best comparable EUR price stored from a previous run."""
@@ -1589,23 +1616,17 @@ class PipelineScheduler:
                 return None
         return _HardwareScores()
 
-    def _score_phase(self, r: RunResult, listings: Sequence[Listing], provider: Any) -> None:
+    def _score_phase(self, r: RunResult, listings: Sequence[Listing], provider: Any) -> Steps[None]:
+        config = self.config  # settings saved meanwhile count from the next check on
         try:
-            self.storage.retire_other_profiles([p.name for p in self.config.active_profiles])
+            self.storage.retire_other_profiles([p.name for p in config.active_profiles])
         except Exception as exc:  # defensive
             r.warnings.append(f"scores of inactive profiles not retired: {exc}")
-        market = self._market_prices(r, listings, provider) if self.config.active_profiles else None
-        for profile in self.config.active_profiles:
-            mode = profile.mode
+        market = (yield from self._market_prices(r, listings, provider)) if config.active_profiles else None
+        for profile in config.active_profiles:
             try:
-                sr: ScoringResult = score_listings(
-                    list(listings),
-                    profile,
-                    hardware_provider=provider,
-                    app_config=self.config,
-                    mode=mode,
-                    now=self._now_fn(),
-                    market=market,
+                sr: ScoringResult = yield from score_listings_steps(
+                    listings, profile, provider, config, now=self._now_fn(), market=market,
                 )
             except Exception as exc:
                 r.errors.append(f"scoring failed for profile '{profile.name}': {exc}")
@@ -1622,18 +1643,19 @@ class PipelineScheduler:
             )
             r.scored_count += sr.scored_count
             r.excluded_count += sr.excluded_count
-            self._save_score_history(r, sr, profile, provider)
+            yield from self._save_score_history(r, sr, ScoringEngine(profile, app_config=config).weights, provider)
         self._thresholds.clear()
-        self._accuracy_phase(r, listings, market)
+        yield from self._accuracy_phase(r, listings, market)
 
     def _market_prices(
         self, r: RunResult, listings: Sequence[Listing], provider: Any
-    ) -> MarketPrices | None:
+    ) -> Steps[MarketPrices | None]:
         """What ads for such laptops ask, learnt from this check's ads (every
         active one) and those gone lately, so prices are judged against it;
         None judges them by each profile's budget alone."""
         try:
-            market = market_prices([*listings, *self._gone_lately()], provider)
+            gone = yield from self._gone_lately()
+            market = yield from market_prices_steps([*listings, *gone], provider)
         except Exception as exc:  # defensive: the budget can still judge prices
             r.warnings.append(f"market prices not worked out, prices judged by budget alone: {exc}")
             log.exception("market prices could not be fitted")
@@ -1650,7 +1672,9 @@ class PipelineScheduler:
             )
         return market
 
-    def _accuracy_phase(self, r: RunResult, listings: Sequence[Listing], market: MarketPrices | None) -> None:
+    def _accuracy_phase(
+        self, r: RunResult, listings: Sequence[Listing], market: MarketPrices | None
+    ) -> Steps[None]:
         """Once a day: how well ads are read and prices predicted
         (:mod:`src.services.accuracy`), kept for the Logs page, with a warning
         for each figure clearly worse than in the days before."""
@@ -1659,7 +1683,7 @@ class PipelineScheduler:
             days = json.loads(self.storage.get_meta(ACCURACY_KEY) or "[]")
             if days and now - datetime.fromisoformat(days[-1]["at"]) < ACCURACY_EVERY:
                 return
-            figures = accuracy.measure(listings, market)
+            figures = yield from accuracy.measure_steps(listings, market)
             for name, (usual, today) in accuracy.what_got_worse(
                 figures, [day["figures"] for day in days[-ACCURACY_USUAL_DAYS:]]
             ).items():
@@ -1672,19 +1696,19 @@ class PipelineScheduler:
             r.warnings.append(f"accuracy not measured: {exc}")
             log.exception("accuracy could not be measured")
 
-    def _gone_lately(self) -> list[Listing]:
-        return self.storage.gone_listings(seen_since=self._now_fn() - PRICES_KEPT_FOR)
+    def _gone_lately(self) -> Steps[list[Listing]]:
+        return self.storage.gone_listings_steps(seen_since=self._now_fn() - PRICES_KEPT_FOR)
 
     def _save_score_history(
-        self, r: RunResult, sr: ScoringResult, profile: SearchProfile, provider: Any
-    ) -> None:
+        self, r: RunResult, sr: ScoringResult, weights: Mapping[str, float], provider: Any
+    ) -> Steps[None]:
         try:
-            self.storage.retire_scores(profile.name, [_key(x.listing) for x in sr.excluded_listings])
+            self.storage.retire_scores(sr.profile_name, [_key(x.listing) for x in sr.excluded_listings])
         except Exception as exc:  # defensive
             r.warnings.append(f"scores of excluded listings not retired: {exc}")
-        weights = ScoringEngine(profile, app_config=self.config).weights
         provenance = getattr(provider, "provenance", None)
         for sl in sr.scored_listings:
+            yield
             origin = provenance(sl.listing) if callable(provenance) else None
             try:
                 self.storage.save_score(
