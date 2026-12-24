@@ -91,7 +91,9 @@
     if (asking) asking.abort();
     asking = null;
     result.removeAttribute("aria-busy");
-    if (answered()) waiting = setTimeout(ask, delay);
+    var ready = answered();
+    result.classList.toggle("stale", !ready && !!document.getElementById("fit-text"));
+    if (ready) waiting = setTimeout(ask, delay);
   }
 
   needs.forEach(function (need) {

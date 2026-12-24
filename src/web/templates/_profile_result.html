@@ -7,6 +7,10 @@
     <ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul>
   </div>
 </div>
+{# What was set below the results stays set. #}
+{% for field, value in answers.fields() if field.startswith('limit_') or field == 'any_drive' %}
+<input type="hidden" name="{{ field }}" value="{{ value }}" form="profile-helper">
+{% endfor %}
 {% elif profile %}
 {% if undo_url and changed %}
 <div class="banner banner-ok" role="status"><span class="icon" aria-hidden="true">✓</span>

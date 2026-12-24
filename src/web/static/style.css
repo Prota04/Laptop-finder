@@ -622,7 +622,7 @@ details > summary.meta { cursor: pointer; margin-top: 3px; }
 
 /* What the answers find, renewed after each */
 .choose-results { transition: opacity 0.15s; scroll-margin-top: 90px; }
-.choose-results[aria-busy="true"] { opacity: 0.55; }
+.choose-results[aria-busy="true"], .choose-results.stale { opacity: 0.55; }
 .examples { margin: 0; padding: 0; list-style: none; }
 .examples li {
   display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; gap: 10px; padding: 10px 12px;

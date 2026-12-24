@@ -1413,6 +1413,10 @@ async def test_the_helper_explains_a_wrong_answer(editor):
     r = await client.get("/profiles/choose", params={"budget": "900"})
     assert "Pick what you will use the laptop for." in r.text
     assert _soup(r.text).select_one("#your-profile") is None
+    # what was set beside the results is not lost
+    r = await client.get("/profiles/choose?use=gaming&budget=900&present_cpu=abc&limit_ram_min_gb=8&any_drive=on")
+    kept = {i["name"]: i["value"] for i in _soup(r.text).select('#profile-result [form="profile-helper"]')}
+    assert r.status_code == 422 and kept == {"limit_ram_min_gb": "8", "any_drive": "on"}
 
 
 @pytest.mark.asyncio
