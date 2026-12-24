@@ -457,9 +457,9 @@ async def test_a_check_scores_hardware_from_the_benchmark_table(base_config_dict
 
 
 def test_the_table_provider_says_where_scores_come_from():
-    from src.services.scheduler import _HardwareScores
+    from src.services.scheduler import HardwareScores
 
-    provider = _HardwareScores()
+    provider = HardwareScores()
     assert provider.get_cpu_score("Mystery Chip 9000") is None
 
     def listing(cpu: str | None, gpu: str | None = None) -> Listing:

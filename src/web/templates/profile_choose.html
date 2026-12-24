@@ -6,22 +6,16 @@
 <div class="page-head">
   <div>
     <h1>{{ _("Search profiles") }}</h1>
-    <p class="meta sub">{{ _("Say what you need, and get a profile made from your answers.") }}</p>
+    <p class="meta sub">{{ _("Say what it is for and what you would pay. The ads that fit show as you answer.") }}</p>
   </div>
 </div>
 {% include "_profile_tabs.html" %}
 
-{% if errors %}
-<div class="banner banner-err" role="alert">
-  <span class="icon" aria-hidden="true">!</span>
-  <div><strong>{{ _("Please check your answers.") }}</strong>
-    <ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul>
-  </div>
-</div>
-{% endif %}
-
 <div class="choose-layout">
   <form method="get" action="/profiles/choose#your-profile" class="config-form survey" id="profile-helper">
+    {% if answers.profile %}
+    <input type="hidden" name="profile" value="{{ answers.profile }}">
+    {% endif %}
     <fieldset>
       <legend>{{ _("1 · What will you use it for?") }}</legend>
       <div class="fieldset-body choice-list">
@@ -52,11 +46,12 @@
                  value="{{ typed.get('budget', '') }}" placeholder="{{ _('e.g. 1200') }}" required>
           <span class="unit">BAM</span>
         </label>
+        <p class="meta hint" id="budget-usual">{{ usual or '' }}</p>
         <label class="choice">
           <input type="checkbox" name="cheapest"{% if answers.cheapest %} checked{% endif %}>
           <span><strong>{{ _("Spend as little as possible") }}</strong><span class="meta">{{ _("The cheapest laptop that still does the job comes first.") }}</span></span>
         </label>
-        <details class="more-limits"{% if typed.get('price_min') or typed.get('max_age_days') %} open{% endif %}>
+        <details class="more-limits"{% if typed.get('price_min') or typed.get('max_age_days') or typed.get('present_cpu') %} open{% endif %}>
           <summary class="meta">{{ _("More limits, if you want them") }}</summary>
           <div class="form-grid">
             <label>{{ _("Lowest price (BAM)") }}
@@ -64,6 +59,9 @@
             </label>
             <label>{{ _("Listed in the last (days)") }}
               <input type="number" name="max_age_days" min="1" max="365" step="1" inputmode="numeric" value="{{ typed.get('max_age_days', '') }}">
+            </label>
+            <label class="full-width">{{ _("At least as fast as my present laptop, with a") }}
+              <input type="text" name="present_cpu" maxlength="60" value="{{ typed.get('present_cpu', '') }}" placeholder="{{ _('its processor, e.g. i5-8250U') }}">
             </label>
           </div>
         </details>
@@ -90,48 +88,35 @@
       </div>
     </fieldset>
 
+    <details class="survey-more"{% if answers.sizes or answers.makes %} open{% endif %}>
+      <summary>{{ _("Size and make, if they matter to you") }}</summary>
+      <div class="fieldset-body">
+        {% for part, title, choices, chosen, must, only in [
+          ('size', _("Screen"), sizes, answers.sizes, answers.size_must, _("Show no other sizes")),
+          ('make', _("Make"), makes.items(), answers.makes, answers.make_must, _("Show no other makes")),
+        ] %}
+        <div class="pick-group" role="group" aria-label="{{ title }}">
+          <strong>{{ title }}</strong>
+          <div class="picks">
+            {% for key, label in choices %}
+            <label class="checkbox-inline"><input type="checkbox" name="{{ part }}" value="{{ key }}"{% if key in chosen %} checked{% endif %}> {{ _(label) if part == 'size' else label }}</label>
+            {% endfor %}
+          </div>
+          <label class="checkbox-inline must"><input type="checkbox" name="{{ part }}_must"{% if must %} checked{% endif %}> {{ only }}</label>
+        </div>
+        {% endfor %}
+        <p class="meta hint">{{ _("What you tick scores higher. Ads that don't say stay in either way.") }}</p>
+      </div>
+    </details>
+
     <div class="form-footer">
-      <span class="meta">{{ _("Nothing is saved until you add a profile.") }}</span>
-      <div class="actions"><button type="submit" class="btn btn-primary">{{ _("Show my profile") }}</button></div>
+      <span class="meta" id="fit-count" role="status">{{ _("Nothing is saved until you add a profile.") }}</span>
+      <div class="actions"><button type="submit" class="btn btn-primary">{{ _("Show the ads") }}</button></div>
     </div>
   </form>
 
-  <div class="choose-results">
-    {% if profile %}
-    <section class="panel suggestion best" aria-labelledby="your-profile">
-      <div class="panel-head"><h2 id="your-profile">{{ _("Your profile") }}</h2></div>
-      <div class="panel-body"><p class="summary">{{ profile.description }}</p></div>
-      <table class="kv">
-        <tbody>
-          <tr><th>{{ _("Best deal means") }}</th><td>{{ _(mode_labels.get(profile.mode, profile.mode)) }}</td></tr>
-          <tr><th>{{ _("Must have") }}</th><td><div class="chips">{% for x in filter_summary(profile.filters) %}<span class="chip">{{ x }}</span>{% endfor %}</div></td></tr>
-          <tr><th>{{ _("Weights") }}</th><td class="meta">{% for label, share in weight_shares(weights) %}{{ label }} <span class="num">{{ '%.0f'|format(share) }}%</span>{% if not loop.last %} · {% endif %}{% endfor %}</td></tr>
-        </tbody>
-      </table>
-      <form method="post" action="/profiles/choose/add" class="add-form">
-        {% for field, value in answers.fields() %}
-        <input type="hidden" name="{{ field }}" value="{{ value }}">
-        {% endfor %}
-        <label class="name-field">
-          <span class="micro">{{ _("Save as") }}</span>
-          <input type="text" name="name" value="{{ name }}" required>
-        </label>
-        {% if active_names %}
-        <label class="checkbox-inline" title="{{ _('Now on: {names}', names=active_names|join(', ')) }}">
-          <input type="checkbox" name="pause_others"> {{ _('Turn off my other profiles ({n} on)', n=active_names|length) }}
-        </label>
-        {% endif %}
-        <div class="row-actions">
-          <a href="/settings/profiles/new?{{ answers.query() }}" class="btn btn-secondary btn-sm">{{ _("Customize first") }}</a>
-          <button type="submit" class="btn btn-sm btn-primary">{{ _("Add and turn on") }}</button>
-        </div>
-      </form>
-    </section>
-    {% else %}
-    <div class="empty">
-      {{ _("Answer the questions to see the profile they make.") }} {{ _("Or") }} <a href="/profiles/premade">{{ _("browse all premade profiles") }}</a>.
-    </div>
-    {% endif %}
+  <div class="choose-results" id="profile-result">
+    {% include "_profile_result.html" %}
   </div>
 </div>
 <script src="{{ url_for('static', path='profile-helper.js') }}?v={{ static_version('profile-helper.js') }}" defer></script>

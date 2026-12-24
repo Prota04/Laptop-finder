@@ -15,6 +15,8 @@ from typing import Any, Iterable, Mapping
 from urllib.parse import urlencode
 
 from src.services.accuracy import FIGURES, what_got_worse
+from src.services.laptop_models import MAKES
+from src.services.profile_builder import SIZES
 from src.services.scheduler import LOOP_JOB_ID, SCAN_POSITION_KEY
 from src.utils.i18n import _, number, plural, sentences, stored_text
 from src.utils.places import CITIES, find_place, location_tree, selection_label
@@ -334,6 +336,16 @@ def _lower_names(values: Iterable[str]) -> str:
     return ", ".join(_(v.capitalize()).lower() for v in values)
 
 
+def _make_names(makes: Iterable[str]) -> str:
+    return ", ".join(MAKES.get(make, make) for make in makes)
+
+
+def preferred_text(profile: Any) -> str:
+    """The sizes and makes a profile likes better: "Up to 14″, Lenovo"."""
+    sizes = [_(label) for key, label in SIZES if key in (profile.preferred_sizes or ())]
+    return ", ".join(filter(None, [*sizes, _make_names(profile.preferred_makes or ())]))
+
+
 def filter_summary(filters: Any) -> list[str]:
     """A profile's mandatory filters as short phrases, in a fixed order."""
     f = filters.model_dump(exclude_none=True) if hasattr(filters, "model_dump") else dict(filters or {})
@@ -370,6 +382,13 @@ def filter_summary(filters: Any) -> list[str]:
     if f.get("seller_type_allowed"):
         names = _lower_names(f["seller_type_allowed"])
         parts.append(_("{names} sellers", names=names[:1].upper() + names[1:]))
+    sizes = dict(SIZES)
+    if f.get("sizes"):
+        parts.append(_("Screen: {names}", names=", ".join(_(sizes[size]) for size in f["sizes"])))
+    if f.get("makes"):
+        parts.append(_("Only {names}", names=_make_names(f["makes"])))
+    if f.get("excluded_makes"):
+        parts.append(_("Not {names}", names=_make_names(f["excluded_makes"])))
     if f.get("required_os"):
         parts.append("OS: " + ", ".join(f["required_os"]))
     if f.get("excluded_keywords"):
@@ -389,6 +408,8 @@ COMPONENT_LABELS = {
     "distance": "Distance",
     "screen": "Screen",
     "battery": "Battery",
+    "size": "Size",
+    "make": "Make",
 }
 
 

@@ -620,6 +620,32 @@ details > summary.meta { cursor: pointer; margin-top: 3px; }
 .add-form .checkbox-inline { padding-bottom: 6px; }
 .add-form .row-actions { margin-left: auto; }
 
+/* What the answers find, renewed after each */
+.choose-results { transition: opacity 0.15s; scroll-margin-top: 90px; }
+.choose-results[aria-busy="true"] { opacity: 0.55; }
+.examples { margin: 0; padding: 0; list-style: none; }
+.examples li {
+  display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; gap: 10px; padding: 10px 12px;
+  border-bottom: 1px solid var(--border); font-size: 13px;
+}
+.examples li:last-child { border-bottom: 0; }
+.examples .score { align-self: start; }
+.like-this { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; font-size: 12px; color: var(--text-muted); }
+.loosen, .unsaid { border-top: 1px solid var(--border); font-size: 13px; }
+.loosen p { margin: 0 0 4px; }
+.loosen ul, .unsaid ul { margin: 4px 0 0; padding-left: 18px; }
+.loosen li, .unsaid li { padding: 3px 0; }
+.unsaid summary, .suggestion details > summary, .survey-more > summary { cursor: pointer; }
+.least th { width: 130px; }
+.least select { max-width: 100%; }
+.least td .checkbox-inline { margin-left: 10px; font-size: 12px; }
+.survey-more { margin-bottom: 14px; border: 1px solid var(--border); border-radius: var(--radius); }
+.survey-more > summary { padding: 9px 12px; font-size: 13px; font-weight: 600; }
+.pick-group + .pick-group { margin-top: 12px; }
+.pick-group strong { font-size: 13px; }
+.picks { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 4px 0; }
+.picks .checkbox-inline, .must { min-height: 28px; }
+
 /* Two-column layout of spec sheets (settings) */
 .sheet-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 16px; }
 

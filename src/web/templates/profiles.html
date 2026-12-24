@@ -25,7 +25,10 @@
                   title="{{ _('Click to turn off: checks stop scoring deals for it') if p.active else _('Click to turn on: checks score deals for it') }}"
                   aria-label="{{ _('Active. Turn {name} off', name=p.name) if p.active else _('Inactive. Turn {name} on', name=p.name) }}">{{ _('Active') if p.active else _('Inactive') }}</button>
         </form>
-        <a href="/settings/profiles/{{ p.name|urlencode }}/edit" class="btn btn-ghost btn-sm">{{ _("Edit") }}</a>
+        {% if p.answers %}
+        <a href="/profiles/choose?{{ p.answers }}&amp;{{ {'profile': p.name}|urlencode }}" class="btn btn-ghost btn-sm">{{ _("Change my answers") }}</a>
+        {% endif %}
+        <a href="/settings/profiles/{{ p.name|urlencode }}/edit" class="btn btn-ghost btn-sm">{{ _("All settings") if p.answers else _("Edit") }}</a>
       </div>
     </div>
     {% if p.description %}<div class="panel-body meta" style="border-bottom:1px solid var(--border)">{{ p.description }}</div>{% endif %}
@@ -37,6 +40,7 @@
           {% set parts = filter_summary(p.filters) %}
           {% if parts %}<div class="chips">{% for x in parts %}<span class="chip">{{ x }}</span>{% endfor %}</div>{% else %}<span class="muted">{{ _("No filters") }}</span>{% endif %}
         </td></tr>
+        {% if p.preferred %}<tr><th>{{ _("Liked better") }}</th><td>{{ p.preferred }}</td></tr>{% endif %}
       </tbody>
     </table>
     <table class="data-table breakdown" style="border-top:1px solid var(--border)">

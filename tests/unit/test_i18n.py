@@ -18,9 +18,10 @@ from pydantic import ValidationError
 from src.config import WEEKDAYS, AppConfig, load_config
 from src.services import digest, model_inference
 from src.services.catalog_check import CATALOG_NAMES
-from src.services.profile_builder import NEEDS, USES, Answers, build
+from src.services.profile_builder import LIMITS, NEEDS, SIZES, USES, Answers, build
 from src.services.profile_builder import STEPS as HELPER_STEPS
 from src.services.profile_presets import PRESETS, make_profile
+from src.services.profile_preview import _UNSAID
 from src.services.run_progress import STEPS
 from src.services.scoring_engine import ScoringEngine
 from src.utils import i18n
@@ -31,6 +32,7 @@ from src.utils.serbian import PLURALS, STORED, TEXTS
 from src.web.app import SCRIPT_TEXTS, TEMPLATES_DIR, create_app
 from src.web.catalog import AGES, CONDITIONS, GRAPHICS, RAM_BUCKETS
 from src.web.presenters import COMPONENT_LABELS, MODE_LABELS, score_notes
+from src.web.routes.profile_picker import CHANGES
 
 from tests.unit.test_notification_service import make_candidate
 from tests.unit.test_web import PROFILE, app, config, storage  # noqa: F401 — fixtures
@@ -88,7 +90,8 @@ def test_every_label_from_a_table_has_its_serbian():
         *SCRIPT_TEXTS, *COMPONENT_LABELS.values(), *MODE_LABELS.values(), "Starting",
         *(label for _key, label in (*STEPS, *RAM_BUCKETS, *GRAPHICS, *CONDITIONS, *AGES)),
         *(text for u in USES for text in (u.label, u.hint, u.name, *(k.label for k in u.kinds))),
-        *(label for _key, label in NEEDS), *(label for _key, label, _weight in HELPER_STEPS),
+        *(label for _key, label in (*NEEDS, *SIZES)), *(limit.label for limit in LIMITS),
+        *CHANGES.values(), *_UNSAID.values(), *(label for _key, label, _weight in HELPER_STEPS),
         *(text for p in PRESETS for text in (p.name, p.summary)),
         *(day.capitalize() for day in WEEKDAYS),
         *(f"{datetime(2026, month, 1):%B}" for month in range(1, 13)),
@@ -306,6 +309,7 @@ PAGES = [
     "/", "/deals", "/deals?confident=1&min_score=99", "/deals?ram=12-16&age=7&price_min=100&storage_min=256",
     "/deals/olx_ba/L1", "/deals/olx_ba/L2", "/deals/olx_ba/none", "/deals/compare?id=olx_ba/L1&id=olx_ba/L2",
     "/deals/compare", "/profiles", "/profiles/choose", "/profiles/choose?use=gaming&use=office&budget=1500&cheapest=on",
+    "/profiles/choose?use=gaming&budget=1500&present_cpu=i7-8750h&size=small&make=hp&was=use%3Dany%26budget%3D500",
     "/profiles/choose?use=&budget=x", "/profiles/premade", "/logs", "/settings", "/settings/general",
     "/settings/profiles", "/settings/profiles/new", f"/settings/profiles/{PROFILE}/edit",
 ]

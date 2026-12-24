@@ -33,6 +33,7 @@ from fastapi.templating import Jinja2Templates
 from src.utils import i18n
 from src.utils.formatters import format_price
 from src.web.deal_queries import humanize_age, storage_size
+from src.web.kept_market import KeptMarket
 from src.web.presenters import (
     MODE_LABELS,
     component_label,
@@ -123,6 +124,7 @@ def create_app(
     app.state.config_path = config_path
     app.state.scheduler = scheduler
     app.state.format_price = format_price
+    app.state.market = KeptMarket()
 
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
     app.state.templates = Jinja2Templates(directory=str(TEMPLATES_DIR))

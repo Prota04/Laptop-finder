@@ -1,0 +1,146 @@
+{# What the answers of "Help me choose" find, and the profile they make. The
+   page's script replaces this whole part after every answer. #}
+{% if errors %}
+<div class="banner banner-err" role="alert">
+  <span class="icon" aria-hidden="true">!</span>
+  <div><strong>{{ _("Please check your answers.") }}</strong>
+    <ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul>
+  </div>
+</div>
+{% elif profile %}
+{% if undo_url and changed %}
+<div class="banner banner-ok" role="status"><span class="icon" aria-hidden="true">✓</span>
+  <div>{{ _("Changed: {what}.", what=changed) }} <a href="{{ undo_url }}">{{ _("Undo") }}</a></div></div>
+{% endif %}
+<section class="panel suggestion best" aria-labelledby="your-profile" data-usual="{{ usual }}">
+  <div class="panel-head">
+    <h2 id="your-profile"><span id="fit-text">{{ plural(preview.fits, '{n} ad fits now', '{n} ads fit now') if preview else _("Your profile") }}</span></h2>
+    {% if place %}<span class="meta">{{ place }}</span>{% endif %}
+  </div>
+  {% if not preview %}
+  <div class="panel-body meta">{{ _("The ads could not be read, but you can add the profile.") }}</div>
+  {% endif %}
+
+  {% if best %}
+  <ol class="examples">
+    {% for ad in best %}
+    <li>
+      <span class="score">{{ '%.0f'|format(ad.score) }}</span>
+      <div>
+        <a href="/deals/{{ ad.listing.source }}/{{ ad.listing.listing_id }}" class="clamp-2">{{ ad.listing.title }}</a>
+        <div class="meta">{{ ad.facts|join(' · ') }}</div>
+        {% if ad.changes %}
+        <div class="like-this">{{ _("Like this one, but…") }}
+          {% for label, finds, url in ad.changes %}<a href="{{ url }}" class="chip">{{ label }}{% if finds is not none %} <span class="meta">({{ finds }})</span>{% endif %}</a>{% endfor %}
+        </div>
+        {% endif %}
+      </div>
+      <strong class="num">{{ format_price(ad.listing.price_bam, 'BAM') }}</strong>
+    </li>
+    {% endfor %}
+  </ol>
+  {% endif %}
+
+  {% if preview and preview.fits < few_ads %}
+  <div class="panel-body loosen">
+    {% if loosened %}
+    <p><strong>{{ _("Few ads fit. Asking for a little less brings:") }}</strong></p>
+    <ul>
+      {% for text, more, url in loosened %}
+      <li><a href="{{ url }}">{{ text }}</a> <span class="meta">{{ plural(more, '+{n} ad', '+{n} ads') }}</span></li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p>{{ _("Few ads fit, and no single change brings more. Try a higher budget with fewer conditions.") }}</p>
+    {% endif %}
+  </div>
+  {% endif %}
+
+  {% if preview and preview.unsaid_count %}
+  <details class="panel-body unsaid">
+    <summary class="meta">{{ plural(preview.unsaid_count, '{n} more ad may fit, but leaves something out', '{n} more ads may fit, but leave something out') }}</summary>
+    <ul>
+      {% for ad in preview.unsaid %}
+      <li><a href="/deals/{{ ad.listing.source }}/{{ ad.listing.listing_id }}">{{ ad.listing.title }}</a>
+        <span class="meta">{{ format_price(ad.listing.price_bam, 'BAM') }} · {{ _("doesn't say: {what}", what=ad.missing) }}</span></li>
+      {% endfor %}
+    </ul>
+    {% if preview.unsaid_count > preview.unsaid|length %}<p class="meta">{{ _("These are the likeliest {n}.", n=preview.unsaid|length) }}</p>{% endif %}
+  </details>
+  {% endif %}
+</section>
+
+<section class="panel suggestion" aria-labelledby="least-h">
+  <div class="panel-head"><h2 id="least-h">{{ _("At the least") }}</h2></div>
+  <table class="kv least">
+    <tbody>
+      {% for row in minimums %}
+      <tr>
+        <th scope="row"><label for="{{ row.name }}">{{ _(row.label) }}</label></th>
+        <td><select name="{{ row.name }}" id="{{ row.name }}" form="profile-helper">
+            {% for value, text, chosen in row.options %}<option value="{{ value }}"{% if chosen %} selected{% endif %}>{{ text }}</option>{% endfor %}
+          </select>
+          {% if row.why %}<div class="meta">{{ _("because {why}", why=row.why) }}</div>{% endif %}</td>
+      </tr>
+      {% endfor %}
+      <tr>
+        <th scope="row">{{ _("Kind of drive") }}</th>
+        <td>{{ _("Any") if answers.any_drive else "SSD" }}
+          <label class="checkbox-inline"><input type="checkbox" name="any_drive" form="profile-helper"{% if answers.any_drive %} checked{% endif %}> {{ _("a hard disk will do") }}</label>
+          {% if not answers.any_drive %}<div class="meta">{{ _("because a hard disk makes any laptop slow") }}</div>{% endif %}</td>
+      </tr>
+      {% if left_out_makes %}
+      <tr>
+        <th scope="row">{{ _("Make") }}</th>
+        <td>{{ _("Not {names}", names=left_out_makes) }}
+          <div class="meta">{{ _("because few games run on it. Tick it under “Size and make” to see it too.") }}</div></td>
+      </tr>
+      {% endif %}
+    </tbody>
+  </table>
+</section>
+
+<section class="panel suggestion" aria-labelledby="save-h">
+  <div class="panel-head"><h2 id="save-h">{{ _("Save it as a profile") }}</h2></div>
+  <div class="panel-body">
+    <p class="meta">{{ _("Checks then look for such laptops, and tell you about good ones.") }}</p>
+    <details>
+      <summary class="meta">{{ _("How it scores the ads") }}</summary>
+      <table class="kv">
+        <tbody>
+          <tr><th>{{ _("Best deal means") }}</th><td>{{ _(mode_labels.get(profile.mode, profile.mode)) }}</td></tr>
+          <tr><th>{{ _("Must have") }}</th><td><div class="chips">{% for x in filter_summary(profile.filters) %}<span class="chip">{{ x }}</span>{% endfor %}</div></td></tr>
+          <tr><th>{{ _("Weights") }}</th><td class="meta">{% for label, share in weight_shares(weights) %}{{ label }} <span class="num">{{ '%.0f'|format(share) }}%</span>{% if not loop.last %} · {% endif %}{% endfor %}</td></tr>
+        </tbody>
+      </table>
+    </details>
+  </div>
+  <form method="post" action="/profiles/choose/add" class="add-form">
+    {% for field, value in answers.fields() %}
+    <input type="hidden" name="{{ field }}" value="{{ value }}">
+    {% endfor %}
+    <label class="name-field">
+      <span class="micro">{{ _("Save as") }}</span>
+      <input type="text" name="name" value="{{ name }}" required>
+    </label>
+    {% if active_names and not editing %}
+    <label class="checkbox-inline" title="{{ _('Now on: {names}', names=active_names|join(', ')) }}">
+      <input type="checkbox" name="pause_others"> {{ _('Turn off my other profiles ({n} on)', n=active_names|length) }}
+    </label>
+    {% endif %}
+    <div class="row-actions">
+      {% if editing %}
+      <button type="submit" name="as_new" value="on" class="btn btn-secondary btn-sm">{{ _("Add as a new one") }}</button>
+      <button type="submit" class="btn btn-sm btn-primary">{{ _("Save changes") }}</button>
+      {% else %}
+      <a href="/settings/profiles/new?{{ answers.query() }}" class="btn btn-secondary btn-sm">{{ _("All settings") }}</a>
+      <button type="submit" class="btn btn-sm btn-primary">{{ _("Add and turn on") }}</button>
+      {% endif %}
+    </div>
+  </form>
+</section>
+{% else %}
+<div class="empty">
+  {{ _("Say what it is for and what you would pay, and the ads that fit show here.") }} {{ _("Or") }} <a href="/profiles/premade">{{ _("browse all premade profiles") }}</a>.
+</div>
+{% endif %}

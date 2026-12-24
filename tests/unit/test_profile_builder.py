@@ -8,7 +8,24 @@ import pytest
 from starlette.datastructures import QueryParams
 
 from src.config import WEIGHT_COMPONENTS
-from src.services.profile_builder import NEEDS, STEPS, USES, Answers, build, read_answers, starting_step
+from src.services.hardware_benchmarks import benchmark_score
+from src.services.profile_builder import (
+    LIMITS,
+    NEEDS,
+    STEPS,
+    USES,
+    Answers,
+    answers_like,
+    build,
+    changes_like,
+    differences,
+    minimums,
+    read_answers,
+    starting_step,
+)
+from src.services.spec_normalizer import normalize_cpu, normalize_gpu
+
+from tests.unit.test_scoring_engine import make_listing
 
 
 def read(query: str) -> Answers:
@@ -117,3 +134,130 @@ def test_answers_survive_a_round_trip():
     again = read(answers.query())
     assert again.fields() == answers.fields()
     assert build(again) == build(answers)
+
+
+# --------------------------------------------------------------------------- #
+# The minimums, size and make
+# --------------------------------------------------------------------------- #
+
+
+def least(answers: Answers) -> dict[str, tuple[str, str]]:
+    return {m.limit.key: (m.text, m.why) for m in minimums(answers)}
+
+
+def test_each_minimum_says_which_answer_it_comes_from():
+    row = least(read("use=everyday&use=programming&budget=900"))
+    assert row["ram_min_gb"] == ("16 GB", "you ticked: Programming (Big projects, containers, many tools)")
+    assert row["gpu_min_score"] == ("any", "")
+    both = least(read("use=everyday&use=mac&budget=900"))["ram_min_gb"]
+    assert both == ("8 GB", "you ticked: Studying and everyday use, I want a MacBook")
+
+
+def test_a_minimum_the_visitor_sets_replaces_the_uses_own():
+    answers = read("use=programming&budget=900&limit_storage_min_gb=256&limit_cpu_min_score=any")
+    assert least(answers)["storage_min_gb"] == ("256 GB", "you set it")
+    f = build(answers).filters
+    assert (f.ram_min_gb, f.storage_min_gb, f.cpu_min_score) == (16, 256, None)
+    assert read("use=any&budget=900&limit_ram_min_gb=lots&limit_gpu_min_score=900").limits == {}
+
+
+def test_at_least_as_fast_as_the_present_laptop():
+    answers = read("use=everyday&budget=900&present_cpu=i7 8750h")
+    text, why = least(answers)["cpu_min_score"]
+    assert why == "your present laptop has the Intel Core i7-8750H"
+    assert 30 < build(answers).filters.cpu_min_score < 40
+    # a slower one does not lower what the use needs
+    assert build(read("use=creative&budget=900&present_cpu=i5-5300u")).filters.cpu_min_score == 32
+    assert "is not a processor we know" in problems("use=any&budget=900&present_cpu=i5")[0]
+
+
+def test_hardware_steps_are_a_little_under_the_part_they_name():
+    for key, kind in (("cpu_min_score", "cpu"), ("gpu_min_score", "gpu")):
+        limit = next(x for x in LIMITS if x.key == key)
+        assert [v for v, _ in limit.choices] == sorted(v for v, _ in limit.choices)
+        for value, name in limit.choices:
+            normalize = normalize_cpu if kind == "cpu" else normalize_gpu
+            score = benchmark_score(kind, normalize(name).canonical).score
+            assert value <= score <= value * 1.2 + 1, name
+
+
+def test_size_and_make_are_nice_to_have_or_a_must():
+    liked = build(read("use=any&budget=900&size=small&make=lenovo&make=dell"))
+    assert liked.filters.sizes is None and liked.filters.makes is None
+    assert liked.preferred_sizes == ["small"] and liked.preferred_makes == ["lenovo", "dell"]
+    assert liked.weights["size"] == pytest.approx(liked.weights["ram"])
+    must = build(read("use=any&budget=900&size=small&size_must=on&make=lenovo&make_must=on"))
+    assert must.filters.sizes == ["small"] and must.filters.makes == ["lenovo"]
+    assert must.preferred_sizes is None and not {"size", "make"} & set(must.weights)
+    # "show no others" with none ticked asks for nothing
+    assert build(read("use=any&budget=900&size_must=on")).filters.sizes is None
+
+
+def test_a_use_leaves_out_the_makes_it_is_not_for():
+    assert build(read("use=gaming&budget=900")).filters.excluded_makes == ["apple"]
+    for asked in ("use=gaming&make=apple", "use=gaming&use=mac", "use=office", "use=gaming&make=hp&make_must=on"):
+        assert build(read(f"{asked}&budget=900")).filters.excluded_makes is None, asked
+
+
+EVERY_ANSWER = (
+    "use=office&use=gaming&kind_gaming=light&step_screen=little&budget=1500&cheapest=on&price_min=200"
+    "&max_age_days=30&limit_ram_min_gb=32&limit_gpu_min_score=any&any_drive=on&present_cpu=i5-8250u"
+    "&size=small&size=medium&size_must=on&make=lenovo&make_must=on&profile=My profile"
+)
+
+
+def test_a_profile_keeps_the_answers_it_was_made_from():
+    answers = read(EVERY_ANSWER)
+    again = read(answers.query())
+    assert again.query() == answers.query() and build(again) == build(answers)
+    kept = read(build(answers).answers)
+    assert kept.profile == "" and build(kept) == build(answers)
+
+
+def test_what_changed_is_said_in_a_few_words():
+    before = read("use=programming&budget=900&max_age_days=5&price_min=100")
+    after = read("use=programming&budget=1000&limit_storage_min_gb=256&size=small&size_must=on&make=hp"
+                 "&step_screen=lot&any_drive=on")
+    assert differences(before, before) == []
+    assert differences(before, after) == [
+        "Up to 1000 BAM", "Drive: 256 GB", "Only Up to 14″", "HP", "Any drive, also a hard disk",
+        "No lowest price", "Older ads too", "A good screen: a lot",
+    ]
+
+
+# --------------------------------------------------------------------------- #
+# From an ad
+# --------------------------------------------------------------------------- #
+
+
+def ad(price=700.0, inches=15.6, title="HP 250 G8", drive="SSD"):
+    listing = make_listing(title=title, price_bam=price, storage_type=drive, storage_gb=500)
+    specs = listing.parsed_specs.model_copy(update={"screen_size_inches": inches})
+    return listing.model_copy(update={"parsed_specs": specs})
+
+
+def test_like_this_one_but():
+    answers = read("use=gaming&budget=900")
+    changes = {}
+    for key, changed in changes_like(answers, ad(), 40.0, 25.0):
+        changes.setdefault(key, []).append(changed)
+    assert list(changes) == ["cheaper", "faster", "graphics", "smaller", "screen"]
+    assert changes["cheaper"][0].budget == 690
+    assert [c.limits for c in changes["faster"]] == [{"cpu_min_score": 45}, {"cpu_min_score": 44}]
+    assert changes["graphics"][0].limits == {"gpu_min_score": 30}
+    assert changes["smaller"][0].sizes == ("small",) and changes["smaller"][0].size_must
+    assert changes["screen"][0].step("screen") == "lot"
+    # nothing to better: small, no known hardware, too cheap, screen already counts a lot
+    assert changes_like(read("use=creative&budget=900"), ad(100, 13.3), None, None) == []
+    assert not [k for k, _ in changes_like(answers, ad(), 99.0, 99.0) if k in ("faster", "graphics")]
+
+
+def test_answers_that_ask_for_laptops_like_an_ads():
+    answers = answers_like(ad(695), 40.0, 25.0)
+    assert (answers.uses, answers.budget, answers.sizes) == (("any",), 700, ("medium",))
+    assert answers.limits == {"ram_min_gb": 16, "storage_min_gb": 512, "cpu_min_score": 36, "gpu_min_score": 22}
+    assert answers_like(ad(695), None, None).limits["cpu_min_score"] is None
+    # such laptops usually cost more than a bargain
+    assert answers_like(ad(695), 40.0, 25.0, usual_price=901.0).budget == 910
+    assert answers_like(ad(695, title="MacBook Air", drive=None), 40.0, 25.0).uses == ("mac",)
+    assert answers_like(ad(None), 40.0, 25.0) is None and answers_like(ad(10), 40.0, 25.0) is None

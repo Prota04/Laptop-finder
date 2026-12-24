@@ -74,15 +74,16 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
-from typing import Any, Mapping, Protocol, Sequence
+from typing import Any, Mapping, NamedTuple, Protocol, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from src.config import ExchangeRatesConfig, LocationConfig, ProfileFilters, SearchProfile
+from src.config import ExchangeRatesConfig, LocationConfig, ProfileFilters, SearchProfile, Size
 from src.models.domain import Listing, ParsedSpecs, ScreenSpecs
 from src.services.condition import condition_points, judged_condition
 from src.services.cpu_age import launch_year
 from src.services.family_cpu import FamilyCpus, names_only_a_family
+from src.services.laptop_models import MAKES, make_of
 from src.services.market_price import MarketPrices, PriceJudgement, Sample
 from src.services.memory_power import graphics_factor, likely_factors, unknown_build
 from src.services.spec_normalizer import ram_generation
@@ -109,10 +110,12 @@ COMPONENT_WEIGHT_KEYS: tuple[str, ...] = (
     "distance",
     "screen",
     "battery",
+    "size",
+    "make",
 )
-#: Parts most ads say nothing about: an unknown one is left out of the score,
+#: Parts many ads say nothing about: an unknown one is left out of the score,
 #: as any missing part is, but costs no confidence.
-EXTRA_COMPONENTS: frozenset[str] = frozenset({"screen", "battery"})
+EXTRA_COMPONENTS: frozenset[str] = frozenset({"screen", "battery", "size", "make"})
 
 #: Sensible defaults when a profile omits components entirely (task §5).
 DEFAULT_WEIGHTS: dict[str, float] = {
@@ -146,6 +149,11 @@ MODES = ("best_value", "cheapest_acceptable", "performance_per_price")
 #: class of drive as 480, 500 or 512 GB, and Windows shows them as 447 to 477:
 #: 447 / 512 = 0.873. The next class down (320, 750 GB) is under 0.75 of it.
 _DRIVE_CLASS = 0.865
+
+#: The drive a newer laptop has when its ad doesn't say. Of 3,300 ads for ones
+#: with a CPU from 2019 on that do say (December 2026), 3 have no SSD, and 97
+#: to 99% have 256 GB or more; only 47 to 81% have 512.
+USUAL_DRIVE_GB, USUAL_DRIVE_SINCE = 256, 2019
 
 #: Confidence penalties (task §3/§4); overridden by app_config.scoring.
 _MISSING_SPEC_PENALTY_DEFAULT = 0.15
@@ -316,6 +324,8 @@ class ExcludedListing(BaseModel):
     reasons: list[str]
     profile_name: str
     mode: str
+    #: The same, by the limit each is about.
+    unmet: tuple[Unmet, ...] = ()
 
 
 class ScoringResult(BaseModel):
@@ -376,6 +386,27 @@ def _listing_effective_eur(listing: Listing) -> float | None:
 # --------------------------------------------------------------------------- #
 
 
+class Unmet(NamedTuple):
+    """A limit of the profile that an ad does not meet."""
+
+    limit: str  # the ProfileFilters field, or "" for what no profile accepts
+    reason: str
+    unsaid: bool = False  # the ad only leaves it open
+
+
+def size_class(inches: float | None) -> Size | None:
+    """Which of :data:`src.config.Size` a screen of ``inches`` is."""
+    if not inches:
+        return None
+    return "small" if inches <= 14.5 else "medium" if inches <= 16.5 else "large"
+
+
+def _has_usual_drive(specs: ParsedSpecs) -> bool:
+    """Whether a laptop whose ad doesn't describe its drive can be taken to have
+    an SSD of :data:`USUAL_DRIVE_GB`, as nearly all do from its CPU's year on."""
+    return (launch_year(specs.cpu.normalized_name) or 0) >= USUAL_DRIVE_SINCE
+
+
 def _apply_mandatory_filters(
     listing: Listing,
     filters: ProfileFilters,
@@ -384,133 +415,132 @@ def _apply_mandatory_filters(
     now: datetime,
     allow_sponsored: bool,
     allow_missing_price: bool,
-) -> list[str]:
-    reasons: list[str] = []
+) -> list[Unmet]:
+    unmet: list[Unmet] = []
     specs = listing.parsed_specs
 
+    def fails(limit: str, reason: str, unsaid: bool = False) -> None:
+        unmet.append(Unmet(limit, reason, unsaid))
+
     if listing.status != "active":
-        reasons.append(f"Listing status is '{listing.status}', not 'active'.")
+        fails("", f"Listing status is '{listing.status}', not 'active'.")
 
     if listing.is_accessory_or_parts:
-        reasons.append("Accessory or spare-parts ad, not a laptop.")
+        fails("", "Accessory or spare-parts ad, not a laptop.")
 
     if listing.is_sponsored and not allow_sponsored:
-        reasons.append("Sponsored listing excluded (profile does not allow promoted ads).")
+        fails("", "Sponsored listing excluded (profile does not allow promoted ads).")
 
     price_eur = _listing_effective_eur(listing)
     if price_eur is None:
         if listing.currency not in _LOCAL_CURRENCIES:
-            reasons.append(
-                f"Cannot normalize price to EUR (currency {listing.currency}); "
-                "FX wiring pending."
-            )
+            fails("", f"Cannot normalize price to EUR (currency {listing.currency}); FX wiring pending.")
         elif not allow_missing_price:
-            reasons.append("Missing price (price-on-request listings excluded by default).")
+            fails("", "Missing price (price-on-request listings excluded by default).")
     else:
         lo, hi = _profile_limits_eur(filters, fx)
         if lo is not None and price_eur < lo:
-            reasons.append(f"Price below minimum budget ({price_eur:.0f} EUR < {lo:.0f} EUR).")
+            fails("price_min", f"Price below minimum budget ({price_eur:.0f} EUR < {lo:.0f} EUR).")
         if hi is not None and price_eur > hi:
-            reasons.append(f"Price above maximum budget ({price_eur:.0f} EUR > {hi:.0f} EUR).")
+            fails("price_max", f"Price above maximum budget ({price_eur:.0f} EUR > {hi:.0f} EUR).")
 
     if filters.ram_min_gb is not None:
         if specs.ram_gb is None:
-            reasons.append(f"RAM unknown; profile requires at least {filters.ram_min_gb} GB.")
+            fails("ram_min_gb", f"RAM unknown; profile requires at least {filters.ram_min_gb} GB.", True)
         elif specs.ram_gb < filters.ram_min_gb:
-            reasons.append(
-                f"RAM below minimum requirement ({specs.ram_gb} GB < {filters.ram_min_gb} GB)."
-            )
+            fails("ram_min_gb", f"RAM below minimum requirement ({specs.ram_gb} GB < {filters.ram_min_gb} GB).")
 
     if filters.storage_min_gb is not None:
-        if specs.storage_gb is None:
-            reasons.append(
-                f"Storage unknown; profile requires at least {filters.storage_min_gb} GB."
-            )
+        if specs.storage_gb is None and filters.storage_min_gb <= USUAL_DRIVE_GB and _has_usual_drive(specs):
+            pass
+        elif specs.storage_gb is None:
+            fails("storage_min_gb", f"Storage unknown; profile requires at least {filters.storage_min_gb} GB.", True)
         elif specs.storage_gb < filters.storage_min_gb * _DRIVE_CLASS:
-            reasons.append(
-                f"Storage below minimum ({specs.storage_gb} GB < {filters.storage_min_gb} GB)."
-            )
+            fails("storage_min_gb", f"Storage below minimum ({specs.storage_gb} GB < {filters.storage_min_gb} GB).")
 
     if filters.storage_type_required in ("SSD", "HDD"):
-        req = filters.storage_type_required
-        stype = specs.storage_type
         # ParsedSpecs.storage_type is Literal["SSD","HDD","hybrid","unknown"];
         # NVMe-class drives normalize to "SSD" upstream, so no "NVMe" member here.
-        if req == "SSD":
-            if stype not in ("SSD", "hybrid"):
-                reasons.append(
-                    f"Storage type does not match required SSD (found {stype or 'unknown'})."
-                )
-        else:  # HDD explicitly required
-            if stype != "HDD":
-                reasons.append(
-                    f"Storage type does not match required HDD (found {stype or 'unknown'})."
-                )
+        req, stype = filters.storage_type_required, specs.storage_type
+        unsaid = stype in (None, "unknown")
+        ssd = stype == "hybrid" or (unsaid and _has_usual_drive(specs))
+        if stype != req and not (req == "SSD" and ssd):
+            fails(
+                "storage_type_required",
+                f"Storage type does not match required {req} (found {stype or 'unknown'}).",
+                unsaid,
+            )
 
     if filters.dedicated_gpu_required:
         gpu = specs.gpu
         dedicated = gpu.is_dedicated if gpu.is_dedicated is not None else (gpu.gpu_type == "dedicated")
         if not dedicated:
-            reasons.append("Dedicated GPU required but listing has none / unknown.")
+            fails("dedicated_gpu_required", "Dedicated GPU required but listing has none / unknown.")
 
     condition = judged_condition(listing)
     if filters.condition_allowed is not None and condition not in filters.condition_allowed:
-        reasons.append(
-            f"Condition '{condition}' not in allowed conditions "
-            f"{sorted(filters.condition_allowed)}."
+        fails(
+            "condition_allowed",
+            f"Condition '{condition}' not in allowed conditions {sorted(filters.condition_allowed)}.",
         )
 
     if filters.exclude_damaged and condition == "damaged":
-        reasons.append("Damaged listing excluded by profile.")
+        fails("exclude_damaged", "Damaged listing excluded by profile.")
 
     if filters.max_listing_age_hours is not None:
-        posted = _aware(listing.posted_at)
+        limit, posted = filters.max_listing_age_hours, _aware(listing.posted_at)
         if posted is None:
-            reasons.append(
-                f"Posting date unknown; profile limits age to {filters.max_listing_age_hours} h."
-            )
+            fails("max_listing_age_hours", f"Posting date unknown; profile limits age to {limit} h.", True)
         else:
             age_h = (now - posted).total_seconds() / 3600.0
-            if age_h > filters.max_listing_age_hours:
-                reasons.append(
-                    f"Listing too old ({age_h:.0f} h > {filters.max_listing_age_hours} h limit)."
-                )
+            if age_h > limit:
+                fails("max_listing_age_hours", f"Listing too old ({age_h:.0f} h > {limit} h limit).")
 
     if filters.excluded_keywords:
         haystack = f"{listing.title} {listing.description or ''}".lower()
         hits = [kw for kw in filters.excluded_keywords if kw.lower() in haystack]
         if hits:
-            reasons.append(f"Excluded keyword(s) present: {', '.join(sorted(hits))}.")
+            fails("excluded_keywords", f"Excluded keyword(s) present: {', '.join(sorted(hits))}.")
 
     if filters.seller_type_allowed and listing.seller_type not in filters.seller_type_allowed:
-        reasons.append(
-            f"Seller type '{listing.seller_type}' not allowed "
-            f"({sorted(filters.seller_type_allowed)})."
+        fails(
+            "seller_type_allowed",
+            f"Seller type '{listing.seller_type}' not allowed ({sorted(filters.seller_type_allowed)}).",
         )
 
     if filters.required_os:
         os_name = (specs.operating_system or "").lower()
         if not any(w in os_name for w in (o.lower() for o in filters.required_os)):
-            reasons.append(f"Required OS not detected (wanted {filters.required_os}).")
+            fails("required_os", f"Required OS not detected (wanted {filters.required_os}).")
 
-    return reasons
+    make = make_of(listing.title)
+    if filters.makes and make is not None and make not in filters.makes:
+        fails("makes", f"Make '{make}' is not among {filters.makes}.")
+    if filters.excluded_makes and make in filters.excluded_makes:
+        fails("excluded_makes", f"Make '{make}' is excluded.")
+
+    # A third of the ads don't give their screen's size, so one that doesn't passes.
+    size = size_class(specs.screen_size_inches)
+    if filters.sizes and size is not None and size not in filters.sizes:
+        fails("sizes", f"Screen size {specs.screen_size_inches:g} inches is not among {filters.sizes}.")
+
+    return unmet
 
 
-def _too_slow(filters: ProfileFilters, components: Mapping[str, float | None]) -> list[str]:
+def _too_slow(filters: ProfileFilters, components: Mapping[str, float | None]) -> list[Unmet]:
     """Why the hardware is under the profile's lowest scores, if it is. As with
     the other minimums, an ad that doesn't say does not meet one."""
-    reasons: list[str] = []
-    for label, least, score in (
-        ("CPU", filters.cpu_min_score, components["cpu_score"]),
-        ("Graphics", filters.gpu_min_score, components["gpu_score"]),
-    ):
+    unmet: list[Unmet] = []
+    for label, part in (("CPU", "cpu"), ("Graphics", "gpu")):
+        limit, score = f"{part}_min_score", components[f"{part}_score"]
+        least = getattr(filters, limit)
         if least is None:
             continue
         if score is None:
-            reasons.append(f"{label} unknown; profile requires a score of at least {least:g}.")
+            unmet.append(Unmet(limit, f"{label} unknown; profile requires a score of at least {least:g}.", True))
         elif score < least:
-            reasons.append(f"{label} score below minimum requirement ({score:g} < {least:g}).")
-    return reasons
+            unmet.append(Unmet(limit, f"{label} score below minimum requirement ({score:g} < {least:g})."))
+    return unmet
 
 
 # --------------------------------------------------------------------------- #
@@ -887,7 +917,7 @@ class ScoringEngine:
 
         for listing in listings:
             yield
-            reasons = _apply_mandatory_filters(
+            unmet = _apply_mandatory_filters(
                 listing,
                 self.profile.filters,
                 self.fx,
@@ -897,16 +927,9 @@ class ScoringEngine:
             )
             outside = self.location.exclusion(listing) if self.location else None
             if outside:
-                reasons.append(outside)
-            if reasons:
-                excluded.append(
-                    ExcludedListing(
-                        listing=listing,
-                        reasons=reasons,
-                        profile_name=self.profile.name,
-                        mode=mode,
-                    )
-                )
+                unmet.append(Unmet("", outside))
+            if unmet:
+                excluded.append(self._excluded(listing, unmet, mode))
                 continue
             eligible.append(listing)
 
@@ -923,17 +946,13 @@ class ScoringEngine:
             gpu_s = components["gpu_score"]
             perf = self._performance_score(cpu_s, gpu_s)
 
-            reasons = _too_slow(self.profile.filters, components)
+            unmet = _too_slow(self.profile.filters, components)
             if mode == "performance_per_price" and (
                 price_eur is None or price_eur <= 0 or perf is None
             ):
-                reasons.append("Cannot rank by performance per price (missing price or hardware scores).")
-            if reasons:
-                excluded.append(
-                    ExcludedListing(
-                        listing=listing, reasons=reasons, profile_name=self.profile.name, mode=mode
-                    )
-                )
+                unmet.append(Unmet("", "Cannot rank by performance per price (missing price or hardware scores)."))
+            if unmet:
+                excluded.append(self._excluded(listing, unmet, mode))
                 continue
 
             final, weighted, conf, why = self._combine(listing, components, price_eur, flags)
@@ -965,6 +984,12 @@ class ScoringEngine:
             mode=mode,
             scored_listings=scored,
             excluded_listings=excluded,
+        )
+
+    def _excluded(self, listing: Listing, unmet: Sequence[Unmet], mode: str) -> ExcludedListing:
+        return ExcludedListing(
+            listing=listing, reasons=[u.reason for u in unmet], profile_name=self.profile.name,
+            mode=mode, unmet=tuple(unmet),
         )
 
     # -- components ------------------------------------------------------------ #
@@ -1017,6 +1042,12 @@ class ScoringEngine:
             "screen": screen_score(specs.screen),
             "battery": battery_score(specs),
         }
+        for part, liked, have in (
+            ("size", self.profile.preferred_sizes, size_class(specs.screen_size_inches)),
+            ("make", self.profile.preferred_makes, make_of(listing.title)),
+        ):
+            if liked:
+                comps[part] = None if have is None else 100.0 if have in liked else 0.0
         flags: dict[str, Any] = {
             "unknown_freshness": fresh_raw is None,
             "cpu_estimated": cpu_penalty,
@@ -1268,6 +1299,18 @@ class ScoringEngine:
                     f"Battery: {specs.battery_wh:g} Wh, about {battery_hours(specs):.0f} hours of light use "
                     f"({battery:.0f}/100)."
                 )
+
+        size, make = specs.screen_size_inches, make_of(listing.title)
+        if comps.get("size") and "size" in self.weights:
+            why.append(f"Its screen's size, {size:g}″, is one the profile prefers.")
+        if comps.get("make") and "make" in self.weights:
+            why.append(f"Its make, {MAKES[make]}, is one the profile prefers.")
+        if self.profile.filters.sizes and not size:
+            why.append("The ad doesn't give the screen's size, which the profile limits.")
+        if self.profile.filters.makes and not make:
+            why.append("The ad doesn't name the make, which the profile limits.")
+        if self.profile.filters.storage_type_required == "SSD" and specs.storage_type in (None, "unknown"):
+            why.append("The ad doesn't say it has an SSD, as nearly all laptops its age do.")
 
         condition = judged_condition(listing)
         if condition == "refurbished" and listing.condition == "new":

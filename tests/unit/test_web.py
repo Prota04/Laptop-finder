@@ -1226,9 +1226,9 @@ async def test_the_helper_makes_a_profile_from_the_answers(editor):
     soup = _soup(r.text)
     result = soup.select_one(".choose-results")
     assert result.select_one('input[name="name"]')["value"] == "Office + Gaming (up to 1500 BAM)"
-    chips = [c.text for c in result.select(".chip")]
+    chips = [c.text for c in result.select(".chips .chip")]
     assert chips == ["Up to 1500 BAM", "RAM ≥ 8 GB", "Storage ≥ 256 GB", "SSD only", "Graphics score ≥ 8",
-                     "Condition: new, used, refurbished, unknown", "Not damaged"]
+                     "Condition: new, used, refurbished, unknown", "Not damaged", "Not Apple"]
     assert "Distance" not in result.text  # no location is set
     assert "Turn off my other profiles (1 on)" in result.text
     # The answers are still there, and show what they were taken to mean.
@@ -1237,6 +1237,169 @@ async def test_the_helper_makes_a_profile_from_the_answers(editor):
     assert form.select_one('[name="kind_gaming"][checked]')["value"] == "light"
     assert form.select_one('[name="step_screen"][checked]')["value"] == "lot"
     assert form.select_one('[name="step_gpu_score"][checked]')["value"] == "lot"
+
+
+@pytest_asyncio.fixture()
+async def stocked(storage, editor):
+    """``editor`` with an ad stored: a ThinkPad T480 for 900 BAM."""
+    _seed(storage)
+    (ad,) = storage.active_listings()
+    storage.upsert_listing(ad.model_copy(update={"price_normalized": 460.16, "total_price_normalized": 460.16}))
+    return editor
+
+
+@pytest.mark.asyncio
+async def test_the_helper_shows_what_the_answers_find(stocked):
+    client, _, _ = stocked
+    soup = _soup((await client.get("/profiles/choose?use=office&budget=1000&size=small")).text)
+    assert soup.select_one("#fit-text").text == "1 ad fits now"
+    (best,) = soup.select(".examples li")
+    assert best.select_one("a")["href"] == "/deals/olx_ba/L1"
+    assert "Intel Core i5-8350U · 16 GB · 512 GB SSD · size not stated · Used · Sarajevo" in best.text
+    assert "900 BAM" in best.text and [a.text.strip() for a in best.select(".chip")] == ["a better screen"]
+    # the least it must have, why, and how to change it, as part of the form
+    row = soup.select_one("#limit_ram_min_gb")
+    assert row["form"] == "profile-helper" and row.select_one("[selected]").text == "8 GB"
+    assert "because you ticked: Office and business work" in row.parent.text
+    assert "8 GB" not in [o.text for o in row.select("option")[1:]]
+
+
+@pytest.mark.asyncio
+async def test_the_results_alone_for_the_pages_script(stocked):
+    client, _, _ = stocked
+    r = await client.get("/profiles/choose/result?use=office&budget=1000")
+    assert r.status_code == 200 and "<html" not in r.text and "1 ad fits now" in r.text
+    r = await client.get("/profiles/choose/result?use=office&budget=1000&present_cpu=abc")
+    assert r.status_code == 422 and "is not a processor we know" in r.text and "<html" not in r.text
+
+
+@pytest.mark.asyncio
+async def test_asking_for_less_when_few_ads_fit_and_undoing_it(stocked):
+    client, _, _ = stocked
+    soup = _soup((await client.get("/profiles/choose?use=office&budget=820")).text)
+    assert soup.select_one("#fit-text").text == "0 ads fit now"
+    (less,) = soup.select(".loosen li")
+    assert less.text.split() == "Up to 900 BAM +1 ad".split()
+    soup = _soup((await client.get(less.a["href"])).text)
+    assert soup.select_one("#fit-text").text == "1 ad fits now"
+    assert soup.select_one('[name="budget"]')["value"] == "900"
+    changed = soup.select_one("#profile-result .banner")
+    assert "Changed: Up to 900 BAM." in changed.text
+    soup = _soup((await client.get(changed.a["href"])).text)
+    assert soup.select_one('[name="budget"]')["value"] == "820" and not soup.select("#profile-result .banner")
+
+
+@pytest.mark.asyncio
+async def test_an_ad_is_a_start_too(stocked):
+    client, _, _ = stocked
+    page = _soup((await client.get("/deals/olx_ba/L1")).text)
+    links = {a.text: a["href"] for a in page.select('[aria-labelledby="like-h"] a')}
+    assert list(links) == ["as good or better", "cheaper", "faster", "a better screen"]  # its size is unknown
+    soup = _soup((await client.get(links["as good or better"], follow_redirects=True)).text)
+    assert soup.select_one("#fit-text").text == "1 ad fits now"
+    assert soup.select_one("#limit_ram_min_gb [selected]").text == "16 GB"
+    soup = _soup((await client.get(links["cheaper"], follow_redirects=True)).text)
+    assert "Changed: Up to 890 BAM." in soup.select_one("#profile-result .banner").text
+    r = await client.get("/profiles/choose/like/olx_ba/nope", follow_redirects=False)
+    assert r.status_code == 303 and "not%20stored" in r.headers["location"]
+
+
+@pytest.mark.asyncio
+async def test_the_helper_makes_a_profile_even_when_the_ads_cannot_be_read(stocked, monkeypatch):
+    client, app, _ = stocked
+
+    async def broken(storage):
+        raise RuntimeError("disk")
+
+    monkeypatch.setattr(app.state.market, "get", broken)
+    r = await client.get("/profiles/choose", params=CHOSEN)
+    assert r.status_code == 200 and "The ads could not be read" in r.text
+    assert _soup(r.text).select_one(".add-form") is not None
+
+
+@pytest.mark.asyncio
+async def test_the_ads_are_kept_between_answers_until_the_next_check(stocked, storage, monkeypatch):
+    client, app, _ = stocked
+    first = await app.state.market.get(storage)
+    assert await app.state.market.get(storage) is first
+    now = datetime.now(timezone.utc)
+    storage.log_run(RunLogEntry(started_at=now, finished_at=now, status="success"))
+    second = await app.state.market.get(storage)
+    assert second is not first
+    app.state.market._forget()
+    assert await app.state.market.get(storage) is not second
+
+
+def _add_form(html: str) -> dict[str, list[str]]:
+    data: dict[str, list[str]] = {}
+    for field in _soup(html).select(".add-form input:not([type=checkbox])"):
+        data.setdefault(field["name"], []).append(field["value"])
+    return data
+
+
+@pytest.mark.asyncio
+async def test_changing_the_answers_of_a_profile(stocked):
+    client, app, _ = stocked
+    data = _add_form((await client.get("/profiles/choose", params=CHOSEN | {"size": "small"})).text)
+    await client.post("/profiles/choose/add", data=data | {"name": "Mine & yours"})
+    page = _soup((await client.get("/profiles")).text)
+    (link,) = [a["href"] for a in page.select("a") if a.text == "Change my answers"]
+    assert "Liked better" in page.text
+    # The page opens as it was left.
+    r = await client.get(link)
+    soup = _soup(r.text)
+    assert [i["value"] for i in soup.select('#profile-helper [name="use"][checked]')] == ["office", "gaming"]
+    assert soup.select_one('[name="size"][checked]')["value"] == "small"
+    assert "Save changes" in r.text and "Turn off my other profiles" not in r.text
+    # Saved in its place: still off, and with its own alert score.
+    config = app.state.config
+    at = [p.name for p in config.profiles].index("Mine & yours")
+    config.profiles[at] = config.profiles[at].model_copy(update={"active": False, "notify_min_score": 77})
+    data = _add_form(r.text)
+    assert data["name"] == ["Mine & yours"]
+    await client.post("/profiles/choose/add", data=data | {"budget": "800", "name": "Mine"})
+    config = app.state.config
+    assert [p.name for p in config.profiles] == ["Best Value Laptop", "PC/Mac '24", "Mine"]
+    mine = config.get_profile("Mine")
+    assert (mine.filters.price_max, mine.active, mine.notify_min_score) == (800, False, 77)
+    assert "budget=800" in mine.answers and "profile=" not in mine.answers
+    # Or added beside it; and a profile deleted meanwhile is added too.
+    data["profile"] = ["Mine"]
+    await client.post("/profiles/choose/add", data=data | {"as_new": "on", "name": "Mine"})
+    await client.post("/profiles/choose/add", data=data | {"profile": "Gone", "name": "Other"})
+    assert [p.name for p in app.state.config.profiles][2:] == ["Mine", "Mine 2", "Other"]
+
+
+@pytest.mark.asyncio
+async def test_the_answers_go_once_the_form_changes_more_than_they_say(editor):
+    client, app, _ = editor
+    page = (await client.get("/profiles/choose", params=CHOSEN | {"size": "small", "make": "hp"})).text
+    form = _submitted((await client.get(_soup(page).select_one(".add-form a")["href"])).text)
+    assert form["preferred_sizes"] == ["small"] and form["preferred_makes"] == ["HP"]
+    assert form["excluded_makes"] == ["Apple"]
+    await client.post("/settings/profiles/save", data=form | {"is_new": "true", "name": "Kept"})
+    await client.post("/settings/profiles/save", data=form | {"is_new": "true", "name": "Not", "ram_min_gb": "12"})
+    config = app.state.config
+    assert config.get_profile("Kept").answers and config.get_profile("Not").answers is None
+    assert config.get_profile("Kept").preferred_makes == ["hp"]
+    for changes, kept in (({"description": "Words"}, True), ({"weight_ram": "50"}, False)):
+        form = _submitted((await client.get("/settings/profiles/Kept/edit")).text)
+        await client.post("/settings/profiles/save", data=form | changes)
+        assert (app.state.config.get_profile("Kept").answers is not None) == kept
+
+
+@pytest.mark.asyncio
+async def test_sizes_and_makes_in_the_profile_form(editor):
+    client, app, _ = editor
+    form = _submitted((await client.get("/settings/profiles/Best Value Laptop/edit")).text)
+    r = await client.post("/settings/profiles/save", data=form | {"makes": "lenovo, Foo"})
+    assert r.status_code == 422 and "&#39;foo&#39; is not one of HP, Lenovo" in r.text
+    data = form | {"makes": "lenovo, DELL", "excluded_makes": "", "sizes": ["small", "large"]}
+    assert (await client.post("/settings/profiles/save", data=data)).status_code == 303
+    filters = app.state.config.get_profile("Best Value Laptop").filters
+    assert filters.makes == ["lenovo", "dell"] and filters.sizes == ["small", "large"]
+    page = (await client.get("/profiles")).text
+    assert "Screen: Up to 14″, 17″ and up" in page and "Only Lenovo, Dell" in page
 
 
 @pytest.mark.asyncio
