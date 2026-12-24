@@ -25,6 +25,9 @@
 
 <form method="post" action="/settings/profiles/save" class="config-form">
   <input type="hidden" name="is_new" value="{{ 'true' if is_new else 'false' }}">
+  {% if is_new and form_data.get('answers') %}
+  <input type="hidden" name="answers" value="{{ form_data.get('answers') }}">
+  {% endif %}
   {% if not is_new %}
   <input type="hidden" name="original_name" value="{{ original_name|default(form_data.get('name', ''), true) }}">
   {% endif %}
@@ -107,6 +110,16 @@
                value="{{ form_data.get('max_listing_age_hours', '') }}">
       </label>
       <label>
+        {{ _("Lowest CPU Score (0–100)") }}
+        <input type="number" name="cpu_min_score" step="any" min="0" max="100"
+               value="{{ form_data.get('cpu_min_score', '') }}" placeholder="{{ _('e.g. 22 (Core i5-8250U)') }}">
+      </label>
+      <label>
+        {{ _("Lowest Graphics Score (0–100)") }}
+        <input type="number" name="gpu_min_score" step="any" min="0" max="100"
+               value="{{ form_data.get('gpu_min_score', '') }}" placeholder="{{ _('e.g. 32 (GeForce GTX 1650)') }}">
+      </label>
+      <label>
         {{ _("Excluded Keywords") }}
         <input type="text" name="excluded_keywords" value="{{ form_data.get('excluded_keywords', '') }}"
                placeholder="{{ _('Separated by commas') }}">
@@ -155,6 +168,34 @@
         {% endfor %}
       </div>
     </div>
+
+    {% macro size_group(field, label) %}
+    <div class="form-group">
+      <span class="form-label">{{ label }}</span>
+      <div class="checkbox-group">
+        {% for key, text in size_choices %}
+        <label class="checkbox-inline">
+          <input type="checkbox" name="{{ field }}" value="{{ key }}"
+                 {{ 'checked' if key in (form_data.get(field) or []) else '' }}>
+          {{ _(text) }}
+        </label>
+        {% endfor %}
+      </div>
+    </div>
+    {% endmacro %}
+    {{ size_group('sizes', _("Screen sizes allowed (none ticked: all)")) }}
+    <div class="form-grid" style="margin-top:12px">
+      <label>
+        {{ _("Only These Makes") }}
+        <input type="text" name="makes" value="{{ form_data.get('makes', '') }}"
+               placeholder="{{ _('e.g. Lenovo, Dell') }}">
+      </label>
+      <label>
+        {{ _("Without These Makes") }}
+        <input type="text" name="excluded_makes" value="{{ form_data.get('excluded_makes', '') }}"
+               placeholder="{{ _('Separated by commas') }}">
+      </label>
+    </div>
     </div>
   </fieldset>
 
@@ -174,6 +215,15 @@
                data-weight-key="{{ wk }}">
       </label>
       {% endfor %}
+    </div>
+    <p class="muted" style="margin-top:12px">{{ _("The Size and Make weights go to these:") }}</p>
+    {{ size_group('preferred_sizes', _("Sizes liked better")) }}
+    <div class="form-grid" style="margin-top:12px">
+      <label>
+        {{ _("Makes Liked Better") }}
+        <input type="text" name="preferred_makes" value="{{ form_data.get('preferred_makes', '') }}"
+               placeholder="{{ _('e.g. Lenovo, Dell') }}">
+      </label>
     </div>
     </div>
   </fieldset>

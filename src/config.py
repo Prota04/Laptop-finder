@@ -47,8 +47,12 @@ WEIGHT_COMPONENTS = frozenset(
         "distance",
         "screen",
         "battery",
+        "size",
+        "make",
     }
 )
+#: How big a laptop is, by its screen: up to 14.5 inches, up to 16.5, and above.
+Size = Literal["small", "medium", "large"]
 
 
 #: Weight names of configs from before the NanoReview lookups were removed.
@@ -287,12 +291,19 @@ class ProfileFilters(BaseModel):
     storage_min_gb: int | None = Field(default=None, ge=1)
     storage_type_required: Literal["SSD", "HDD", "any"] | None = None
     dedicated_gpu_required: bool | None = None
+    #: The lowest CPU and graphics score (0-100, as each ad's page shows them).
+    cpu_min_score: float | None = Field(default=None, ge=0, le=100)
+    gpu_min_score: float | None = Field(default=None, ge=0, le=100)
     condition_allowed: list[Condition] | None = None
     exclude_damaged: bool | None = None
     max_listing_age_hours: int | None = Field(default=None, ge=1)
     required_os: list[str] | None = None
     excluded_keywords: list[str] | None = None
     seller_type_allowed: list[Literal["private", "business"]] | None = None
+    #: Screen sizes and makers ("lenovo") to keep to. Ads that don't say pass.
+    sizes: list[Size] | None = None
+    makes: list[str] | None = None
+    excluded_makes: list[str] | None = None
 
     @model_validator(mode="after")
     def _check_price_range(self) -> "ProfileFilters":
@@ -326,6 +337,12 @@ class SearchProfile(BaseModel):
     #: What "best deal" means for this profile (PRD §7).
     mode: Literal["best_value", "cheapest_acceptable", "performance_per_price"] = "best_value"
     notify_min_score: float | None = Field(default=None, ge=0, le=100)
+    #: What the "size" and "make" weights reward: the ones liked better.
+    preferred_sizes: list[Size] | None = None
+    preferred_makes: list[str] | None = None
+    #: The "Help me choose" answers this profile was made from, as that page's
+    #: address has them; gone once its filters or weights are changed by hand.
+    answers: str | None = None
 
     @field_validator("weights", mode="before")
     @classmethod

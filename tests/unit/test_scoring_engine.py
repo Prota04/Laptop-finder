@@ -120,6 +120,18 @@ def score(listings, profile=None, provider=None, **kw):
 # --------------------------------------------------------------------------- #
 
 
+def sized_ads() -> list[Listing]:
+    out = []
+    for name, title, inches in (
+        ("small", "HP EliteBook 840", 14.0), ("medium", "Dell Latitude 5520", 15.6),
+        ("large", "Fujitsu Lifebook", 17.3), ("unsaid", "Laptop na prodaju", None),
+    ):
+        ad = make_listing(name, title)
+        specs = ad.parsed_specs.model_copy(update={"screen_size_inches": inches})
+        out.append(ad.model_copy(update={"parsed_specs": specs}))
+    return out
+
+
 class TestMandatoryFilters:
     def test_price_above_max_excluded(self) -> None:
         profile = make_profile(filters=ProfileFilters(price_min=300, price_max=900))
@@ -235,6 +247,87 @@ class TestMandatoryFilters:
         res = score([listing])
         assert res.excluded_count == 1
         assert any("Accessory" in r for r in res.excluded_listings[0].reasons)
+
+    @pytest.mark.parametrize(
+        ("least", "kept"),
+        [
+            ({"cpu_min_score": 40}, {"both", "cpu"}),  # exactly 40 is enough
+            ({"cpu_min_score": 40.5}, set()),
+            ({"gpu_min_score": 20}, {"both"}),
+            ({"cpu_min_score": 10, "gpu_min_score": 20}, {"both"}),
+        ],
+    )
+    def test_lowest_hardware_scores(self, least, kept) -> None:
+        """An ad that names no graphics, or none we know, doesn't meet a minimum for them."""
+        provider = FakeProvider({"intel core i5-8250u": 40.0}, {"nvidia geforce gtx 1650": 31.6, "weak": 6.0})
+        ads = [
+            make_listing("both", gpu_name="NVIDIA GeForce GTX 1650"),
+            make_listing("cpu", gpu_name="Weak"),
+            make_listing("neither", cpu_name="Never Heard Of", gpu_name=None),
+        ]
+        res = score(ads, make_profile(filters=ProfileFilters(**least)), provider)
+        assert {s.listing.listing_id for s in res.scored_listings} == kept
+        assert all(x.reasons for x in res.excluded_listings) and res.excluded_count == 3 - len(kept)
+
+    def test_why_hardware_is_too_slow(self) -> None:
+        provider = FakeProvider({"intel core i5-8250u": 21.7})
+        filters = ProfileFilters(cpu_min_score=32, gpu_min_score=20)
+        res = score([make_listing()], make_profile(filters=filters), provider)
+        assert res.excluded_listings[0].reasons == [
+            "CPU score below minimum requirement (21.7 < 32).",
+            "Graphics unknown; profile requires a score of at least 20.",
+        ]
+
+    def test_each_reason_names_its_limit(self) -> None:
+        provider = FakeProvider({"intel core i5-8250u": 21.7})
+        filters = ProfileFilters(price_max=600, ram_min_gb=32, storage_min_gb=256, storage_type_required="SSD")
+        ad = make_listing(price_bam=700, storage_gb=None, storage_type=None)
+        (excluded,) = score([ad], make_profile(filters=filters), provider).excluded_listings
+        assert [(u.limit, u.unsaid) for u in excluded.unmet] == [
+            ("price_max", False), ("ram_min_gb", False), ("storage_min_gb", True), ("storage_type_required", True),
+        ]
+        assert [u.reason for u in excluded.unmet] == excluded.reasons
+        slow = score([make_listing()], make_profile(filters=ProfileFilters(gpu_min_score=20)), provider)
+        assert [(u.limit, u.unsaid) for u in slow.excluded_listings[0].unmet] == [("gpu_min_score", True)]
+
+    @pytest.mark.parametrize(
+        ("cpu", "drive", "least", "kept"),
+        [
+            ("Intel Core i5-1135G7", (None, None), 256, True),
+            ("Intel Core i5-1135G7", (None, "unknown"), 256, True),
+            ("Intel Core i5-1135G7", (None, None), 512, False),  # a fifth have less
+            ("Intel Core i5-1135G7", (128, "SSD"), 256, False),
+            ("Intel Core i5-1135G7", (512, "HDD"), 256, False),
+            ("Intel Core i5-5300U", (None, None), 256, False),  # may well have a hard disk
+            (None, (None, None), 256, False),
+        ],
+    )
+    def test_a_newer_laptop_has_an_ssd_unless_its_ad_says_otherwise(self, cpu, drive, least, kept) -> None:
+        filters = ProfileFilters(storage_min_gb=least, storage_type_required="SSD")
+        ad = make_listing(cpu_name=cpu, storage_gb=drive[0], storage_type=drive[1])
+        res = score([ad], make_profile(filters=filters))
+        assert res.scored_count == int(kept)
+        if kept:
+            assert "The ad doesn't say it has an SSD, as nearly all laptops its age do." in res.scored_listings[0].reasons
+
+    @pytest.mark.parametrize(
+        ("filters", "kept"),
+        [
+            ({"sizes": ["small"]}, {"small", "unsaid"}),
+            ({"sizes": ["small", "medium"]}, {"small", "medium", "unsaid"}),
+            ({"makes": ["hp"]}, {"small", "unsaid"}),
+            ({"makes": ["fujitsu"]}, {"large", "unsaid"}),
+            ({"excluded_makes": ["hp"]}, {"medium", "large", "unsaid"}),
+        ],
+    )
+    def test_size_and_make(self, filters, kept) -> None:
+        """An ad that doesn't say stays in."""
+        res = score(sized_ads(), make_profile(filters=ProfileFilters(**filters)))
+        assert {s.listing.listing_id for s in res.scored_listings} == kept
+        assert all(len(x.reasons) == 1 for x in res.excluded_listings)
+        unsaid = next(s for s in res.scored_listings if s.listing.listing_id == "unsaid")
+        noted = any("which the profile limits" in reason for reason in unsaid.reasons)
+        assert noted == ("excluded_makes" not in filters)
 
     def test_inactive_status_excluded(self) -> None:
         res = score([make_listing("X", status="sold")])
@@ -680,6 +773,28 @@ def with_extras(listing: Listing, screen: ScreenSpecs | None = None, battery_wh:
                 **specs) -> Listing:
     return listing.model_copy(update={"parsed_specs": listing.parsed_specs.model_copy(
         update={"screen": screen, "battery_wh": battery_wh, **specs})})
+
+
+class TestPreferredSizeAndMake:
+    WEIGHTS = {"ram": 50, "size": 25, "make": 25}
+
+    def scored(self, **preferred):
+        profile = make_profile(weights=self.WEIGHTS).model_copy(update=preferred)
+        return {s.listing.listing_id: s for s in score(sized_ads(), profile).scored_listings}
+
+    def test_what_is_liked_better_scores_higher(self) -> None:
+        ads = self.scored(preferred_sizes=["small", "medium"], preferred_makes=["dell"])
+        assert ads["medium"].final_score > ads["small"].final_score > ads["large"].final_score
+        assert ads["medium"].component_scores["size"] == 100 and ads["large"].component_scores["size"] == 0
+        assert "Its screen's size, 15.6″, is one the profile prefers." in ads["medium"].reasons
+        assert "Its make, Dell, is one the profile prefers." in ads["medium"].reasons
+        assert not any("prefers" in reason for reason in ads["large"].reasons)
+
+    def test_an_ad_that_does_not_say_loses_neither_points_nor_confidence(self) -> None:
+        ad = self.scored(preferred_sizes=["small"], preferred_makes=["dell"])["unsaid"]
+        assert ad.component_scores["size"] is None and ad.component_scores["make"] is None
+        plain = self.scored()["unsaid"]
+        assert (ad.final_score, ad.confidence) == (plain.final_score, plain.confidence)
 
 
 class TestScreenAndBattery:

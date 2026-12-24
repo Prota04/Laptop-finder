@@ -444,6 +444,22 @@ A drive of the same class meets `storage_min_gb`: 480 and 500 GB count for a
 minimum of 512, 240 and 250 GB for 256. Makers sell the same drives under all
 these sizes, and Windows shows them smaller still.
 
+An ad that says nothing about its drive counts as having an SSD of 256 GB when its
+CPU came out in 2019 or later. Of 3,300 such ads that do say (December 2026), 3
+have no SSD and 97 to 99% have 256 GB or more. A minimum of 512 GB still leaves
+these ads out, as only 47 to 81% have that.
+
+More filters:
+
+| Filter | Keeps |
+|---|---|
+| `cpu_min_score`, `gpu_min_score` | Ads whose CPU or graphics score (0–100, as on each ad's page) is at least this. Unknown hardware doesn't pass. |
+| `sizes` | Screens that are `small` (up to 14.5″), `medium` (up to 16.5″) or `large`. Ads that don't say pass. |
+| `makes`, `excluded_makes` | Only these makers, or all but these (`hp`, `lenovo`, `asus`, `dell`, `acer`, `apple`, `msi`, `fujitsu`, `microsoft`, `toshiba`, `gigabyte`, `casper`, `samsung`). Ads that don't say pass. |
+
+The `size` and `make` weights go to ads that match the profile's
+`preferred_sizes` and `preferred_makes`.
+
 `distance` only counts while a location is set (see below); without one it is
 ignored and the other weights share the 100%.
 `screen` and `battery` can be weighed too; see
@@ -457,26 +473,51 @@ dedicated-GPU required) and **Student Basic** (cheap, RAM/storage-focused).
 You don't have to write a profile yourself. The dashboard's **Profiles** page
 has two more tabs:
 
-- **Help me choose** asks three questions: what the laptop is for, the most
-  you would pay, and what matters most (overall value, the lowest price, or
-  the most power for the money). It suggests a premade profile and two
-  alternatives, each fitted to your answers:
-  - your budget becomes the price ceiling;
-  - the floor drops to half the budget if the profile's own floor is higher;
-  - "lowest price" and "most power" set what a best deal means.
-- **Premade profiles** lists all of them: Best Value Laptop, Student Basic,
+- **Help me choose** makes one from a few answers. Only the use and the budget
+  are needed. Beside the questions it shows, after every answer, how many of the
+  stored ads fit and the best three (see below).
+- **Premade profiles** lists ten ready ones: Best Value Laptop, Student Basic,
   Cheapest Usable, Office & Business, Programming, Gaming Budget, Gaming
   Performance, Photo & Video Editing, Apple MacBook (ads that name macOS or
-  a MacBook) and Most Power for the Money.
+  a MacBook) and Most Power for the Money. None has a lowest price or an age
+  limit.
 
 **Add and turn on** copies a profile into `config.json` as a normal, active
 profile. You can edit it like your own, or open it in the profile editor
 first with **Customize**. If the name is taken, a number is added. Your own
 profiles are never changed, unless you tick "Turn off my other profiles".
-The catalog itself is in `src/services/profile_presets.py`.
+The premade ones are in `src/services/profile_presets.py`.
 
-Battery life, weight and screen quality are not judged yet, so there is no
-travel or display-focused profile.
+How "Help me choose" makes a profile (`src/services/profile_builder.py`):
+
+- **What it is for**: several uses can be ticked, and the most demanding sets the
+  least memory, drive, CPU and graphics score. Some uses ask how demanding they
+  are ("Recent games" or "Older or simple games").
+- **What matters**: eight things, each "a little", "normal" or "a lot", count ¼, 1
+  or 2 in the weights. The ticked uses set where each starts.
+- **Size and make** are nice to have (they raise the score) or a must ("Show no
+  others"). An ad that doesn't say stays in, and its explanation says so.
+- Nothing else hides an ad. A lowest price, an age limit and "at least as fast as
+  my present laptop" are there for those who want them. Gaming leaves out Apple
+  laptops unless Apple is ticked.
+- **At the least** lists each minimum with the answer it comes from, and lets you
+  change it.
+
+What it shows (`src/services/profile_preview.py`), scored just as a check does:
+
+- When under 20 ads fit, **which condition costs the most**, and what asking for
+  less would bring ("Drive: 256 GB instead of 512 GB, +34 ads"). One click does it.
+- Apart, the ads that would fit but **leave something out**, like the drive's size.
+- **"Like this one, but…"** cheaper, faster, smaller or with a better screen, with
+  how many ads that finds and an undo. Every ad's own page has the same under
+  "Find more like this", up to what such laptops usually cost.
+- What the budget usually buys, from the ads at 70 to 100% of it.
+
+A profile keeps its answers, so **Change my answers** opens the page as it was
+left. They go once the filters or weights are changed in the full form ("All
+settings"). The ads are kept in memory for 10 minutes between answers (about
+110 MB with 5,800 ads): the first result takes about a second, the next ones 0.2
+to 0.9.
 
 ### How a listing is scored
 
@@ -858,7 +899,7 @@ reload, since the page's data is from before the check.
 | `/deals/compare?id=source/id&id=…` | **Compare** — two to four listings side by side; the best value in each row is green. |
 | `/deals/{source}/{listing_id}` | **Deal detail** — spec sheet with benchmark bars, each profile's score with its reasons tagged Good / Note / Warning / Error and a points breakdown, a price-history chart (with a table view), listing facts and the source link. Returns 404 for unknown listings. |
 | `/profiles` | Active and inactive search profiles: mode, alert score, filters and each weight's share. |
-| `/profiles/choose` | **Help me choose** — a three-question survey (use, budget, priority) that suggests premade profiles fitted to the answers. Query params: `use`, `budget`, `priority`. |
+| `/profiles/choose` | **Help me choose** — a few questions, with the ads their answers find beside them. The answers are the page's query params: `use` (repeatable), `budget`, and optional ones such as `step_screen=lot` or `limit_ram_min_gb=16`. `/profiles/choose/result` is the results part alone, which the page's script asks for after every answer. `/profiles/choose/like/{source}/{listing_id}` (`?but=cheaper`, `faster`, `smaller`, `screen`) leads to answers that ask for laptops like that ad's. POST `/profiles/choose/add` saves the profile, or changes the one the answers belong to. |
 | `/profiles/premade` | Every premade profile, marked when you already have one by that name. **Add and turn on** (POST `/profiles/premade/add`) copies one into the config; **Customize** opens it in the profile editor (`/settings/profiles/new?preset=…`). |
 | `/logs` | Recent runs with their status (`success`, `partial`, `interrupted`, `failed`, …) and the warnings and errors each one reported. Under them, where the scan of older pages is: the next page of each search, how many the last whole scan had, and when it last started over. **Accuracy** shows how well ads are read and prices predicted (`src/services/accuracy.py`), measured by one check a day: the share of ads whose CPU, graphics, memory and storage are known, how often the title, the characteristics and the description agree, how often the ad agrees with the maker's specs, and the typical miss of the expected price. A share 3 points under the usual value of the last week, or a miss 15% bigger, is marked and the check warns of it. Below are the 20 ads whose price is furthest from the expected one, often ones read wrong. |
 | `/settings` | Summary of sources and notification thresholds. |
@@ -1018,11 +1059,12 @@ there: 7 of 1,318 parts. A change to the parser that misreads one more fails.
 │   └── web/                    # FastAPI dashboard (Module 10)
 │       ├── app.py              # create_app(storage, config) factory
 │       ├── deal_queries.py     # Dashboard SQL
+│       ├── kept_market.py      # The ads kept in memory while "Help me choose" is answered
 │       ├── catalog.py          # Deals filters and their counts
 │       ├── presenters.py       # Status strip, score notes, links, price chart
 │       ├── routes/             # dashboard, deals, profiles, premade profiles, logs, settings, editors, run check
 │       ├── templates/          # Jinja2 pages (base + 8 views + 404, shared macros)
-│       └── static/             # style.css, check-progress.js (the progress bar)
+│       └── static/             # style.css, check-progress.js (the progress bar), profile-helper.js
 └── tests/
     ├── conftest.py
     ├── fakes/                  # Scheduler/notification test doubles

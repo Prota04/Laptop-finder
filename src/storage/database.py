@@ -44,6 +44,10 @@ logger = logging.getLogger(__name__)
 #: be empty: :data:`_ADDED_COLUMNS`.
 SCHEMA_VERSION = 6
 
+#: Points a score must move to count as a change. On 24 December 2026 a check
+#: rewrote 1,702 scores, of which 28 had moved this much.
+SCORE_CHANGE = 1.0
+
 _ADDED_COLUMNS = {"scores": {"score_low": "REAL", "score_high": "REAL"}}
 
 _TABLES_SQL = """
@@ -916,31 +920,40 @@ class Storage:
     def save_score(self, result: ScoreResult, source: str = "olx_ba") -> None:
         """Store a score as the current one for its (listing, profile) pair.
 
-        An unchanged score only has its time refreshed, so the history lists
-        actual changes rather than every run.
+        The history lists real changes: a score that moved less than
+        :data:`SCORE_CHANGE` replaces the current one. Every new ad moves the
+        prices others are compared with, so nearly all scores move a little in
+        every check.
         """
         conn = self._require_conn()
         key = (source, result.listing_id, result.profile_name)
-        components = json.dumps(
-            [c.model_dump() for c in result.components], ensure_ascii=False, default=str
-        )
-        scored_at = result.scored_at.isoformat(timespec="seconds")
+        values = {
+            "final_score": result.final_score,
+            "confidence": result.confidence,
+            "cpu_score": result.cpu_score,
+            "gpu_score": result.gpu_score,
+            "performance_score": result.performance_score,
+            "hardware_data_source": result.hardware_data_source,
+            "explanation": result.explanation,
+            "components_json": json.dumps(
+                [c.model_dump() for c in result.components], ensure_ascii=False, default=str
+            ),
+            "scored_at": result.scored_at.isoformat(timespec="seconds"),
+            "score_low": result.score_low,
+            "score_high": result.score_high,
+        }
         try:
             with self._tx():
                 current = conn.execute(
-                    "SELECT id, final_score, confidence, explanation, components_json, score_low, score_high "
-                    "FROM scores "
+                    "SELECT id, final_score FROM scores "
                     "WHERE source=? AND listing_id=? AND profile_name=? AND is_current=1 "
                     "ORDER BY id DESC LIMIT 1",
                     key,
                 ).fetchone()
-                if current is not None and tuple(current)[1:] == (
-                    result.final_score, result.confidence, result.explanation, components,
-                    result.score_low, result.score_high,
-                ):
+                if current is not None and abs(current["final_score"] - result.final_score) < SCORE_CHANGE:
                     conn.execute(
-                        "UPDATE scores SET scored_at=?, hardware_data_source=? WHERE id=?",
-                        (scored_at, result.hardware_data_source, current["id"]),
+                        f"UPDATE scores SET {', '.join(f'{name}=?' for name in values)} WHERE id=?",
+                        (*values.values(), current["id"]),
                     )
                     return
                 conn.execute(
@@ -949,20 +962,9 @@ class Storage:
                     key,
                 )
                 conn.execute(
-                    """INSERT INTO scores (
-                        source, listing_id, profile_name, final_score, confidence,
-                        cpu_score, gpu_score, performance_score,
-                        hardware_data_source, explanation, components_json, scored_at,
-                        score_low, score_high
-                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                    (
-                        *key, result.final_score,
-                        result.confidence, result.cpu_score,
-                        result.gpu_score, result.performance_score,
-                        result.hardware_data_source,
-                        result.explanation, components, scored_at,
-                        result.score_low, result.score_high,
-                    ),
+                    f"INSERT INTO scores (source, listing_id, profile_name, {', '.join(values)}) "
+                    f"VALUES ({', '.join('?' * (3 + len(values)))})",
+                    (*key, *values.values()),
                 )
         except sqlite3.Error as exc:
             raise StorageError(f"save_score({result.listing_id}) failed: {exc}") from exc

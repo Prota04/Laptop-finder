@@ -15,7 +15,7 @@ from urllib.parse import parse_qsl, quote
 from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse
 from pydantic import ValidationError
-from starlette.datastructures import FormData
+from starlette.datastructures import FormData, QueryParams
 
 from src.config import (
     WEEKDAYS,
@@ -27,7 +27,9 @@ from src.config import (
 )
 from src.services import digest
 from src.services.alert_threshold import MIN_ADS
-from src.services.profile_presets import get_preset, tailored, unique_name
+from src.services.laptop_models import MAKES
+from src.services.profile_builder import SIZES, build, read_answers
+from src.services.profile_presets import get_preset, make_profile, unique_name
 from src.utils import i18n
 from src.utils.i18n import _
 from src.web.presenters import location_picker
@@ -114,6 +116,15 @@ def _parse_words(form: FormData, key: str) -> list[str]:
     return [word.strip() for word in str(form.get(key) or "").split(",") if word.strip()]
 
 
+def _parse_makes(form: FormData, key: str, errors: list[str]) -> list[str] | None:
+    """Makers' names separated by commas, as :data:`MAKES` keys them."""
+    makes = [word.lower() for word in _parse_words(form, key)]
+    if unknown := [make for make in makes if make not in MAKES]:
+        errors.append(_("Make: '{names}' is not one of {known}", names=", ".join(unknown),
+                        known=", ".join(MAKES.values())))
+    return makes or None
+
+
 def _parse_profile_form(form: FormData, errors: list[str]) -> dict[str, Any]:
     """Convert flat HTML form data into a nested SearchProfile dict.
 
@@ -129,11 +140,16 @@ def _parse_profile_form(form: FormData, errors: list[str]) -> dict[str, Any]:
         "storage_min_gb": _parse_number(form, "storage_min_gb", int, errors),
         "max_listing_age_hours": _parse_number(form, "max_listing_age_hours", int, errors),
         "dedicated_gpu_required": form.get("dedicated_gpu_required") == "on" or None,
+        "cpu_min_score": _parse_number(form, "cpu_min_score", float, errors),
+        "gpu_min_score": _parse_number(form, "gpu_min_score", float, errors),
         "exclude_damaged": form.get("exclude_damaged") == "on" or None,
         "condition_allowed": [str(c) for c in form.getlist("condition_allowed")] or None,
         "seller_type_allowed": [str(c) for c in form.getlist("seller_type_allowed")] or None,
         "excluded_keywords": _parse_words(form, "excluded_keywords") or None,
         "required_os": _parse_words(form, "required_os") or None,
+        "sizes": [str(size) for size in form.getlist("sizes")] or None,
+        "makes": _parse_makes(form, "makes", errors),
+        "excluded_makes": _parse_makes(form, "excluded_makes", errors),
     }
     storage_type = str(form.get("storage_type_required") or "any").strip()
     if storage_type != "any":
@@ -150,6 +166,8 @@ def _parse_profile_form(form: FormData, errors: list[str]) -> dict[str, Any]:
         "notify_min_score": _parse_number(form, "notify_min_score", float, errors),
         "filters": {k: v for k, v in filters.items() if v is not None},
         "weights": {k: v for k, v in weights.items() if v is not None},
+        "preferred_sizes": [str(size) for size in form.getlist("preferred_sizes")] or None,
+        "preferred_makes": _parse_makes(form, "preferred_makes", errors),
     }
     return {k: v for k, v in profile.items() if v is not None}
 
@@ -157,7 +175,7 @@ def _parse_profile_form(form: FormData, errors: list[str]) -> dict[str, Any]:
 def _form_values(form: FormData) -> dict[str, Any]:
     """What the user typed, in the shape the profile form is pre-filled from."""
     values: dict[str, Any] = {k: v for k, v in form.items() if not k.startswith("weight_")}
-    for key in ("condition_allowed", "seller_type_allowed"):
+    for key in ("condition_allowed", "seller_type_allowed", "sizes", "preferred_sizes"):
         values[key] = form.getlist(key)
     values["weights"] = {
         k.removeprefix("weight_"): v for k, v in form.items() if k.startswith("weight_")
@@ -304,8 +322,28 @@ def _profile_to_form_dict(profile: SearchProfile) -> dict[str, Any]:
     d.update(filters)
     for key in ("excluded_keywords", "required_os"):
         d[key] = ", ".join(d.get(key, []))
+    for key in ("makes", "excluded_makes", "preferred_makes"):
+        d[key] = ", ".join(MAKES.get(make, make) for make in d.get(key, []))
     d["weights"] = {k: round(v, 2) for k, v in d["weights"].items()}
     return d
+
+
+def _still_answers(answers: str, made: SearchProfile | None, saved: SearchProfile) -> bool:
+    """Whether ``answers`` still say what ``saved`` does: the form can change
+    more than the questions ask. ``made`` is the profile the form was opened
+    on; a new one is what the answers make."""
+    if made is None:
+        read, errors = read_answers(QueryParams(answers))
+        if errors:
+            return False
+        made = build(read)
+
+    def asks(p: SearchProfile) -> Any:
+        return p.mode, p.filters, p.preferred_sizes, p.preferred_makes, {
+            key: round(weight, 1) for key, weight in p.weights.items() if weight
+        }
+
+    return asks(made) == asks(saved)
 
 
 def _format_validation_errors(exc: ValidationError) -> list[str]:
@@ -337,21 +375,17 @@ async def profiles_list(request: Request):
 
 @router.get("/settings/profiles/new")
 async def profile_new_form(request: Request):
-    """An empty form, or one filled in from a premade profile (``?preset=``),
-    fitted to the survey's ``budget`` and ``priority`` when given."""
+    """An empty form, or one filled in from a premade profile (``?preset=``) or
+    from the answers of the "Help me choose" page (``?use=...``)."""
     form_data: dict[str, Any] = {}
+    profile = None
     preset = get_preset(request.query_params.get("preset", ""))
     if preset is not None:
-        try:
-            budget = float(request.query_params.get("budget") or "") or None
-        except ValueError:
-            budget = None
-        try:
-            profile = tailored(
-                preset, budget=budget, priority=request.query_params.get("priority")
-            )
-        except ValidationError:
-            profile = tailored(preset)
+        profile = make_profile(preset)
+    elif "use" in request.query_params:
+        answers, errors = read_answers(request.query_params)
+        profile = build(answers) if not errors else None
+    if profile is not None:
         form_data = _profile_to_form_dict(profile)
         config = _get_config(request)
         taken = {p.name for p in config.profiles} if config else set()
@@ -364,6 +398,7 @@ async def profile_new_form(request: Request):
             "errors": [],
             "is_new": True,
             "weight_components": sorted(WEIGHT_COMPONENTS),
+            "size_choices": SIZES,
         },
     )
 
@@ -393,6 +428,7 @@ async def profile_edit_form(request: Request, profile_name: str):
             "is_new": False,
             "original_name": profile_name,
             "weight_components": sorted(WEIGHT_COMPONENTS),
+            "size_choices": SIZES,
         },
     )
 
@@ -422,6 +458,7 @@ async def profile_save(request: Request):
                 "is_new": is_new,
                 "original_name": original_name,
                 "weight_components": sorted(WEIGHT_COMPONENTS),
+                "size_choices": SIZES,
             },
             status_code=422,
         )
@@ -431,9 +468,13 @@ async def profile_save(request: Request):
 
     # --- validate the profile in isolation first ---
     try:
-        SearchProfile.model_validate(form_dict)
+        profile = SearchProfile.model_validate(form_dict)
     except ValidationError as exc:
         return form_again(_format_validation_errors(exc))
+    opened = None if is_new else config.get_profile(original_name)
+    answers = str(form.get("answers") or "") if opened is None else opened.answers
+    if answers and _still_answers(answers, opened, profile):
+        form_dict["answers"] = answers
 
     # --- rebuild profiles list ---
     other_names = {p.name for p in config.profiles if is_new or p.name != original_name}
