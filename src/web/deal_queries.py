@@ -34,6 +34,9 @@ __all__ = [
 #: Columns exposed by every deal row (PRD §14 dashboard table + detail page).
 #: The ``+`` keeps SQLite off ``idx_scores_profile_score``: it would pick that
 #: index to save a sort, then walk the profile's whole score history per listing.
+#: CROSS JOIN makes SQLite go through the ads and look up each one's score. With
+#: a profile and a least score it would start from the scores instead and go
+#: through every ad for each: over a minute for the dashboard with 5,400 ads.
 _DEAL_SELECT = """
 SELECT
     l.listing_id,
@@ -67,7 +70,7 @@ SELECT
     (SELECT MAX(p.price_bam) FROM price_history p
       WHERE p.source = l.source AND p.listing_id = l.listing_id) AS highest_price
 FROM listings l
-JOIN scores s ON s.id = (
+CROSS JOIN scores s ON s.id = (
     SELECT s2.id
     FROM scores s2
     WHERE s2.source = l.source

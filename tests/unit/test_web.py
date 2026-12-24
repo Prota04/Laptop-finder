@@ -1168,6 +1168,22 @@ async def test_dashboard_counts_deals_at_alert_level(client, storage):
     assert "Recent runs" in r.text and "The best 5% of each profile" in r.text
 
 
+@pytest.mark.parametrize("path", ["/", "/deals", f"/deals?profile_name={PROFILE}&min_score=70"])
+@pytest.mark.asyncio
+async def test_deals_are_never_read_by_going_through_all_ads_for_each_score(client, storage, path):
+    """SQLite did that for a profile and a least score: the dashboard took over
+    a minute with 5,400 ads, and no other page opened meanwhile."""
+    queries = []
+    storage._conn.set_trace_callback(queries.append)
+    assert (await client.get(path)).status_code == 200
+    storage._conn.set_trace_callback(None)
+    deals = [q for q in queries if "FROM listings l\nCROSS JOIN scores s" in q or "FROM listings l\nJOIN scores s" in q]
+    assert deals
+    for query in deals:
+        plan = [row[3] for row in storage._conn.execute("EXPLAIN QUERY PLAN " + query) if row[1] == 0]
+        assert " l" in plan[0] and plan[1].startswith("SEARCH s USING INTEGER PRIMARY KEY"), plan
+
+
 @pytest.mark.asyncio
 async def test_a_deal_is_marked_by_its_own_profiles_alert_score(client, app, storage, config):
     (best,) = storage.current_final_scores(PROFILE)
