@@ -35,8 +35,8 @@ from typing import Any, Callable, Mapping
 from src.models.domain import CatalogCheck, CpuSpecs, GpuSpecs, Listing, ParsedSpecs
 from src.services import spec_normalizer as sn
 from src.services.laptop_models import laptop_models
-from src.services.listing_parser import spec_confidence
-from src.services.macbooks import macbook_specs
+from src.services.listing_parser import CPU_CLOCK_KEY, spec_confidence
+from src.services.macbooks import intel_macbook, macbook_specs
 from src.services.model_inference import built_in, fits, gpu_unnamed_in, taken_cpu, taken_gpu
 from src.sources.spec_catalog import CatalogAnswer
 
@@ -61,7 +61,10 @@ def maker_specs(listing: Listing, answers: Mapping[str, CatalogAnswer]) -> tuple
         if answer is not None and answer.found:
             return answer, f"{CATALOG_NAMES.get(answer.source, answer.source)} for the {model.name}"
     specs = listing.parsed_specs
-    mac = macbook_specs(listing.title, specs.cpu, specs.screen_size_inches)
+    mac = macbook_specs(listing.title, specs.cpu, specs.screen_size_inches) or intel_macbook(
+        listing.title, specs.cpu, specs.screen_size_inches,
+        f"{listing.description or ''} {listing.raw_attributes.get(CPU_CLOCK_KEY) or ''} GHz", specs.year,
+    )
     if mac is not None:
         return mac[0], f"{CATALOG_NAMES['apple']} for the {mac[1]}"
     return None
@@ -87,11 +90,11 @@ def check_against_maker(
     check = _Check()
     cpu = _cpu(specs.cpu, answer, source, scores, check)
     gpu = specs.gpu
-    if cpu is not specs.cpu and gpu.is_dedicated is not True:
+    if cpu is not specs.cpu and gpu.is_dedicated is not True and not answer.gpu:
         gpu = built_in(cpu, gpu.raw) or gpu  # the graphics of the CPU now known
     gpu = _gpu(gpu, cpu, answer, source, scores, check)
     update: dict[str, Any] = {"cpu": cpu, "gpu": gpu}
-    update |= _ram(specs, answer, check)
+    update |= _ram(specs, answer, source, check)
     update |= _storage(specs, answer, check)
     update |= _screen(specs, answer, check)
     update |= _screen_and_battery(specs, answer)
@@ -200,7 +203,7 @@ def _gpu(stated: GpuSpecs, cpu: CpuSpecs, answer: CatalogAnswer, source: str, sc
     return stated
 
 
-def _ram(specs: ParsedSpecs, answer: CatalogAnswer, check: _Check) -> dict[str, Any]:
+def _ram(specs: ParsedSpecs, answer: CatalogAnswer, source: str, check: _Check) -> dict[str, Any]:
     if not (answer.ram_gb or answer.ram_type):
         return {}
     check.checked.append("ram")
@@ -229,7 +232,10 @@ def _ram(specs: ParsedSpecs, answer: CatalogAnswer, check: _Check) -> dict[str, 
         _memory(answer.ram_gb, answer.ram_type, answer.ram_speed_mts),
         differ=differ, upgraded=upgraded, filled=filled,
     )
-    return {"ram_gb": gb, "ram_type": kind, "ram_speed_mts": speed}
+    update: dict[str, Any] = {"ram_gb": gb, "ram_type": kind, "ram_speed_mts": speed}
+    if specs.ram_channels is None and answer.ram_channels and not upgraded and not differ:
+        update |= {"ram_channels": answer.ram_channels, "ram_channels_from": source}
+    return update
 
 
 def _memory(gb: int | None, kind: str | None, speed: int | None) -> str:

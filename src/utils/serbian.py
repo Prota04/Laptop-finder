@@ -108,6 +108,11 @@ TEXTS: dict[str, str] = {
     "Active listings": "Aktivni oglasi",
     "At alert level": "Za obavještenje",
     "Score ≥ {score}": "Ocjena ≥ {score}",
+    "The best {percent}% of each profile": "Najboljih {percent}% svakog profila",
+    "Announce the best": "Javlja najboljih",
+    "Announce the Best (% of a profile's ads)": "Javi najboljih (% oglasa profila)",
+    "Each profile announces its own best ads, so an alert means as much in one as in another. The minimum score counts for profiles with fewer than {n} scored ads, or for all when the share is 0. A profile's own alert score comes first.":
+        "Svaki profil javlja svoje najbolje oglase, pa obavještenje u svakom znači isto. Minimalna ocjena važi za profile s manje od {n} ocijenjenih oglasa, ili za sve kad je udio 0. Prednost ima ocjena postavljena u samom profilu.",
     "Search profiles": "Profili pretrage",
     "Active: {names}": "Aktivni: {names}",
     "Last successful run": "Zadnja uspješna provjera",
@@ -321,6 +326,19 @@ TEXTS: dict[str, str] = {
     "for {profile}": "za {profile}",
     "Open the ad on OLX ↗": "Otvori oglas na OLX-u ↗",
     "Posted": "Objavljeno",
+    "Where the score most likely lies: the ad leaves out how its memory is fitted, how much power its chips get or another part":
+        "Gdje je ocjena najvjerovatnije: oglas ne navodi kako je memorija ugrađena, koliko snage dobijaju čipovi ili neki drugi dio",
+    "One memory channel (one stick)": "Jedan memorijski kanal (jedan modul)",
+    "Two memory channels": "Dva memorijska kanala",
+    "Faults in the ad:": "Mane u oglasu:",
+    "Several laptops in one ad: its specs and price may be those of different ones.":
+        "Više laptopa u jednom oglasu: podaci i cijena mogu biti od različitih.",
+    "The seller ticked “new”, but laptops with this CPU are no longer made. It is scored as a refurbished one.":
+        "Prodavac je označio „novo“, ali se laptopi s ovim procesorom više ne proizvode. Boduje se kao obnovljen.",
+    "For sale since": "U prodaji od",
+    "Warranty": "Garancija",
+    "Year made": "Godina proizvodnje",
+    "Lasts up to {hours} h, the seller says": "Traje do {hours} h, kaže prodavac",
     "First seen": "Prvi put viđeno",
     "Last seen": "Zadnji put viđeno",
     "In EUR": "U EUR",
@@ -356,6 +374,25 @@ TEXTS: dict[str, str] = {
     # ---- logs -----------------------------------------------------------------------------------
     "Run Logs — Laptop Deal Tracker": "Dnevnik provjera — Laptop Deal Tracker",
     "Run log": "Dnevnik provjera",
+    "Accuracy": "Tačnost",
+    "How well ads are read and prices predicted, measured once a day. A figure clearly worse than in the week before is marked, and the check warns of it.":
+        "Koliko dobro se čitaju oglasi i procjenjuju cijene, mjereno jednom dnevno. Broj koji je znatno lošiji nego prethodne sedmice je označen, a provjera na njega upozorava.",
+    "Figure": "Mjera",
+    "Worse": "Lošije",
+    "Ads whose CPU is known": "Oglasi kojima je poznat procesor",
+    "Ads whose graphics are known": "Oglasi kojima je poznata grafika",
+    "Ads whose memory is known": "Oglasi kojima je poznata memorija",
+    "Ads whose storage is known": "Oglasi kojima je poznat disk",
+    "Title, characteristics and description agree on the CPU": "Naslov, karakteristike i opis se slažu oko procesora",
+    "Title, characteristics and description agree on the memory": "Naslov, karakteristike i opis se slažu oko memorije",
+    "Title, characteristics and description agree on the storage": "Naslov, karakteristike i opis se slažu oko diska",
+    "The ad agrees with the maker's specs": "Oglas se slaže s podacima proizvođača",
+    "Typical miss of the expected price": "Uobičajeno odstupanje očekivane cijene",
+    "Furthest from the expected price": "Najdalje od očekivane cijene",
+    "Look at these first: a price far off often means that the ad was read wrong.":
+        "Prvo pogledajte ove: cijena koja mnogo odstupa često znači da je oglas pogrešno pročitan.",
+    "Asks": "Traži se",
+    "Expected": "Očekivano",
     "The most recent checks, newest first, with the warnings and errors each one reported.":
         "Zadnje provjere, prvo najnovije, s upozorenjima i greškama koje je svaka prijavila.",
     "Started": "Početak",
@@ -742,6 +779,7 @@ TEXTS: dict[str, str] = {
 }
 
 PLURALS: dict[str, tuple[str, str, str]] = {
+    "{n} months": ("{n} mjesec", "{n} mjeseca", "{n} mjeseci"),
     "{n} price drops": ("{n} pad cijene", "{n} pada cijene", "{n} padova cijene"),
     "{n} ad pages read": (
         "pročitana {n} stranica oglasa", "pročitane {n} stranice oglasa", "pročitano {n} stranica oglasa",
@@ -782,8 +820,16 @@ STORED: dict[str, str | tuple[str, str, str]] = {
     "Price {price} EUR is within budget.": "Cijena od {price} EUR je u okviru budžeta.",
     "No numeric price; kept as price-on-request (price score 0).":
         "Cijena nije navedena brojem; oglas je zadržan kao „cijena na upit” (0 bodova za cijenu).",
-    "what ads with similar hardware ask (about {price} EUR)":
+    "what ads with similar hardware ask (about {price} EUR)":  # scores stored before December 2026
         "cijene oglasa sa sličnim hardverom (oko {price} EUR)",
+    "what ads for similar laptops ask (about {price} EUR)": "cijene sličnih laptopa (oko {price} EUR)",
+    "what another ad for the same laptop asks (about {price} EUR)":
+        "cijene drugog oglasa za isti laptop (oko {price} EUR)",
+    "what {n} other ads for the same laptop ask (about {price} EUR)": (
+        "cijene {n} drugog oglasa za isti laptop (oko {price} EUR)",
+        "cijene {n} druga oglasa za isti laptop (oko {price} EUR)",
+        "cijene {n} drugih oglasa za isti laptop (oko {price} EUR)",
+    ),
     # ---- CPU and graphics -------------------------------------------------------------
     "CPU not named in the ad: {cpu}, taken from {origin}.":
         "Procesor nije naveden u oglasu: {cpu} (izvor: {origin}).",
@@ -804,6 +850,8 @@ STORED: dict[str, str | tuple[str, str, str]] = {
     "GPU score is weak according to {source}.": "Ocjena grafike je niska prema {source}.",
     "the benchmark table": "tabeli benchmarka",
     "an estimate from similar models": "procjeni na osnovu sličnih modela",
+    "an estimate from similar ads at this price, as the ad names only the CPU's family":
+        "procjeni na osnovu sličnih oglasa po ovoj cijeni, jer oglas navodi samo porodicu procesora",
     # ---- the ad against the maker's specs, and where hardware was taken from ------------
     "{part}: the ad says {said}, {source} says {theirs}.": "{part}: u oglasu {said}, {source}: {theirs}.",
     "An upgrade, as shops often make: the ad's counts, and confidence is slightly lower.":
@@ -834,8 +882,21 @@ STORED: dict[str, str | tuple[str, str, str]] = {
     "Screen: {screen} ({points}/100).": "Ekran: {screen} ({points}/100).",
     "{screen}, {share}% of DCI-P3": "{screen}, {share}% DCI-P3",
     "{share}% of DCI-P3": "{share}% DCI-P3",
+    "Battery: up to {hours} hours, the seller says ({points}/100).":
+        "Baterija: do {hours} h, kaže prodavac ({points}/100).",
     "Battery: {wh} Wh, about {hours} hours of light use ({points}/100).":
         "Baterija: {wh} Wh, oko {hours} h laganog rada ({points}/100).",
+    "The graphics card gets {watts} W here, which its score takes into account.":
+        "Grafička kartica ovdje dobija {watts} W, što njena ocjena uzima u obzir.",
+    "One memory stick: the built-in graphics are slower than usual, and score lower.":
+        "Jedan modul memorije: integrisana grafika je sporija nego obično, pa ima nižu ocjenu.",
+    "Two memory channels: the built-in graphics are faster than usual, and score higher.":
+        "Dva memorijska kanala: integrisana grafika je brža nego obično, pa ima višu ocjenu.",
+    "Ticked as new, but its CPU is from {year}: counted as refurbished.":
+        "Označen kao nov, ali mu je procesor iz {year}. godine: računa se kao obnovljen.",
+    "Faults the ad admits to: {faults}.": "Mane koje oglas navodi: {faults}.",
+    "Several laptops in one ad: its specs and price may be those of different ones.":
+        "Više laptopa u jednom oglasu: podaci i cijena mogu biti od različitih.",
     "Listing is recent.": "Oglas je nov.",
     "Posting date unknown — freshness neutral.": "Datum objave je nepoznat — svježina se računa kao srednja.",
     "Location unknown — distance not scored.": "Lokacija je nepoznata — udaljenost se ne ocjenjuje.",
@@ -873,6 +934,18 @@ STORED: dict[str, str | tuple[str, str, str]] = {
     "the check was stopped before it finished": "provjera je prekinuta prije kraja",
     "no active search profiles - nothing will be scored this run":
         "nema aktivnih profila pretrage - ova provjera ne ocjenjuje ništa",
+    "accuracy got worse: {figure}: {now}%, usually {usual}%":
+        "tačnost je lošija: {figure}: {now}%, obično {usual}%",
+    "accuracy not measured: {error}": "tačnost nije izmjerena: {error}",
+    "Ads whose CPU is known": "Oglasi kojima je poznat procesor",
+    "Ads whose graphics are known": "Oglasi kojima je poznata grafika",
+    "Ads whose memory is known": "Oglasi kojima je poznata memorija",
+    "Ads whose storage is known": "Oglasi kojima je poznat disk",
+    "Title, characteristics and description agree on the CPU": "Naslov, karakteristike i opis se slažu oko procesora",
+    "Title, characteristics and description agree on the memory": "Naslov, karakteristike i opis se slažu oko memorije",
+    "Title, characteristics and description agree on the storage": "Naslov, karakteristike i opis se slažu oko diska",
+    "The ad agrees with the maker's specs": "Oglas se slaže s podacima proizvođača",
+    "Typical miss of the expected price": "Uobičajeno odstupanje očekivane cijene",
     "source '{source}' blocked the app; not asking again for {hours} h":
         "izvor „{source}” je blokirao aplikaciju; pauza {hours} h",
     "source '{source}' returned no listings": "izvor „{source}” nije vratio nijedan oglas",

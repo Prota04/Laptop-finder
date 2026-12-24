@@ -13,13 +13,15 @@ from fastapi import APIRouter, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from src.config import LocationConfig
+from src.models.domain import AD_CREATED_KEY
+from src.services.alert_threshold import alert_scores
 from src.utils.i18n import _
 from src.web.catalog import AGES, CatalogQuery, build_catalog
-from src.web.deal_queries import fetch_profile_names, humanize_age, parse_specs, storage_size
+from src.web.deal_queries import fetch_profile_names, humanize_age, parse_specs, shown_condition, storage_size
 from src.web.presenters import (
-    alert_score,
     check_running,
     full_trust,
+    minimum_score,
     hardware_score,
     location_text,
     price_chart,
@@ -146,7 +148,8 @@ def _deals_response(
             "chips": _chips(q, params, catalog["facets"]),
             "more_url": query_url("/deals", params, limit=min(limit + 100, 500)) if catalog["total"] > limit and limit < 500 else None,
             "full_trust": trust,
-            "alert_score": alert_score(config),
+            "alert_scores": alert_scores(config, storage),
+            "minimum_score": minimum_score(config),
             "format_price": request.app.state.format_price,
             "location": location_picker_form(location_form or {}, config),
             "location_errors": location_errors or [],
@@ -240,12 +243,18 @@ def _current_scores(storage: Any, source: str, listing_id: str) -> list[dict]:
     return scores
 
 
+def _attribute(listing: dict, name: str) -> Any:
+    try:
+        return (json.loads(listing.get("listing_json") or "{}").get("raw_attributes") or {}).get(name)
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
 def _promoted(listing: dict) -> int:
     """OLX's paid placement of the ad: 0 none, 1 in the category, 2 also on the home page."""
     try:
-        attributes = json.loads(listing.get("listing_json") or "{}").get("raw_attributes") or {}
-        return int(attributes.get("sponsored_level") or 0)
-    except (ValueError, TypeError, AttributeError):
+        return int(_attribute(listing, "sponsored_level") or 0)
+    except (ValueError, TypeError):
         return 0
 
 
@@ -323,7 +332,7 @@ def _compare_rows(items: list[dict], format_price: Any, hardware_score: Any) -> 
                      [x.get("ram_gb") for x in S]),
         _compare_row("Storage", [storage(x) for x in S], [x.get("storage_gb") for x in S]),
         _compare_row("Screen", [f"{x['screen_size_inches']:g}″" if x.get("screen_size_inches") else "—" for x in S]),
-        _compare_row("Condition", [_((x.get("condition") or "unknown").capitalize()) for x in L]),
+        _compare_row("Condition", [_(shown_condition(it["listing"].get("condition"), it["specs"]).capitalize()) for it in items]),
         _compare_row("Location", [x.get("location") or "—" for x in L]),
         _compare_row("Listed", [_("{age} ago", age=it["age"]) if it["age"] else "—" for it in items]),
         _compare_row("Confidence", [f"{(x.get('confidence') or 0) * 100:.0f}%" for x in L],
@@ -389,13 +398,17 @@ async def deal_detail_page(request: Request, source: str, listing_id: str):
             "scores": _current_scores(storage, source, listing_id),
             "copies": _copies(storage, listing),
             "promoted": _promoted(listing),
+            "for_sale_since": _attribute(listing, AD_CREATED_KEY),
+            "condition": shown_condition(listing.get("condition"), specs),
+            "faults": list(dict.fromkeys(w for k, w in (specs.get("faults") or {}).items() if k != "lot")),
             "price_history": price_history,
             "chart": price_chart(price_history),
             "price_drop": (highest - price) if highest and price is not None and price < highest else None,
             "highest_price": highest,
             "age_display": humanize_age(listing.get("posted_at") or listing.get("first_seen_at")),
             "full_trust": full_trust(config),
-            "alert_score": alert_score(config),
+            "alert_scores": alert_scores(config, storage),
+            "minimum_score": minimum_score(config),
             "format_price": request.app.state.format_price,
         },
     )

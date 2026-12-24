@@ -18,7 +18,9 @@ from src.config import AppConfig, SourceConfig
 from src.models.domain import AdDetails, CpuSpecs, GpuSpecs, Listing, ParsedSpecs
 from src.services.listing_parser import ListingParser, parse_specs, spec_confidence
 from src.services.scheduler import (
+    ACCURACY_KEY,
     ADAPTER_REGISTRY,
+    FURTHEST_KEY,
     PARSER_VERSION_KEY,
     NotificationCandidate,
     PipelineScheduler,
@@ -493,6 +495,38 @@ def _price_reasons(result) -> dict[str, str]:
 
 
 @pytest.mark.asyncio
+async def test_only_a_profiles_best_ads_are_announced(base_config_dict, db):
+    """A share of its ads, so the bar is as high in every profile."""
+    cfg = make_app_cfg(base_config_dict, notification={
+        "minimum_score": 0.0, "alert_best_percent": 5.0, "max_notifications_per_run": 100})
+    notifier = RecordingNotifier()
+    ads = [make_raw_listing(f"L{i}", f"ThinkPad T480 i5-8250U 16GB broj {i}", 600 + i) for i in range(60)]
+    await sqlite_scheduler(cfg, db, ads, notifier=notifier).run_once()
+    assert [c.listing.listing_id for c in notifier.sent] == ["L0", "L1", "L2"]
+
+
+@pytest.mark.asyncio
+async def test_a_check_measures_once_a_day_and_warns(base_config_dict, db):
+    ads = [make_raw_listing(f"L{i}", f"ThinkPad T480 i5-8250U 16GB 256GB SSD br {i}", 300 + i) for i in range(30)]
+    cfg = make_app_cfg(base_config_dict)
+    check = lambda later: sqlite_scheduler(cfg, db, ads, now=NOW + later).run_once()
+    kept = lambda: json.loads(db.get_meta(ACCURACY_KEY) or "[]")
+
+    first = await check(timedelta(0))
+    assert not [w for w in first.warnings if "accuracy" in w]
+    assert len(kept()) == 1 and kept()[0]["figures"]["cpu"] == 100.0
+    await check(timedelta(hours=1))
+    assert len(kept()) == 1  # measured today
+
+    day = kept()[0]
+    db.set_meta(ACCURACY_KEY, json.dumps([{**day, "figures": {"ram": 100.0, "storage": 105.0}}] * 3))
+    run = await check(timedelta(days=1))
+    assert [w for w in run.warnings if "accuracy" in w] == [
+        "accuracy got worse: Ads whose storage is known: 100.0%, usually 105.0%"]
+    assert len(kept()) == 4 and json.loads(db.get_meta(FURTHEST_KEY)) is not None
+
+
+@pytest.mark.asyncio
 async def test_a_check_judges_prices_against_its_own_ads(base_config_dict, monkeypatch, db):
     from tests.unit.test_market_price import FixedMarket
 
@@ -508,7 +542,21 @@ async def test_a_check_judges_prices_against_its_own_ads(base_config_dict, monke
     result = await sched.run_once()
     assert learnt_from == [["L1", "L2"]]  # once per check, from every ad, for all profiles
     for reason in _price_reasons(result).values():
-        assert reason.startswith("Strong price:") and "50% below what ads with similar hardware ask" in reason
+        assert reason.startswith("Strong price:") and "50% below what ads for similar laptops ask" in reason
+
+
+@pytest.mark.asyncio
+async def test_what_ads_gone_lately_asked_still_counts(base_config_dict, monkeypatch, db):
+    learnt_from: list[list[str]] = []
+    monkeypatch.setattr("src.services.scheduler.market_prices",
+                        lambda listings, provider: learnt_from.append(sorted(l.listing_id for l in listings)))
+    cfg = make_app_cfg(base_config_dict)
+    await sqlite_scheduler(cfg, db, two_raw()).run_once()
+    db.mark_gone("olx_ba", "L2")
+    seen = datetime.fromisoformat(db.get_listing("L2", "olx_ba")["last_seen_at"])
+    for days in (2, 50):
+        await sqlite_scheduler(cfg, db, two_raw()[:1], now=seen + timedelta(days=days)).run_once()
+    assert learnt_from == [["L1", "L2"], ["L1", "L2"], ["L1"]]
 
 
 @pytest.mark.asyncio
@@ -1505,6 +1553,18 @@ async def test_earlier_listings_get_their_specs_read_again(base_config_dict, db)
 
 
 @pytest.mark.asyncio
+async def test_a_stored_ad_page_is_read_again_too(base_config_dict, db):
+    """An update may read more from pages that are kept."""
+    cfg = make_app_cfg(base_config_dict)
+    await sqlite_scheduler(cfg, db, two_raw()).run_once()
+    db.save_ad_details(AdDetails(
+        source="olx_ba", listing_id="L2", attributes={"Garancija (mjeseci)": "24"}, fetched_at=NOW))
+    db.set_meta("parser_version", "older")
+    await sqlite_scheduler(cfg, db, two_raw()[:1], errors=["page 2 lost"], now=NOW + timedelta(hours=1)).run_once()
+    assert json.loads(db.get_listing("L2", "olx_ba")["parsed_specs_json"])["warranty_months"] == 24
+
+
+@pytest.mark.asyncio
 async def test_a_listing_whose_specs_cannot_be_reread_is_still_scored(base_config_dict, db):
     class BrokenParser(ListingParser):
         def refresh_specs(self, listing):
@@ -1696,6 +1756,57 @@ async def test_a_check_compares_ads_with_the_makers_catalog(base_config_dict, db
     assert asked[3:] == ["hp b9yx7et"]
     assert any("partsurfer could not be asked about hp b9yx7et" in w for w in result.warnings)
     assert db.catalog_answers()["hp b9yx7et"]["looked_up_at"] == kept["hp b9yx7et"]["looked_up_at"]
+
+
+@pytest.mark.asyncio
+async def test_the_catalog_that_knows_most_codes_is_asked_first(base_config_dict, db, monkeypatch):
+    """HP's own list answers nearly every code, Icecat a third; ads without a CPU still come first."""
+    from src.sources import spec_catalog
+    from src.sources.spec_catalog import CatalogAnswer
+
+    monkeypatch.setattr(spec_catalog, "DELAY_SECONDS", 0)
+    cfg = make_app_cfg({**base_config_dict, "catalog": {"icecat_username": "me"}})
+    ads = [
+        make_raw_listing("L1", "HP ProBook 4 G1i 14 B9YX8ET", 700, cpu="Intel Core Ultra 5 225U"),
+        make_raw_listing("L2", "Lenovo IdeaPad Slim 3 83K101N2HV", 750, cpu=""),
+        make_raw_listing("L3", "Acer Aspire Lite NX.JSVEU.00P", 750, cpu=""),
+        make_raw_listing("L4", "HP ProBook 4 G1i 14 B9YX6ET", 800, cpu=""),
+    ]
+    asked: list[str] = []
+
+    async def look_up(client, code, *, icecat_username):
+        asked.append(code)
+        return CatalogAnswer("x", False)
+
+    scheduler = sqlite_scheduler(cfg, db, ads)
+    scheduler.catalog_lookup = look_up
+    await scheduler.run_once()
+    assert asked == ["hp b9yx6et", "lenovo 83k101n2hv", "hp b9yx8et"]
+
+
+@pytest.mark.asyncio
+async def test_a_code_answered_before_the_app_read_as_much_is_asked_again_last(base_config_dict, db, monkeypatch):
+    from src.sources import spec_catalog
+    from src.sources.spec_catalog import CatalogAnswer
+
+    monkeypatch.setattr(spec_catalog, "DELAY_SECONDS", 0)
+    cfg = make_app_cfg(base_config_dict)
+    db.save_catalog_answer("hp b9yx8et", source="partsurfer", found=True, parts={"ram_gb": 16})
+    asked: list[str] = []
+
+    async def look_up(client, code, *, icecat_username):
+        asked.append(code)
+        return CatalogAnswer("partsurfer", True, ram_gb=16, ram_channels=1)
+
+    for _ in range(2):
+        scheduler = sqlite_scheduler(cfg, db, [
+            make_raw_listing("L1", "HP ProBook 4 G1i 14 B9YX8ET 16GB", 700, cpu=""),
+            make_raw_listing("L4", "HP ProBook 4 G1i 14 B9YX6ET 16GB", 800, cpu="Intel Core Ultra 5 225U"),
+        ])
+        scheduler.catalog_lookup = look_up
+        await scheduler.run_once()
+    assert asked == ["hp b9yx6et", "hp b9yx8et"]  # once
+    assert json.loads(db.get_listing("L1", "olx_ba")["parsed_specs_json"])["ram_channels"] == 1
 
 
 @pytest.mark.asyncio

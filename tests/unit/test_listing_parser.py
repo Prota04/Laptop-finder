@@ -447,8 +447,8 @@ class TestGraphicsAndMemory:
         ("laptop", "called", "said", "graphics"),
         [
             ("ASUS Zenbook 14 Core Ultra 5 225H", "Intel Arc", "Intel Arc Graphics", "Intel Arc 130T"),
-            ("HP EliteBook Core Ultra 5 235U", "Intel Arc", "Intel Arc Graphics", "Intel Graphics"),
-            ("Asus Vivobook 15 i5-13420H", "Iris Xe", "Intel Iris Xe Graphics", "Intel UHD Graphics"),
+            ("HP EliteBook Core Ultra 5 235U", "Intel Arc", "Intel Arc Graphics", "Intel Graphics 4Xe"),
+            ("Asus Vivobook 15 i5-13420H", "Iris Xe", "Intel Iris Xe Graphics", "Intel UHD Graphics 48EU"),
             ("Lenovo E595 Ryzen 5 3500U", "Radeon Vega", "AMD Radeon Vega Graphics", "AMD Radeon Vega 8 Graphics"),
             ("HP 255R G10 Ryzen 7 7735U", "Intel UHD", "Intel UHD Graphics", "AMD Radeon 680M"),
         ],
@@ -494,7 +494,7 @@ class TestGamingLaptops:
 
     def test_other_laptops_keep_their_built_in_graphics(self):
         gpu = parse_specs("Lenovo IdeaPad Slim 3 i7-13620H", None, {}).gpu
-        assert (gpu.normalized_name, gpu.from_cpu) == ("Intel UHD Graphics", True)
+        assert (gpu.normalized_name, gpu.from_cpu) == ("Intel UHD Graphics 64EU", True)
 
 
 class TestSourcesThatDisagree:

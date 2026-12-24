@@ -5,7 +5,8 @@ from __future__ import annotations
 import pytest
 
 from src.services.listing_parser import parse_specs
-from src.services.macbooks import MACBOOKS, macbook_specs
+from src.services.hardware_benchmarks import benchmark_score
+from src.services.macbooks import INTEL_CARDS, INTEL_CPUS, MACBOOKS, intel_macbook, macbook_specs
 from src.services import spec_normalizer as sn
 
 
@@ -64,6 +65,63 @@ def test_two_displays_of_one_size_leave_the_display_out():
 ])
 def test_no_answer_when_the_ad_may_be_for_an_intel_macbook_or_none(title):
     assert specs_for(title) is None
+
+
+class TestIntelMacBooks:
+    """The CPU by size, year and tier, and by its clock when the ad gives it."""
+
+    def named(self, title, text="", year=None):
+        parsed = parse_specs(title, text, {})
+        found = intel_macbook(title, parsed.cpu, parsed.screen_size_inches, text, year)
+        return found and (found[0].cpu, found[1])
+
+    @pytest.mark.parametrize(("title", "cpu", "name"), [
+        ("MacBook Pro 15\" 2016 i7 16GB RAM 256GB", "Intel Core i7-6700HQ", "MacBook Pro (15-inch, 2016)"),
+        ("Macbook Pro 2019, i7, 16\", 16/1tb", "Intel Core i7-9750H", "MacBook Pro (16-inch, 2019)"),
+        ("Macbook air 13.3\" 13\" 2019 Top stanje", "Intel Core i5-8210Y", "MacBook Air (13-inch, 2019)"),
+        ("MacBook Pro 13 2017 i5 8GB", "Intel Core i5-7360U", "MacBook Pro (13-inch, 2017)"),
+        ("Apple MacBook Pro 13 2015 / i5 2,9 GHz", "Intel Core i5-5287U", "MacBook Pro (13-inch, 2015)"),
+        ("Macbook Air i5 2016", "Intel Core i5-5250U", "MacBook Air (13-inch, 2015)"),  # no new Air in 2016
+        ("MacBook Pro 13 2020 - i5 8GB", "Intel Core i5-8257U", "MacBook Pro (13-inch, 2020)"),
+        ("Macbook pro i9 2018", "Intel Core i9-8950HK", "MacBook Pro (15-inch, 2018)"),
+        ("Macbook pro 15\" i7 2017god.", "Intel Core i7-7700HQ", "MacBook Pro (15-inch, 2017)"),
+    ])
+    def test_from_the_title(self, title, cpu, name):
+        assert self.named(title) == (cpu, name)
+
+    def test_the_rest_of_the_ad_helps(self):
+        assert self.named("Macbook Pro i7 15\"", "Mid 2015, 2,5 GHz") == (
+            "Intel Core i7-4870HQ", "MacBook Pro (15-inch, 2015)")
+        assert self.named("MacBook Pro 15 i7", year=2017)[0] == "Intel Core i7-7700HQ"
+
+    @pytest.mark.parametrize("title", [
+        "MacBook Air 13 2020 8GB",             # Intel or M1
+        "Macbook pro i7 2019 god.",            # 13, 15 or 16 inches
+        "MacBook Pro 15 i7 16GB",              # no year
+        "MacBook Air M1 2020", "MacBook Pro 13 Core2Duo 2010", "Lenovo ThinkPad T14 i5 2020",
+        "MacBook PRO Retina 2015 i5-5257U",    # named already
+    ])
+    def test_no_guess_when_the_ad_leaves_it_open(self, title):
+        assert self.named(title) is None
+
+    @pytest.mark.parametrize(("title", "card"), [
+        ("MacBook Pro 15 2017 i7", "AMD Radeon Pro 555"), ("Macbook pro 16 2019 i9", "AMD Radeon Pro 5300M"),
+        ("MacBook Pro 15 2015 i7", None),  # sold with and without one
+        ("MacBook Pro 13 2017 i5", None), ("MacBook Air 2017 i5", None),
+    ])
+    def test_the_graphics_card_every_one_of_a_model_has(self, title, card):
+        parsed = parse_specs(title, None, {"Vrsta grafičke": "Integrisana"})
+        assert intel_macbook(title, parsed.cpu, parsed.screen_size_inches)[0].gpu == card
+
+    def test_every_card_is_listed_and_its_model_too(self):
+        for (inches, year), card in INTEL_CARDS.items():
+            assert ("pro", inches, year, "i7") in INTEL_CPUS and benchmark_score("gpu", card) is not None
+
+    def test_every_cpu_is_listed(self):
+        for options in INTEL_CPUS.values():
+            for _, chip in options:
+                match = benchmark_score("cpu", f"Intel Core {chip}")
+                assert match is not None and match.tier == "exact", chip
 
 
 def test_every_chip_is_one_the_app_knows():

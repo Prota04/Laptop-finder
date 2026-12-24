@@ -195,7 +195,7 @@
         </thead>
         <tbody>
           {% for d in deals %}
-          {{ deal_row(d, full_trust, alert_score, compare=true) }}
+          {{ deal_row(d, full_trust, alert_scores.get(d.profile_name, minimum_score), compare=true) }}
           {% endfor %}
         </tbody>
       </table>

@@ -14,7 +14,8 @@ from src.services import best_case as bc
 from src.services.best_case import INTEGRATED_GPU_CEILING, ProfileBar, best_case, could_be_a_deal
 from src.services.hardware_benchmarks import benchmark_score
 from src.services.listing_parser import ListingParser
-from src.services.market_price import MarketPrices, PriceJudgement
+from src.services.memory_power import TWO_CHANNELS
+from src.services.market_price import Defaults, MarketPrices, PriceJudgement
 from src.storage.database import Storage
 from tests.fakes.scheduler_fakes import make_raw_listing
 from tests.unit.test_ad_pages import PageAdapter, pipeline, raw
@@ -104,7 +105,9 @@ class TestBestCase:
         cfg = config(base_config_dict)
         listing = ad(cfg, "Lenovo IdeaPad 16GB 512GB", 1500, integrated=True)
         assert best_case(listing).parsed_specs.gpu.is_dedicated is False
-        assert ceilings(listing) == (100.0, INTEGRATED_GPU_CEILING)
+        # With two memory channels, as the best case has, it scores the ceiling.
+        cpu, gpu = ceilings(listing)
+        assert (cpu, gpu * TWO_CHANNELS) == (100.0, pytest.approx(INTEGRATED_GPU_CEILING, abs=0.1))
 
     def test_apple_gpus_are_not_capped(self, base_config_dict):
         cfg = config(base_config_dict)
@@ -183,8 +186,8 @@ class TestCouldBeADeal:
         # Ads ask 100 EUR x e^(CPU / 40): 1218 EUR for a CPU scoring 100, 340 EUR
         # for the best 11th-gen i5 (49.2). 600 EUR is cheap for one, dear for the other.
         market = MarketPrices(
-            coefficients=(math.log(100), 1 / 40, *[0.0] * 12), typical_miss=0.2, ads=500,
-            gpu_default=20.0, ram_default_gb=16.0, storage_default_gb=512.0,
+            coefficients=(math.log(100), 1 / 40, *[0.0] * 25), typical_miss=0.2, ads=500,
+            defaults=Defaults(gpu=20.0, ram_gb=16.0, storage_gb=512.0, newest=2026),
         )
         cfg = config(base_config_dict)
         price = 600 * 1.95583

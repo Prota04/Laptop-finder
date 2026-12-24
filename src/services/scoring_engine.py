@@ -18,8 +18,10 @@ Pipeline per listing:
 2. **Component scores** (§11.2), each 0–100 or ``None`` when unknown:
    price_value, cpu_score, gpu_score, ram, storage,
    condition, freshness, and distance when a location is configured.
-   CPU/GPU come from the injected *provider* only (in a check, the built-in
-   benchmark table, :mod:`src.services.hardware_benchmarks`).
+   CPU/GPU come from the injected *provider* (in a check, the built-in
+   benchmark table, :mod:`src.services.hardware_benchmarks`), except that a
+   CPU named only by its family ("i5") is scored from similar ads that name
+   theirs (:mod:`src.services.family_cpu`), when *market* has enough of them.
    price_value asks two things. Two thirds of it (:data:`MARKET_SHARE`):
    is the price low for what the ad has, against what ads with the same
    hardware ask (:mod:`src.services.market_price`, fitted on the stored ads
@@ -70,7 +72,7 @@ Integration notes (reported minimal deviations from the task text):
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, Mapping, Protocol, Sequence
 
@@ -78,7 +80,11 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from src.config import ExchangeRatesConfig, LocationConfig, ProfileFilters, SearchProfile
 from src.models.domain import Listing, ParsedSpecs, ScreenSpecs
+from src.services.condition import condition_points, judged_condition
+from src.services.cpu_age import launch_year
+from src.services.family_cpu import FamilyCpus, names_only_a_family
 from src.services.market_price import MarketPrices, PriceJudgement, Sample
+from src.services.memory_power import graphics_factor, likely_factors, unknown_build
 from src.services.spec_normalizer import ram_generation
 from src.utils.places import Place, find_place, place_distance_km, selection_label
 
@@ -222,6 +228,26 @@ def _extract_score(value: Any) -> tuple[float | None, str | None]:
 #: Confidence lost per hardware score from the benchmark table, by its tier
 #: (PRD §6.6): a listed model, or an estimate from its family.
 _ESTIMATE_PENALTY = {"exact": 0.05, "family": 0.10}
+#: The same when the ad names only the CPU's family: any of its models may be meant.
+_FAMILY_ONLY_PENALTY = 0.20
+#: The same for one ad selling several laptops: its specs may be any of theirs.
+_LOT_PENALTY = 0.15
+#: The same, once per ad, when it does not say how the memory is fitted or what
+#: power the graphics card gets: small, as that holds for most ads.
+_UNKNOWN_BUILD_PENALTY = 0.02
+#: How far off a hardware score may be, in points, by how it was found.
+_TIER_SPREAD = {"family": 3.0, "similar ads": 6.0}
+#: Where the score of a part an ad does not give most likely lies: eight in ten
+#: ads that give it, December 2026.
+_USUAL_SCORES = {"cpu_score": (22.0, 80.0), "gpu_score": (11.0, 40.0), "ram": (60.0, 92.0), "storage": (60.0, 85.0)}
+
+
+#: What the explanation says a hardware score comes from, by its tier; any
+#: other is a figure from the benchmark table.
+_SCORE_SOURCES = {
+    "family": "an estimate from similar models",
+    "similar ads": "an estimate from similar ads at this price, as the ad names only the CPU's family",
+}
 
 
 def _estimate_penalty(reply: Any) -> float:
@@ -266,6 +292,10 @@ class ScoredListing(BaseModel):
     #: The weighted score before low confidence shrank it into ``final_score``.
     weighted_score: float | None = Field(default=None, ge=0.0, le=100.0)
     component_scores: dict[str, float | None]
+    #: Where the score most likely lies, for what the ad leaves unsaid
+    #: (:mod:`src.services.memory_power`).
+    score_low: float | None = None
+    score_high: float | None = None
     reasons: list[str] = Field(default_factory=list)
     confidence: float = Field(ge=0.0, le=1.0)
     matched_profile: bool = True
@@ -422,13 +452,14 @@ def _apply_mandatory_filters(
         if not dedicated:
             reasons.append("Dedicated GPU required but listing has none / unknown.")
 
-    if filters.condition_allowed is not None and listing.condition not in filters.condition_allowed:
+    condition = judged_condition(listing)
+    if filters.condition_allowed is not None and condition not in filters.condition_allowed:
         reasons.append(
-            f"Condition '{listing.condition}' not in allowed conditions "
+            f"Condition '{condition}' not in allowed conditions "
             f"{sorted(filters.condition_allowed)}."
         )
 
-    if filters.exclude_damaged and listing.condition == "damaged":
+    if filters.exclude_damaged and condition == "damaged":
         reasons.append("Damaged listing excluded by profile.")
 
     if filters.max_listing_age_hours is not None:
@@ -630,19 +661,6 @@ def _storage_score(storage_gb: int | None, storage_type: str | None) -> float | 
     return round(0.6 * capacity_pts + 0.4 * type_pts, 1)
 
 
-_CONDITION_POINTS = {
-    "new": 100.0,
-    "refurbished": 85.0,
-    "used": 60.0,  # "good used" baseline; damaged handled via flag/profile
-    "damaged": 10.0,
-    "unknown": 50.0,
-}
-
-
-def _condition_score(condition: str) -> float:
-    return _CONDITION_POINTS.get(condition, 50.0)
-
-
 def describe_screen(screen: ScreenSpecs | None) -> str:
     """"2560 × 1600 IPS, 120 Hz, 400 nits, 100% sRGB"-like, from what is known."""
     if screen is None:
@@ -708,9 +726,9 @@ _BATTERY_HEALTH_WORDS = {"slaba": 0.5, "slabo": 0.5, "loša": 0.5, "loše": 0.5,
 def battery_hours(specs: ParsedSpecs) -> float | None:
     """Rough hours of light use: the battery's capacity, times its health when
     the ad gives it ("85%", "slaba"), times how long the CPU and GPU make each
-    watt-hour last."""
+    watt-hour last. Without a capacity, what the seller says ("do 3h")."""
     if specs.battery_wh is None:
-        return None
+        return specs.battery_hours
     health = specs.battery_health or ""
     share = int(health[:-1]) / 100 if health.endswith("%") else _BATTERY_HEALTH_WORDS.get(health, 1.0)
     cpu, model = specs.cpu.normalized_name or "", (specs.cpu.model or "").upper()
@@ -889,6 +907,7 @@ class ScoringEngine:
                 continue
 
             final, weighted, conf, why = self._combine(listing, components, price_eur, flags)
+            low, high = self._likely_range(components, weighted, final, flags["spread"])
             ppp = (perf / price_eur) if (perf is not None and price_eur and price_eur > 0) else None
 
             scored.append(
@@ -898,6 +917,8 @@ class ScoringEngine:
                     mode=mode,
                     final_score=final,
                     weighted_score=weighted,
+                    score_low=low,
+                    score_high=high,
                     component_scores=components,
                     reasons=why,
                     confidence=conf,
@@ -929,18 +950,38 @@ class ScoringEngine:
         specs = listing.parsed_specs
         cpu_s, cpu_penalty, cpu_tier = _lookup_hardware(self.provider, "cpu", specs.cpu.normalized_name)
         gpu_s, gpu_penalty, gpu_tier = _lookup_hardware(self.provider, "gpu", specs.gpu.normalized_name)
+        cpu_for_price = cpu_s
+        if cpu_tier == "family" and names_only_a_family(specs.cpu):
+            cpu_penalty = _FAMILY_ONLY_PENALTY
+            guess_cpu = getattr(self.market, "guess_cpu", None)
+            guess = guess_cpu(listing, price_eur) if guess_cpu is not None else None
+            if guess is not None:
+                cpu_s, cpu_for_price, cpu_tier = guess.score, guess.whatever_the_price, "similar ads"
         fresh_raw = _freshness_raw(listing.posted_at, now)
         budget_points = _price_score(price_eur, lo, hi)
         judgement: PriceJudgement | None = None
         if self.market is not None and price_eur is not None:
-            judgement = self.market.judge(listing, price_eur, cpu_s, gpu_s)
+            judgement = self.market.judge(listing, price_eur, cpu_for_price, gpu_s)
+        factor = graphics_factor(specs)
+        if gpu_s is not None:
+            gpu_s = round(min(gpu_s * factor, 100.0), 1)
+        spread: dict[str, tuple[float, float]] = {}
+        likely = likely_factors(specs)
+        for kind, value, tier in (("cpu", cpu_s, cpu_tier), ("gpu", gpu_s, gpu_tier)):
+            if value is not None:
+                off = _TIER_SPREAD.get(tier, 0.0)
+                less, more = likely[kind]
+                spread[f"{kind}_score"] = (
+                    max(value - math.hypot(value * (1 - less), off), 0.0),
+                    min(value + math.hypot(value * (more - 1), off), 100.0),
+                )
         comps: dict[str, float | None] = {
             "price_value": self._price_value(budget_points, judgement),
             "cpu_score": cpu_s,
             "gpu_score": gpu_s,
             "ram": _ram_score(specs.ram_gb, specs.ram_type, specs.ram_speed_mts),
             "storage": _storage_score(specs.storage_gb, specs.storage_type),
-            "condition": _condition_score(listing.condition),
+            "condition": condition_points(listing),
             # Unknown posting date → neutral 50 (confidence discounted via flag).
             "freshness": 50.0 if fresh_raw is None else fresh_raw,
             "screen": screen_score(specs.screen),
@@ -950,10 +991,13 @@ class ScoringEngine:
             "unknown_freshness": fresh_raw is None,
             "cpu_estimated": cpu_penalty,
             "gpu_estimated": gpu_penalty,
+            "spread": spread,
+            "graphics_factor": factor,
             "cpu_tier": cpu_tier,
             "gpu_tier": gpu_tier,
             "price_budget_points": budget_points,
             "price_expected_eur": judgement.expected_eur if judgement is not None else None,
+            "same_laptop": judgement.same_laptop if judgement is not None else 0,
         }
         if self.location is not None:
             where = self.location.locate(listing)
@@ -1018,6 +1062,10 @@ class ScoringEngine:
         for kind in ("cpu", "gpu"):
             if f"{kind}_score" in self.weights:
                 conf -= flags.get(f"{kind}_estimated", 0.0)
+        if "lot" in listing.parsed_specs.faults:
+            conf -= _LOT_PENALTY
+        if unknown_build(listing.parsed_specs):
+            conf -= _UNKNOWN_BUILD_PENALTY
         conf = round(min(max(conf, 0.0), 1.0), 3)
         final = round(weighted * self.trust_factor(conf), 1)
 
@@ -1030,6 +1078,29 @@ class ScoringEngine:
         elif conf < 0.6:
             reasons.append("Confidence reduced due to missing or ambiguous data.")
         return final, weighted, conf, reasons
+
+    def _likely_range(
+        self, comps: Mapping[str, float | None], weighted: float, final: float,
+        spread: Mapping[str, tuple[float, float]],
+    ) -> tuple[float, float]:
+        """Where ``final`` most likely lies: what each part's own range moves
+        the weighted score by, taken together as independent of each other."""
+        known = sum(w for key, w in self.weights.items() if comps.get(key) is not None)
+        if known <= 0:
+            return final, final
+        below = above = 0.0
+        for key, weight in self.weights.items():
+            value = comps.get(key)
+            if value is not None:
+                low, high = spread.get(key, (value, value))
+                share = weight / known
+            else:  # left out of the score: what if it were given?
+                low, high = _USUAL_SCORES.get(key, (weighted, weighted))
+                value, share = weighted, weight / (known + weight)
+            below = math.hypot(below, share * max(value - low, 0.0))
+            above = math.hypot(above, share * max(high - value, 0.0))
+        trust = final / weighted if weighted > 0 else 1.0
+        return round(max(final - below * trust, 0.0), 1), round(min(final + above * trust, 100.0), 1)
 
     def trust_factor(self, confidence: float) -> float:
         """Share of the weighted score a listing this confident keeps."""
@@ -1053,7 +1124,13 @@ class ScoringEngine:
             budget = flags.get("price_budget_points")
             if expected is not None and math.isfinite(expected) and expected > 0:
                 ratio = price_eur / expected
-                like = f"what ads with similar hardware ask (about {expected:.0f} EUR)"
+                same = flags.get("same_laptop") or 0
+                if same > 1:
+                    like = f"what {same} other ads for the same laptop ask (about {expected:.0f} EUR)"
+                elif same:
+                    like = f"what another ad for the same laptop asks (about {expected:.0f} EUR)"
+                else:
+                    like = f"what ads for similar laptops ask (about {expected:.0f} EUR)"
                 if ratio <= _STRONG_PRICE:
                     why.append(f"Strong price: {price_eur:.0f} EUR is {1 - ratio:.0%} below {like}.")
                 elif ratio >= _HIGH_PRICE:
@@ -1070,8 +1147,8 @@ class ScoringEngine:
         else:
             why.append("No numeric price; kept as price-on-request (price score 0).")
 
-        cpu_source = "an estimate from similar models" if flags.get("cpu_tier") == "family" else "the benchmark table"
-        gpu_source = "an estimate from similar models" if flags.get("gpu_tier") == "family" else "the benchmark table"
+        cpu_source = _SCORE_SOURCES.get(flags.get("cpu_tier"), "the benchmark table")
+        gpu_source = _SCORE_SOURCES.get(flags.get("gpu_tier"), "the benchmark table")
 
         cpu_specs = listing.parsed_specs.cpu
         if cpu_specs.inferred_from and cpu_specs.normalized_name:
@@ -1121,6 +1198,14 @@ class ScoringEngine:
                     f"{_DISAGREEMENT_LABELS[part]}: the ad says {said or 'otherwise'}, {maker.source} says "
                     f"{theirs}. The worse counts, and confidence is lower."
                 )
+        factor = flags.get("graphics_factor", 1.0)
+        if "gpu_score" in self.weights and comps.get("gpu_score") is not None:
+            if specs.gpu.is_dedicated and factor != 1.0:
+                why.append(f"The graphics card gets {specs.card_watts} W here, which its score takes into account.")
+            elif factor < 1.0:
+                why.append("One memory stick: the built-in graphics are slower than usual, and score lower.")
+            elif factor > 1.0:
+                why.append("Two memory channels: the built-in graphics are faster than usual, and score higher.")
         for part, other in specs.also_said.items():
             why.append(f"{_DISAGREEMENT_LABELS[part]}: the ad also says {other}, so confidence is slightly lower.")
         if comps.get("ram") is None:
@@ -1146,10 +1231,23 @@ class ScoringEngine:
             why.append(f"Screen: {describe_screen(specs.screen)} ({screen:.0f}/100).")
         battery = comps.get("battery")
         if battery is not None and "battery" in self.weights:
-            why.append(
-                f"Battery: {specs.battery_wh:g} Wh, about {battery_hours(specs):.0f} hours of light use "
-                f"({battery:.0f}/100)."
-            )
+            if specs.battery_wh is None:
+                why.append(f"Battery: up to {specs.battery_hours:g} hours, the seller says ({battery:.0f}/100).")
+            else:
+                why.append(
+                    f"Battery: {specs.battery_wh:g} Wh, about {battery_hours(specs):.0f} hours of light use "
+                    f"({battery:.0f}/100)."
+                )
+
+        condition = judged_condition(listing)
+        if condition == "refurbished" and listing.condition == "new":
+            year = launch_year(specs.cpu.normalized_name)
+            why.append(f"Ticked as new, but its CPU is from {year}: counted as refurbished.")
+        faults = [words for kind, words in specs.faults.items() if kind != "lot"]
+        if faults:
+            why.append(f"Faults the ad admits to: {'; '.join(dict.fromkeys(faults))}.")
+        if "lot" in specs.faults:
+            why.append("Several laptops in one ad: its specs and price may be those of different ones.")
 
         if comps.get("freshness") is not None and comps["freshness"] >= 70:
             why.append("Listing is recent.")
@@ -1235,13 +1333,23 @@ def score_listings(
 def market_prices(listings: Sequence[Listing], hardware_provider: Any | None) -> MarketPrices | None:
     """What ads with the same hardware ask, learnt from ``listings`` (the
     active ads); None with too few priced ads with a known CPU. Hardware
-    scores come from ``hardware_provider``, as when scoring."""
-    return MarketPrices.fit(
-        Sample(
+    scores come from ``hardware_provider``, as when scoring; that of a CPU
+    named only by its family comes from the ads that name theirs."""
+    rows = [
+        (
             listing,
             _listing_effective_eur(listing),
             _lookup_hardware(hardware_provider, "cpu", listing.parsed_specs.cpu.normalized_name)[0],
-            _lookup_hardware(hardware_provider, "gpu", listing.parsed_specs.gpu.normalized_name)[0],
         )
         for listing in listings
-    )
+    ]
+    families = FamilyCpus(rows)
+    samples = []
+    for listing, price_eur, cpu in rows:
+        guess = families.guess(listing, price_eur)
+        samples.append(Sample(
+            listing, price_eur, cpu if guess is None else guess.whatever_the_price,
+            _lookup_hardware(hardware_provider, "gpu", listing.parsed_specs.gpu.normalized_name)[0],
+        ))
+    market = MarketPrices.fit(samples)
+    return None if market is None else replace(market, families=families)

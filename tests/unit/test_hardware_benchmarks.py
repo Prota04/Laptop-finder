@@ -115,6 +115,10 @@ class TestCpusNamedWithoutTheirEnding:
         assert benchmark_score("cpu", "AMD Ryzen 7 250").score == 75.0
         assert benchmark_score("cpu", "Intel Core 5 320").score == 50.0
 
+    def test_the_desktop_celeron_is_not_meant(self):
+        with_data(cpus={"intel celeron 5205u": 6.6})
+        assert benchmark_score("cpu", "Intel Celeron 5205").matched_key == "intel celeron 5205u"
+
     def test_a_snapdragon_code_with_another_last_digit(self):
         with_data(cpus={"qualcomm snapdragon x x126100": 52.0})
         assert benchmark_score("cpu", "Qualcomm Snapdragon X X1-26-101").score == 52.0
@@ -196,6 +200,72 @@ class TestPrecedence:
         with_data()
         match = benchmark_score("gpu", "Apple M1 GPU")
         assert (match.matched_key, match.tier) == ("apple m1", "exact")
+
+
+class TestGraphicsOrder:
+    """Parts of one design score by their size, whatever PassMark's few results say."""
+
+    @pytest.mark.parametrize(
+        "names",
+        [
+            ("Intel UHD Graphics N-series", "Intel UHD Graphics 16EU", "Intel UHD Graphics 32EU",
+             "Intel UHD Graphics 48EU", "Intel UHD Graphics 64EU", "Intel Iris Xe Graphics"),
+            ("Intel Graphics 3Xe", "Intel Graphics 4Xe", "Intel Arc Graphics", "Intel Arc 130T", "Intel Arc 140T"),
+            ("Intel Graphics 1Xe3", "Intel Graphics 2Xe3", "Intel Graphics 4Xe3", "Intel Arc B370", "Intel Arc B390"),
+            ("AMD Radeon 610M", "AMD Radeon 660M", "AMD Radeon 680M", "AMD Radeon 780M", "AMD Radeon 890M"),
+            ("NVIDIA GeForce GTX 1650 Laptop", "NVIDIA GeForce RTX 2050 Laptop", "NVIDIA GeForce RTX 3050 Laptop",
+             "NVIDIA GeForce RTX 3050 Ti Laptop", "NVIDIA GeForce RTX 3060 Laptop"),
+            ("Intel Iris Xe Graphics", "Apple A18 Pro GPU", "Apple M1 GPU", "Apple M2 GPU"),
+        ],
+    )
+    def test_the_larger_part_scores_more(self, names):
+        scores = [benchmark_score("gpu", name).score for name in names]
+        assert scores == sorted(scores) and len(set(scores)) == len(scores), scores
+
+    def test_a_workstation_card_named_without_ada(self):
+        assert benchmark_score("gpu", "NVIDIA Quadro RTX 2000").matched_key == "nvidia rtx 2000 ada laptop gpu"
+
+
+class TestNamesInNoList:
+    """The figure of the closest listed laptop chip, as an estimate."""
+
+    @pytest.mark.parametrize(
+        ("name", "closest"),
+        [
+            ("Intel Core i7-7700QH", "intel core i7-7700hq"),    # the ending is wrong
+            ("Intel Core Ultra 7 355U", "intel core ultra 7 355"),
+            ("Intel Core i5-1235AU", "intel core i5-1235u"),
+            ("Intel Core i7-7200U", "intel core i5-7200u"),      # the tier is wrong
+            ("Intel Core i7-1335U", "intel core i5-1335u"),
+            ("Intel Core i7-8265", "intel core i5-8265u"),
+            ("Intel Core i5-8520U", "intel core i5-8365u"),      # the number is wrong
+            ("Intel Core i7-8566", "intel core i7-8565u"),
+            ("AMD Ryzen 3 7020U", "amd ryzen 3 7320u"),
+        ],
+    )
+    def test_the_closest_one(self, name, closest):
+        match = benchmark_score("cpu", name)
+        assert (match.matched_key, match.tier) == (closest, "family")
+
+    def test_a_power_class_is_kept(self):
+        """A "250H" missing from the lists is not a slow 250U, and a missing
+        5700U not the desktop 5700."""
+        with_data(cpus={"intel core 7 250u": 47.0, "intel core 7 240h": 71.0})
+        assert benchmark_score("cpu", "Intel Core 7 250H").matched_key == "intel core 7 240h"
+        with_data(cpus={"amd ryzen 7 5700": 68.0, "amd ryzen 7 5825u": 51.0})
+        assert benchmark_score("cpu", "AMD Ryzen 7 5700U").matched_key == "amd ryzen 7 5825u"
+
+    def test_another_generation_is_not_close(self):
+        with_data(cpus={"intel core i5-8250u": 21.7})
+        assert benchmark_score("cpu", "Intel Core i5-1235U").matched_key == "core i5 gen 12"
+
+    def test_the_formulas_stay_near_the_listed_chips(self):
+        """Without any list, the figure from family, generation and power class."""
+        listed = dataset().cpus
+        with_data()
+        for name in ("Intel Core Ultra 5 325", "Intel Core Ultra 7 355", "Intel Core Ultra 7 165U",
+                     "AMD Ryzen 9 5900HX", "AMD Ryzen AI 9 HX 370", "AMD Ryzen AI Max 390"):
+            assert benchmark_score("cpu", name).score == pytest.approx(listed[benchmark_key("cpu", name)], abs=8), name
 
 
 class TestLoading:

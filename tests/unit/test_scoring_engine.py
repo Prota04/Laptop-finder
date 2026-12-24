@@ -66,7 +66,7 @@ def make_listing(
 ) -> Listing:
     price_norm = round(bam_to_eur(price_bam), 2) if price_bam is not None else None
     specs = ParsedSpecs(
-        cpu=CpuSpecs(normalized_name=cpu_name),
+        cpu=CpuSpecs(normalized_name=cpu_name, model=cpu_name and cpu_name.split()[-1]),
         gpu=GpuSpecs(normalized_name=gpu_name),
         ram_gb=ram_gb,
         storage_gb=storage_gb,
@@ -388,7 +388,8 @@ class TestHardwareScores:
                     return None
             return P()
 
-        plain, listed, guess = (score([make_listing("E")], provider=provider(t)).scored_listings[0]
+        listing = with_specs(make_listing("E"), ram_channels=2)
+        plain, listed, guess = (score([listing], provider=provider(t)).scored_listings[0]
                                 for t in (None, "exact", "family"))
         assert plain.final_score == listed.final_score == guess.final_score
         assert plain.confidence - listed.confidence == pytest.approx(0.05)
@@ -583,8 +584,9 @@ class TestConfidenceScaledScore:
     def test_a_confident_listing_keeps_its_whole_score(self) -> None:
         provider = FakeProvider(cpus={"intel core i5-8250u": 50.0},
                                 gpus={"intel uhd graphics 620": 5.0})
-        s = score([make_listing("OK", gpu_name="Intel UHD Graphics 620")],
-                  provider=provider).scored_listings[0]
+        listing = make_listing("OK", gpu_name="Intel UHD Graphics 620")
+        listing = with_specs(listing, ram_channels=2)
+        s = score([listing], provider=provider).scored_listings[0]
         assert s.confidence == 1.0
         assert s.final_score == s.weighted_score
         assert not any("Score lowered" in r for r in s.reasons)
@@ -709,6 +711,13 @@ class TestScreenAndBattery:
         specs = ParsedSpecs(cpu=CpuSpecs(normalized_name=cpu, model=model), gpu=GpuSpecs(is_dedicated=dedicated),
                             battery_wh=52.6, battery_health=health)
         assert battery_hours(specs) == pytest.approx(hours, abs=0.1)
+
+    def test_the_hours_the_seller_gives_count_without_a_capacity(self) -> None:
+        said = with_extras(make_listing("S"), battery_hours=3.0)
+        profile = make_profile(weights={"battery": 50, "ram": 50})
+        deal = score([said], profile).scored_listings[0]
+        assert deal.component_scores["battery"] == 20.0
+        assert "Battery: up to 3 hours, the seller says (20/100)." in deal.reasons
 
     def test_unknown_screen_or_battery_costs_no_confidence(self) -> None:
         profile = make_profile(weights={**DEFAULT_WEIGHTS, "screen": 10, "battery": 10})

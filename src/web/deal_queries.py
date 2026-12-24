@@ -18,6 +18,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from src.services.condition import judge_condition
 from src.utils.i18n import _, stored_text
 
 __all__ = [
@@ -33,6 +34,9 @@ __all__ = [
 #: Columns exposed by every deal row (PRD §14 dashboard table + detail page).
 #: The ``+`` keeps SQLite off ``idx_scores_profile_score``: it would pick that
 #: index to save a sort, then walk the profile's whole score history per listing.
+#: CROSS JOIN makes SQLite go through the ads and look up each one's score. With
+#: a profile and a least score it would start from the scores instead and go
+#: through every ad for each: over a minute for the dashboard with 5,400 ads.
 _DEAL_SELECT = """
 SELECT
     l.listing_id,
@@ -51,6 +55,8 @@ SELECT
     l.condition,
     CAST(json_extract(l.listing_json, '$.raw_attributes.sponsored_level') AS INTEGER) AS promoted,
     s.confidence,
+    s.score_low,
+    s.score_high,
     l.parsed_specs_json,
     s.profile_name,
     s.final_score,
@@ -64,7 +70,7 @@ SELECT
     (SELECT MAX(p.price_bam) FROM price_history p
       WHERE p.source = l.source AND p.listing_id = l.listing_id) AS highest_price
 FROM listings l
-JOIN scores s ON s.id = (
+CROSS JOIN scores s ON s.id = (
     SELECT s2.id
     FROM scores s2
     WHERE s2.source = l.source
@@ -224,6 +230,7 @@ def fetch_deals(
         gpu = specs.get("gpu") or {}
         d["cpu_name"] = cpu.get("normalized_name") or cpu.get("raw") or None
         d["gpu_name"] = gpu.get("normalized_name") or gpu.get("raw") or None
+        d["condition"] = shown_condition(d.get("condition"), specs)
         d["cpu_note"] = borrowed_note(cpu)
         d["gpu_note"] = borrowed_note(gpu)
         d["cpu_assumed"] = bool(cpu.get("inferred_from")) and not cpu.get("inferred_exact")
@@ -252,6 +259,15 @@ def borrowed_note(part: dict[str, Any]) -> str | None:
     if part.get("inferred_exact", True):
         return _("Not named in the ad: taken from {origin}", origin=stored_text(source))
     return _("Not named in the ad: assumed from {origin}", origin=stored_text(source))
+
+
+def shown_condition(ticked: str | None, specs: dict[str, Any]) -> str:
+    """The condition the ad is judged by, which may differ from the one ticked."""
+    cpu = specs.get("cpu") or {}
+    assumed = cpu.get("inferred_from") and not cpu.get("inferred_exact")
+    return judge_condition(
+        ticked or "unknown", None if assumed else cpu.get("normalized_name"), specs.get("faults") or {}
+    )
 
 
 def _ram_display(specs: dict[str, Any]) -> str | None:

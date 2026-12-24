@@ -352,19 +352,19 @@ def test_graphics_memory_is_not_mistaken_for_ram(title, ram):
         ("i5-8250U", "Intel UHD Graphics 620"),
         ("i7-8750H", "Intel UHD Graphics 630"),
         ("i7-4510U", "Intel HD Graphics 4400"),
-        ("i5-1035G1", "Intel UHD Graphics"),
+        ("i5-1035G1", "Intel UHD Graphics G1"),
         ("i7-1065G7", "Intel Iris Plus Graphics"),
-        ("i3-1115G4", "Intel UHD Graphics"),
+        ("i3-1115G4", "Intel UHD Graphics 48EU"),
         ("i5-1135G7", "Intel Iris Xe Graphics"),
-        ("i5-11400H", "Intel UHD Graphics"),
+        ("i5-11400H", "Intel UHD Graphics 16EU"),
         ("i5-1235U", "Intel Iris Xe Graphics"),
-        ("i3-1215U", "Intel UHD Graphics"),
+        ("i3-1215U", "Intel UHD Graphics 64EU"),
         ("i5-12500H", "Intel Iris Xe Graphics"),
-        ("i7-13620H", "Intel UHD Graphics"),  # the cut-down H parts
-        ("i7-14650HX", "Intel UHD Graphics"),
+        ("i7-13620H", "Intel UHD Graphics 64EU"),  # the cut-down H parts
+        ("i7-14650HX", "Intel UHD Graphics 16EU"),
         ("Core 7 150U", "Intel Iris Xe Graphics"),
         ("Core Ultra 5 125H", "Intel Arc Graphics"),
-        ("Core Ultra 7 155U", "Intel Graphics"),
+        ("Core Ultra 7 155U", "Intel Graphics 4Xe"),
         ("Core Ultra 5 225H", "Intel Arc 130T"),
         ("Core Ultra 7 258V", "Intel Arc 140V"),
         ("Celeron N4020", "Intel UHD Graphics 600"),
@@ -381,7 +381,10 @@ def test_graphics_memory_is_not_mistaken_for_ram(title, ram):
         ("Ryzen AI 5 340", "AMD Radeon 840M"),
         ("Ryzen AI 7 445", "AMD Radeon 840M"),
         ("Ryzen AI Max+ 395", "AMD Radeon 8060S"),
-        ("Core 3 N355", "Intel UHD Graphics"),
+        ("Core 3 N355", "Intel UHD Graphics N-series 32EU"),
+        ("Celeron N4500", "Intel UHD Graphics N-series"),
+        ("Core Ultra 5 325", "Intel Graphics 4Xe3"),  # a Core Ultra 5 322 has half as much
+        ("Core Ultra 5 322", "Intel Graphics 2Xe3"),
         ("Snapdragon X X1-26-100", "Qualcomm Adreno X1-45"),
         # Chips whose names say otherwise.
         ("i7-5650U", "Intel HD Graphics 6000"),  # an i7-5500U has HD 5500
@@ -499,6 +502,7 @@ class TestNamesReadAsAnotherCpu:
             # a shop's code (i5, 12 GB, 256 GB) behind the ASUS model number
             ("Laptop ASUS VivoBook 14 X1404VA-I512256", "Intel Core i5 13th Gen", None),
             ("ASUS VivoBook 15 X1504ZA-I38128", "Intel Core i3 12th Gen", None),
+            ("ASUS VivoBook 14 X1404VA-I38128 i3-1315U 8GB 128GB Win11", "Intel Core i3-1315U", "1315U"),
             ("ASUS VivoBook X1404VA-I38128 14\" 1920x1080 , Core i3-1315U 8GB", "Intel Core i3-1315U", "1315U"),
             # Intel's Core m, not Apple's M5
             ("HP X2 1012-G1 Core m5-6y54, bolji od Apple tableta", "Intel Core m5-6Y54", "6Y54"),
@@ -646,6 +650,39 @@ class TestSizesThatAreSomethingElse:
     def test_sizes(self, text, ram, storage):
         assert (sn.normalize_ram(text), sn.normalize_storage(text).capacity_gb) == (ram, storage)
 
+    @pytest.mark.parametrize("text, ram, storage", [
+        ("U5 225U/16/512/Touch/W11P", 16, 512), ("i5/8/500/30cycle", 8, 500), ("Intel N100/8/128/UHD", 8, 128),
+        ("R7/16/512/15,6\"", 16, 512), ("A18 Pro 256/8GB", 8, 256), ("i5 120U; 512/16GB; 15,6''", 16, 512),
+        # The number before the memory is the CPU's.
+        ("Ultra 5 322/16GB/512GB/15.3\"", 16, 512), ("AI 7 350/16GB/1TB/Win11", 16, 1024),
+        ("A6 6310/4GB/120SSD", 4, 120), ("Core 5 320/16GB", 16, None),
+    ])
+    def test_sizes_between_slashes(self, text, ram, storage):
+        assert (sn.normalize_ram(text), sn.normalize_storage(text).capacity_gb) == (ram, storage)
+
+    @pytest.mark.parametrize("text, inches", [
+        ("gtx 980m 8gb,17.3\"", 17.3), ("AMD Ryzen 5 7520U,15.6\" FHD", 15.6), ("3,15.6\"", None),
+    ])
+    def test_a_screen_right_after_a_comma(self, text, inches):
+        assert sn.normalize_screen_inches(text) == inches
+
+    @pytest.mark.parametrize("text, cpu", [
+        ("HP 8540p i7-M620/8/300", "Intel Core i7-620M"), ("Core(TM) i5 CPU M 520 @ 2.4GHz", "Intel Core i5-520M"),
+        ("Alienware i7 q820, 8GB", "Intel Core i7-820QM"), ("Chromebook MediaTek Kompanio 540", "MediaTek Kompanio 540"),
+        ("i5 M.2 512GB", "Intel Core i5"), ("i5 M500GB", "Intel Core i5"),
+    ])
+    def test_the_first_core_i_chips_as_windows_shows_them(self, text, cpu):
+        assert sn.normalize_cpu(text).canonical == cpu
+
+    @pytest.mark.parametrize("text, gpu", [
+        ("Nvidia  NVS 5100 1 GB", "NVIDIA NVS 5100M"), ("ATI Fire Pro M5950", "AMD FirePro M5950"),
+        ("FirePro W5170M", "AMD FirePro W5170M"), ("Radeon Pro 560X", "AMD Radeon Pro 560X"),
+        ("RTX 2000", "NVIDIA RTX 2000 Ada"), ("RTX 3000", "NVIDIA Quadro RTX 3000"),
+        ("GTX 880 4GB", "NVIDIA GeForce GTX 880M"), ("GTX 980", "NVIDIA GeForce GTX 980 Laptop"),
+    ])
+    def test_cards_of_business_and_older_laptops(self, text, gpu):
+        assert sn.normalize_gpu(text).canonical == gpu
+
     def test_an_880m_next_to_an_intel_chip_is_a_geforce(self):
         assert sn.normalize_gpu("i7 4 Gen Intel GTC 880M 8 giga").canonical == "NVIDIA GeForce GTX 880M"
         assert sn.normalize_gpu("Ryzen AI 9 365, 880M grafika").canonical == "AMD Radeon 880M"
@@ -749,7 +786,8 @@ class TestScreenAndBattery:
     @pytest.mark.parametrize(
         "text",
         ["Laptop Dell Latitude 7410 x360 i5", "HP 250 G9 FHD kamera Intel UHD Graphics", "Laptop 2k KM hitno",
-         "Intel HD Graphics 620", "HDMI 4K izlaz", None],
+         "Intel HD Graphics 620", "HDMI 4K izlaz", "GRAFIKA: INTEL UHD\nEKRAN: 17\"",
+         "HP Probook 650 G4 i5-8250U/16/256/ UHD", None],
     )
     def test_not_a_screen(self, text):
         assert sn.normalize_screen(text) is None

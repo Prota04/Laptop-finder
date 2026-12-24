@@ -90,7 +90,13 @@
   <fieldset>
     <legend>{{ _("Notification Thresholds") }}</legend>
     <div class="fieldset-body">
+    <p class="muted">{{ _("Each profile announces its own best ads, so an alert means as much in one as in another. The minimum score counts for profiles with fewer than {n} scored ads, or for all when the share is 0. A profile's own alert score comes first.", n=min_ads) }}</p>
     <div class="form-grid">
+      <label>
+        {{ _("Announce the Best (% of a profile's ads)") }}
+        <input type="number" name="alert_best_percent" step="any" min="0" max="100"
+               value="{{ form_data.get('alert_best_percent', '') }}">
+      </label>
       <label>
         {{ _("Minimum Score (0–100)") }}
         <input type="number" name="minimum_score" step="any" min="0" max="100"

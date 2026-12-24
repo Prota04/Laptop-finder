@@ -4,11 +4,12 @@ An ad that names its laptop's exact code (see :mod:`src.services.laptop_models`)
 can be looked up, and :mod:`src.services.catalog_check` compares the ad with
 the answer:
 
-* **Icecat's open catalog** for Lenovo, ASUS and Acer codes
+* **Icecat's open catalog** for Lenovo and ASUS codes
   (``live.icecat.biz``, with a free Open Icecat account's username in
   ``catalog.icecat_username``; without one it is not asked). It names the CPU,
   the graphics, the memory, the storage, the screen, the battery and the
-  build. In December 2026 it knew 49 of 134 such codes from CPU-less ads.
+  build. In December 2026 it knew 54 of 169 such codes. It is not asked about
+  Acer (1 of 18 known), nor MSI, Dell and Gigabyte (0 of 8).
 * **HP PartSurfer**, HP's parts lookup, for HP product numbers ("B9YX4ET"; it
   does not know model names such as "15-fd0127dx"). The product name says the
   CPU in HP's short form, the memory and the storage ("HP P4G1i16 U5 225U 16
@@ -42,7 +43,7 @@ __all__ = ["PARTS", "CatalogAnswer", "catalog_for", "hp_cpu", "look_up", "parse_
 ICECAT_URL = "https://live.icecat.biz/api"
 PARTSURFER_URL = "https://partsurfer.hpcloud.hp.com/bff/proxy/get"
 #: Model-code brand (as :mod:`laptop_models` keys it) -> Icecat's brand name.
-ICECAT_BRANDS = {"lenovo": "Lenovo", "asus": "ASUS", "acer": "Acer"}
+ICECAT_BRANDS = {"lenovo": "Lenovo", "asus": "ASUS"}
 #: Seconds between two requests to a catalog.
 DELAY_SECONDS = 1.5
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; laptop-deal-tracker)"}
@@ -62,6 +63,7 @@ class CatalogAnswer:
     ram_gb: int | None = None
     ram_type: str | None = None  # "DDR5", "LPDDR5X" ...
     ram_speed_mts: int | None = None
+    ram_channels: int | None = None  # 1: one stick, 2: two or soldered
     storage_gb: int | None = None
     storage_type: str | None = None  # "SSD" | "HDD"
     screen_inches: float | None = None
@@ -74,7 +76,9 @@ class CatalogAnswer:
 
 
 #: :class:`CatalogAnswer` fields kept as ``parts`` (see :meth:`CatalogAnswer.parts`).
-PARTS = ("dedicated", "ram_gb", "ram_type", "ram_speed_mts", "storage_gb", "storage_type", "screen_inches")
+PARTS = (
+    "dedicated", "ram_gb", "ram_type", "ram_speed_mts", "ram_channels", "storage_gb", "storage_type", "screen_inches",
+)
 
 
 def catalog_for(code_key: str, *, icecat: bool) -> str | None:
@@ -169,6 +173,7 @@ def parse_icecat(payload: dict[str, Any]) -> CatalogAnswer:
         ram_gb=_gigabytes(features.get("Internal memory", "")),
         ram_type=ram.type,
         ram_speed_mts=ram.speed_mts,
+        ram_channels={"single-channel": 1, "dual-channel": 2}.get(features.get("Memory channels", "").lower()),
         storage_gb=storage.capacity_gb if storage.type in ("SSD", "HDD") else None,
         storage_type=storage.type if storage.type in ("SSD", "HDD") else None,
         screen_inches=float(diagonal.group(1)) if diagonal else None,
@@ -206,6 +211,9 @@ def parse_partsurfer(payload: dict[str, Any]) -> CatalogAnswer:
     graphics = only(["dedicated" if re.search(r"\bDSC\b", b) else "built in" for b in boards])
     gpu = only([_hp_gpu(b) for b in boards]) if graphics == "dedicated" else None
     ram = only([(r.type, r.speed_mts) for r in map(sn.normalize_ram_type, memory)]) or (None, None)
+    # One stick is listed whatever their number: 8 GB in a laptop with 16 means two.
+    stick = only([sn.normalize_ram(m) for m in memory])
+    channels = {1: 1, 2: 2}.get(int(sized.group(2)) / stick) if sized and stick else None
     storage_gb = int(sized.group(3)) * (1024 if sized.group(4) else 1) if sized else None
     screen = only([_hp_inches(p) for p in panels]) or _hp_inches(name, product_name=True)
     builds = {w for b in every(r"\b(?:BASE ENCLOSURE|TOP COVER|BACK COVER)\b")
@@ -224,6 +232,7 @@ def parse_partsurfer(payload: dict[str, Any]) -> CatalogAnswer:
         ram_gb=int(sized.group(2)) if sized else None,
         ram_type=ram[0],
         ram_speed_mts=ram[1],
+        ram_channels=channels,
         storage_gb=storage_gb or only([_drive_gb(m) for m in drives]),
         storage_type=only([m.group(1).upper() for m in drives]),
         screen_inches=screen,

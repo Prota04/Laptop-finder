@@ -3,6 +3,11 @@
 {% if level %}<span class="badge" title="{{ _('The seller paid OLX to show this ad higher, on the home page too. It is scored like any other ad.') if level >= 2 else _('The seller paid OLX to show this ad higher. It is scored like any other ad.') }}">{{ _("Promoted") }}</span>{% endif %}
 {%- endmacro %}
 
+{# "62–68": where the score most likely lies, when that is a point or more wide. #}
+{% macro score_range(s) -%}
+{% if s.score_low is not none and s.score_high is not none and s.score_low is defined and s.score_high - s.score_low >= 1 %}<span class="meta score-range" title="{{ _('Where the score most likely lies: the ad leaves out how its memory is fitted, how much power its chips get or another part') }}">{{ "%.0f"|format(s.score_low) }}–{{ "%.0f"|format(s.score_high) }}</span>{% endif %}
+{%- endmacro %}
+
 {% macro deal_row(d, full_trust, alert_score, compare=false, explain=false) -%}
 {% set conf_level = confidence_level(d.confidence, full_trust) %}
 <tr>
@@ -12,6 +17,7 @@
   <td class="num" data-label="{{ _('Score') }}">
     <span class="score{{ ' score-deal' if d.final_score is not none and d.final_score >= alert_score else '' }}"
           title="{{ stored_text(d.explanation) }}">{{ "%.1f"|format(d.final_score) if d.final_score is not none else "—" }}</span>
+    {{ score_range(d) }}
   </td>
   <td class="title-cell">
     <a href="/deals/{{ d.source }}/{{ d.listing_id }}" class="clamp-2">{{ d.title }}</a>

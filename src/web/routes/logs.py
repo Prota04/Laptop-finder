@@ -4,12 +4,23 @@ the scans of older result pages are."""
 from __future__ import annotations
 
 import json
+from typing import Any
 
 from fastapi import APIRouter, Request
 
-from src.web.presenters import scans
+from src.services.scheduler import ACCURACY_KEY, FURTHEST_KEY
+from src.web.presenters import accuracy_table, scans
 
 router = APIRouter()
+
+
+def _kept(storage: Any, key: str) -> list[dict[str, Any]]:
+    """A list a check left for this page; empty when there is none to read."""
+    try:
+        kept = json.loads(storage.get_meta(key) or "[]")
+    except Exception:
+        return []
+    return kept if isinstance(kept, list) else []
 
 
 @router.get("/logs")
@@ -27,5 +38,9 @@ async def logs_page(request: Request, limit: int = 20):
     return request.app.state.templates.TemplateResponse(
         request,
         "logs.html",
-        {"runs": runs, "scans": scans(storage, request.app.state.config)},
+        {
+            "runs": runs, "scans": scans(storage, request.app.state.config),
+            "accuracy": accuracy_table(_kept(storage, ACCURACY_KEY)),
+            "furthest": _kept(storage, FURTHEST_KEY),
+        },
     )

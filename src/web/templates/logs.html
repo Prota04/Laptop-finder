@@ -85,4 +85,46 @@
   {% endif %}
 </section>
 {% endfor %}
+
+{% if accuracy %}
+<section class="section" aria-labelledby="accuracy">
+  <div class="section-head"><h2 id="accuracy">{{ _("Accuracy") }}</h2></div>
+  <p class="meta">{{ _("How well ads are read and prices predicted, measured once a day. A figure clearly worse than in the week before is marked, and the check warns of it.") }}</p>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>{{ _("Figure") }}</th><th class="num">{{ accuracy.at|local_time }}</th>{% if accuracy.before_at %}<th class="num">{{ accuracy.before_at|local_time }}</th>{% endif %}</tr></thead>
+      <tbody>
+        {% for row in accuracy.rows %}
+        <tr>
+          <td>{{ _(row.name) }}</td>
+          <td class="num">{{ '%.1f'|format(row.now) }}%{% if row.worse %} <span class="badge badge-warn">{{ _("Worse") }}</span>{% endif %}</td>
+          {% if accuracy.before_at %}<td class="num">{% if row.before is not none %}{{ '%.1f'|format(row.before) }}%{% else %}—{% endif %}</td>{% endif %}
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+
+{% if furthest %}
+<section class="section" aria-labelledby="furthest">
+  <div class="section-head"><h2 id="furthest">{{ _("Furthest from the expected price") }}</h2></div>
+  <p class="meta">{{ _("Look at these first: a price far off often means that the ad was read wrong.") }}</p>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>{{ _("Listing") }}</th><th class="num">{{ _("Asks") }}</th><th class="num">{{ _("Expected") }}</th></tr></thead>
+      <tbody>
+        {% for ad in furthest %}
+        <tr>
+          <td><a href="/deals/{{ ad.source }}/{{ ad.listing_id }}">{{ ad.title }}</a></td>
+          <td class="num">{{ ad.price_eur }} EUR</td>
+          <td class="num">{{ ad.expected_eur }} EUR</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
 {% endblock %}

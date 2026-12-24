@@ -241,6 +241,8 @@ table, .num, input[type="number"] { font-variant-numeric: tabular-nums; }
   display: inline-block; min-width: 40px; padding: 2px 6px; border-radius: 4px;
   font-weight: 700; text-align: center; border: 1px solid var(--border); background: var(--surface);
 }
+.score-range { display: block; margin-top: 2px; white-space: nowrap; font-size: 11px; }
+.panel-head .score-range, .meta .score-range { display: inline; margin: 0 0 0 4px; }
 .score-deal { color: var(--deal); border-color: var(--ok-line); background: var(--ok-bg); }
 .conf { font-weight: 650; }
 .conf-ok { color: var(--ok); } .conf-warn { color: var(--warn); } .conf-err { color: var(--err); }

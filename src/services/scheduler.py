@@ -69,6 +69,8 @@ from ..utils.formatters import format_deal_digest
 from ..utils.rate_limit import BlockedError, RateLimitExceeded
 from . import digest
 from .listing_parser import ListingParser, ParseError, ParseResult, parser_version
+from . import accuracy
+from .alert_threshold import alert_score
 from .catalog_check import check_against_maker, maker_specs
 from .laptop_models import laptop_models
 from .model_inference import ModelEvidence, borrow_hardware
@@ -139,6 +141,15 @@ BREAK_IN_CHECKS = timedelta(days=1)
 BREAKS_KEY = "check_breaks:{source}"
 RESTORED_KEY = "gone_ads_restored:{source}"
 RESTORE_SEEN_WITHIN = timedelta(days=30)
+#: What an ad asked still tells the market price for this long after it is gone.
+PRICES_KEPT_FOR = timedelta(days=45)
+#: The daily accuracy figures, oldest first, and the ads whose price is
+#: furthest from the expected one (JSON). A day is compared with the week before.
+ACCURACY_KEY = "accuracy_days"
+FURTHEST_KEY = "accuracy_furthest"
+ACCURACY_EVERY = timedelta(hours=20)
+ACCURACY_USUAL_DAYS = 7
+ACCURACY_DAYS_KEPT = 90
 
 #: ``meta`` key of the price drops found on ads' own pages since the last
 #: alerts, for the next check's: [source, listing id, old, new price in EUR].
@@ -428,6 +439,9 @@ class PipelineScheduler:
         # their own (see :meth:`_page_budget`).
         self._page_budgets: dict[tuple[str, bool], _PageBudget] = {}
         self._catalog_asked = 0
+        #: Each profile's alert score, worked out once per check and again once
+        #: its ads are scored.
+        self._thresholds: dict[str, float] = {}
         #: Each source's rate limiter, so that the next adapter keeps its pace.
         self._limiters: dict[str, Any] = {}
         #: Older ads whose pages the last check left to be read before the
@@ -457,6 +471,7 @@ class PipelineScheduler:
         i18n.use(config.language)
         interval_changed = config.check_interval_minutes != self.config.check_interval_minutes
         self.config = config
+        self._thresholds.clear()
         self.parser = ListingParser(config)
         apply = getattr(self.notifier, "update_config", None)
         if callable(apply):
@@ -607,6 +622,7 @@ class PipelineScheduler:
         self.progress = RunProgress(result.run_id, result.started_at, self._progress_plan())
         self._adapters, self._page_budgets, self._catalog_asked = {}, {}, 0
         self._waiting_pages = {}
+        self._thresholds.clear()
         result.warnings, self._between_checks = self._between_checks, []
         log.info("run %s started (dry_run=%s)", result.run_id, dry_run)
         try:
@@ -1320,7 +1336,7 @@ class PipelineScheduler:
             for p in self.config.active_profiles
         ]
         try:
-            market = market_prices(on_offer, self._build_score_provider())
+            market = market_prices([*on_offer, *self._gone_lately()], self._build_score_provider())
             keep = could_be_a_deal(listings, bars, self.config, market=market, now=self._now_fn())
         except Exception as exc:  # defensive: reading too many pages beats reading none
             r.warnings.append(f"could not tell which ad pages are worth reading: {exc}")
@@ -1351,8 +1367,9 @@ class PipelineScheduler:
     ) -> None:
         """Look up the exact model codes of ``wanted`` ads in the makers'
         catalogs (:mod:`src.sources.spec_catalog`), those of ads that do not
-        name their CPU first; the borrow phase compares the ads with the
-        answers kept."""
+        name their CPU first, and HP's before others; the borrow phase compares
+        the ads with the answers kept. Last come the codes whose answer dates
+        from before the app read all it reads now."""
         left = CATALOG_LOOKUPS_PER_RUN - self._catalog_asked
         if left <= 0 or self.catalog_lookup is None:
             return
@@ -1364,6 +1381,7 @@ class PipelineScheduler:
             r.warnings.append(f"catalog answers unreadable: {exc}")
             return
         unnamed: dict[str, bool] = {}  # code -> whether an ad for it leaves its CPU out
+        outdated: set[str] = set()
         for listing in listings:
             if not wanted(listing) or listing.is_accessory_or_parts:
                 continue
@@ -1373,10 +1391,16 @@ class PipelineScheduler:
                 answer = known.get(model.key)
                 if not model.exact or not spec_catalog.catalog_for(model.key, icecat=bool(icecat)):
                     continue
-                if answer and (answer["found"] or now - datetime.fromisoformat(answer["looked_up_at"]) < CATALOG_RETRY):
+                if answer and answer["found"]:
+                    if set(spec_catalog.PARTS) <= answer["parts"].keys():
+                        continue
+                    outdated.add(model.key)
+                elif answer and now - datetime.fromisoformat(answer["looked_up_at"]) < CATALOG_RETRY:
                     continue
                 unnamed[model.key] = unnamed.get(model.key, False) or cpu_unnamed
-        codes = sorted(unnamed, key=lambda code: not unnamed[code])  # stable: new ads' order kept
+        # HP's own list knows nearly every code it is asked, Icecat a third.
+        # Stable, so new ads' order is kept.
+        codes = sorted(unnamed, key=lambda code: (code in outdated, not unnamed[code], not code.startswith("hp ")))
         refused: set[str] = set()
         async with httpx.AsyncClient(timeout=20.0) as client:
             for code in codes[:left]:
@@ -1457,7 +1481,8 @@ class PipelineScheduler:
         for listing in listings:
             try:
                 specs = listing.parsed_specs
-                borrowed = specs.cpu.inferred_from or specs.gpu.inferred_from or specs.catalog is not None
+                borrowed = (specs.cpu.inferred_from or specs.gpu.inferred_from or specs.ram_channels_from
+                            or specs.catalog is not None)
                 plain = self.parser.refresh_specs(listing) if borrowed else listing
                 checked = self._check_against_makers(plain, answers, scores, tally)
                 new = borrow_hardware(checked, evidence)
@@ -1489,7 +1514,7 @@ class PipelineScheduler:
         """Active listings from earlier runs, to be scored again (PRD §15).
 
         After an update to spec reading, their specs are read again from their
-        stored text, so the better reading reaches them too, and changed specs
+        stored text and page, so the better reading reaches them too, and changed specs
         are saved; with ``borrow``, hardware is then taken from other ads
         again (a check does that for all its ads later). Otherwise their
         stored specs are already what reading and borrowing would give, and
@@ -1509,9 +1534,11 @@ class PipelineScheduler:
             return stored
         out: list[Listing] = []
         failed = 0
+        pages = self._read_ad_pages(r, {l.source for l in stored})
         for listing in stored:
             try:
-                fresh = self.parser.refresh_specs(listing)
+                page = pages[listing.source].get(listing.listing_id)
+                fresh = self.parser.refresh_specs(self.parser.with_details(listing, page))
                 if fresh is not listing:
                     self.storage.update_specs(fresh)
                 listing = fresh
@@ -1596,15 +1623,17 @@ class PipelineScheduler:
             r.scored_count += sr.scored_count
             r.excluded_count += sr.excluded_count
             self._save_score_history(r, sr, profile, provider)
+        self._thresholds.clear()
+        self._accuracy_phase(r, listings, market)
 
     def _market_prices(
         self, r: RunResult, listings: Sequence[Listing], provider: Any
     ) -> MarketPrices | None:
-        """What ads with the same hardware ask, learnt from this check's ads
-        (every active one), so prices are judged against it; None judges them
-        by each profile's budget alone."""
+        """What ads for such laptops ask, learnt from this check's ads (every
+        active one) and those gone lately, so prices are judged against it;
+        None judges them by each profile's budget alone."""
         try:
-            market = market_prices(listings, provider)
+            market = market_prices([*listings, *self._gone_lately()], provider)
         except Exception as exc:  # defensive: the budget can still judge prices
             r.warnings.append(f"market prices not worked out, prices judged by budget alone: {exc}")
             log.exception("market prices could not be fitted")
@@ -1620,6 +1649,31 @@ class PipelineScheduler:
                 market.ads, (math.exp(market.typical_miss) - 1.0) * 100.0,
             )
         return market
+
+    def _accuracy_phase(self, r: RunResult, listings: Sequence[Listing], market: MarketPrices | None) -> None:
+        """Once a day: how well ads are read and prices predicted
+        (:mod:`src.services.accuracy`), kept for the Logs page, with a warning
+        for each figure clearly worse than in the days before."""
+        now = self._now_fn()
+        try:
+            days = json.loads(self.storage.get_meta(ACCURACY_KEY) or "[]")
+            if days and now - datetime.fromisoformat(days[-1]["at"]) < ACCURACY_EVERY:
+                return
+            figures = accuracy.measure(listings, market)
+            for name, (usual, today) in accuracy.what_got_worse(
+                figures, [day["figures"] for day in days[-ACCURACY_USUAL_DAYS:]]
+            ).items():
+                r.warnings.append(f"accuracy got worse: {accuracy.FIGURES[name][0]}: {today:.1f}%, usually {usual:.1f}%")
+            days.append({"at": now.isoformat(timespec="seconds"), "figures": figures})
+            self.storage.set_meta(ACCURACY_KEY, json.dumps(days[-ACCURACY_DAYS_KEPT:]))
+            self.storage.set_meta(
+                FURTHEST_KEY, json.dumps(accuracy.furthest_from_expected(market, listings), ensure_ascii=False))
+        except Exception as exc:  # measuring must never cost a check anything
+            r.warnings.append(f"accuracy not measured: {exc}")
+            log.exception("accuracy could not be measured")
+
+    def _gone_lately(self) -> list[Listing]:
+        return self.storage.gone_listings(seen_since=self._now_fn() - PRICES_KEPT_FOR)
 
     def _save_score_history(
         self, r: RunResult, sr: ScoringResult, profile: SearchProfile, provider: Any
@@ -1674,6 +1728,8 @@ class PipelineScheduler:
             hardware_data_source=hardware_source,
             confidence=sl.confidence,
             explanation=" ".join(sl.reasons),
+            score_low=sl.score_low,
+            score_high=sl.score_high,
             scored_at=self._now_fn(),
         )
 
@@ -1723,7 +1779,7 @@ class PipelineScheduler:
                 event = "price_drop"
                 reason = (
                     f"price dropped {pct:.1f}% (was ~{old_eur:.0f} EUR); score "
-                    f"{sl.final_score:.1f} >= {threshold:.0f}"
+                    f"{sl.final_score:.1f} >= {threshold:.1f}"
                 )
             elif key in new_keys or key in owed_new or not cfg.notify_only_new_listings:
                 if self._already_notified(sl.listing):
@@ -1733,7 +1789,7 @@ class PipelineScheduler:
                 is_new = key in new_keys or key in owed_new
                 reason = (
                     f"{'new listing' if is_new else 'listing'} above score threshold "
-                    f"({sl.final_score:.1f} >= {threshold:.0f})"
+                    f"({sl.final_score:.1f} >= {threshold:.1f})"
                 )
             else:
                 continue
@@ -1959,9 +2015,9 @@ class PipelineScheduler:
     # -- notification rules (PRD §13, §16) ------------------------------------ #
 
     def _notify_threshold(self, profile_name: str) -> float:
-        profile = self.config.get_profile(profile_name)
-        own = profile.notify_min_score if profile is not None else None
-        return own if own is not None else self.config.notification.minimum_score
+        if profile_name not in self._thresholds:
+            self._thresholds[profile_name] = alert_score(self.config, self.storage, profile_name)
+        return self._thresholds[profile_name]
 
     def _hardware_is_fast_enough(self, sl: ScoredListing) -> bool:
         cfg = self.config.notification

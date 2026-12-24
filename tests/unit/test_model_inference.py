@@ -26,7 +26,7 @@ class TestExactCodes:
         cpu, gpu = got.parsed_specs.cpu, got.parsed_specs.gpu
         assert (cpu.normalized_name, cpu.brand, cpu.model) == ("Intel Core Ultra 5 225U", "Intel", "225U")
         assert (cpu.inferred_from, cpu.inferred_exact) == ("another ad for the HP B9YX6ET", True)
-        assert (gpu.normalized_name, gpu.from_cpu, gpu.inferred_from) == ("Intel Graphics", True, None)
+        assert (gpu.normalized_name, gpu.from_cpu, gpu.inferred_from) == ("Intel Graphics 4Xe", True, None)
         # As good as the ad naming it: no cost.
         assert got.confidence == round(target.confidence + spec_confidence(got.parsed_specs, 1000.0)
                                        - spec_confidence(target.parsed_specs, 1000.0), 2)
@@ -36,7 +36,7 @@ class TestExactCodes:
         # What the ad calls them does not matter: the code tells the CPU for sure.
         got = borrow(ad("HP ProBook 4 G1i 14 B9YX6ET 16GB Intel Arc"),
                      ad("HP ProBook 4 G1i 14 B9YX6ET Core Ultra 5 225U", "a")).parsed_specs.gpu
-        assert (got.normalized_name, got.raw, got.from_cpu) == ("Intel Graphics", "Intel Arc Graphics", True)
+        assert (got.normalized_name, got.raw, got.from_cpu) == ("Intel Graphics 4Xe", "Intel Arc Graphics", True)
 
     def test_a_part_the_makers_specs_speak_to_is_not_taken_from_other_ads(self):
         target = ad("HP ProBook 4 G1i 14 B9YX6ET 16GB 512GB")
@@ -51,7 +51,7 @@ class TestExactCodes:
         })})
         got = borrow_hardware(gpu_only, evidence).parsed_specs
         assert got.cpu.normalized_name == "Intel Core Ultra 5 225U"
-        assert (got.gpu.normalized_name, got.gpu.is_dedicated) == ("Intel Graphics", False)
+        assert (got.gpu.normalized_name, got.gpu.is_dedicated) == ("Intel Graphics 4Xe", False)
 
     def test_a_part_the_makers_specs_contradict_is_no_evidence(self):
         said = ad("HP ProBook 4 G1i 14 B9YX6ET Core Ultra 5 225U", "a")
@@ -100,6 +100,18 @@ class TestExactCodes:
         got = borrow(target, ad("HP 15-fd0127dx Core i7-1355U", "a"), ad("HP 15-fd0127dx i7-1355U 8GB", "b"))
         assert got.parsed_specs.cpu.normalized_name == "Intel Core i7-1355U"
         assert got.parsed_specs.cpu.inferred_from == "2 other ads for the HP 15-fd0127dx"
+
+
+class TestMemorySticks:
+    def test_another_ad_for_the_code_tells_them(self):
+        code = "Lenovo IdeaPad Slim 3 83K101N2HV i5-13420H 16GB"
+        other = ad(code, "o", description="16 GB DDR5 (1x16GB)")
+        got = borrow(ad(code + " novo"), other).parsed_specs
+        assert (got.ram_channels, got.ram_channels_from) == (1, "another ad for the Lenovo 83K101N2HV")
+        # Not for another memory size, nor from ads that disagree, nor from one that borrowed it.
+        assert borrow(ad(code.replace("16GB", "32GB")), other).parsed_specs.ram_channels is None
+        assert borrow(ad(code + " novo"), other, ad(code, "p", description="2x8GB")).parsed_specs.ram_channels is None
+        assert borrow(ad(code + " novo"), borrow(ad(code, "q"), other)).parsed_specs.ram_channels is None
 
 
 class TestModelLines:

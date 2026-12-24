@@ -37,10 +37,29 @@ def test_reads_partsurfer():
     answer = parse_partsurfer(fixture("partsurfer_hp_B9YX4ET.json"))
     assert answer == CatalogAnswer(
         "partsurfer", found=True, cpu="Intel Core Ultra 5 225U", dedicated=False,
-        ram_gb=8, ram_type="DDR5", ram_speed_mts=5600, storage_gb=512, storage_type="SSD", screen_inches=16.0,
-        facts={"battery": "56 Wh", "screen": "RAW PANEL 16 WUXGA AG 300 W/CBL", "build": "plastic"},
+        ram_gb=8, ram_type="DDR5", ram_speed_mts=5600, ram_channels=1, storage_gb=512, storage_type="SSD",
+        screen_inches=16.0, facts={"battery": "56 Wh", "screen": "RAW PANEL 16 WUXGA AG 300 W/CBL", "build": "plastic"},
     )
     assert not parse_partsurfer({"Status": {}, "Body": {"ProductBOM": []}}).found
+
+
+def test_icecat_tells_the_memory_channels():
+    def channels(value: str) -> int | None:
+        feature = {"Feature": {"Name": {"Value": "Memory channels"}}, "PresentationValue": value}
+        return parse_icecat({"data": {"FeaturesGroups": [{"Features": [feature]}]}}).ram_channels
+
+    assert (channels("Dual-channel"), channels("Single-channel"), channels("Quad-channel")) == (2, 1, None)
+
+
+def test_hps_memory_part_tells_the_sticks():
+    def channels(product: str, *parts: str) -> int | None:
+        return parse_partsurfer({"Body": {"ProductBOM": [
+            {"ProductName": product, "EnhancedDescription": d} for d in parts]}}).ram_channels
+
+    assert channels("HP P4G1i16 U7 255U 16 16GB/512 PC", "SKO-SODIMM 16GB DDR5 5600 1.1v NECC") == 1
+    assert channels("HP P4G1i16 U7 255U 16 16GB/512 PC", "SKO-SODIMM 8GB DDR5 5600 1.1v NECC") == 2
+    assert channels("HP P4G1i16 U7 255U 16 16GB/512 PC", "SPS-SODIMM 8GB DDR5", "SPS-SODIMM 16GB DDR5") is None
+    assert channels("HP 15.6 inch Laptop PC 15-fd0000", "SPS-SODIMM 8GB DDR5") is None
 
 
 def test_reads_the_cpu_and_a_dedicated_gpu_from_hps_system_board():
@@ -105,20 +124,22 @@ async def test_look_up_asks_the_right_catalog(monkeypatch):
         "21UT000QSC": (200, fixture("icecat_lenovo_21UT000QSC.json")),
         "M1502YA-BQ928W": (200, fixture("icecat_lenovo_21UT000QSC.json")),
         "/Search/GenericSearch/B9YX4ET/country/US/usertype/EXT": (200, fixture("partsurfer_hp_B9YX4ET.json")),
-        "NX.JL5EX.005": (500, {}),
+        "82XM01AFSC": (500, {}),
     }
     async with _client(answers, asked) as client:
         lenovo = await look_up(client, "lenovo 21ut000qsc", icecat_username="me")
         hp = await look_up(client, "hp b9yx4et", icecat_username=None)
         asus = await look_up(client, "asus m1502ya-bq928", icecat_username="me")  # found with the W
-        acer_down = await look_up(client, "acer nx.jl5ex.005", icecat_username="me")
+        down = await look_up(client, "lenovo 82xm01afsc", icecat_username="me")
+        acer = await look_up(client, "acer nx.jl5ex.005", icecat_username="me")
         unknown = await look_up(client, "lenovo 83rr00gghv", icecat_username="me")
         no_account = await look_up(client, "lenovo 21ut000qsc", icecat_username=None)
     assert lenovo.cpu == "AMD Ryzen™ 7 250" and hp.cpu == "Intel Core Ultra 5 225U" and asus.found
-    assert acer_down is None  # could not be asked: tried again later
+    assert down is None  # could not be asked: tried again later
+    assert acer is None  # Icecat knows next to no Acer codes
     assert unknown == CatalogAnswer("icecat", found=False)
     assert no_account is None
     assert asked == [
         "21UT000QSC", "/Search/GenericSearch/B9YX4ET/country/US/usertype/EXT",
-        "M1502YA-BQ928", "M1502YA-BQ928W", "NX.JL5EX.005", "83RR00GGHV",
+        "M1502YA-BQ928", "M1502YA-BQ928W", "82XM01AFSC", "83RR00GGHV",
     ]

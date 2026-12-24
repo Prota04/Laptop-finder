@@ -35,13 +35,14 @@ from src.config import (
     load_config,
 )
 from src.models.domain import (
+    AD_CREATED_KEY,
     AdDetails,
     CpuSpecs,
     GpuSpecs,
     Listing,
     ParsedSpecs,
 )
-from src.services import integrated_graphics
+from src.services import faults, integrated_graphics, memory_power
 from src.services import spec_normalizer as sn
 from src.sources.base import RawListing as AdapterRawListing
 
@@ -52,6 +53,7 @@ __all__ = [
     "ad_page_attributes",
     "cpu_brand",
     "gpu_brand",
+    "hardware_attributes",
     "own_graphics",
     "parser_version",
     "parse_raw_listings",
@@ -67,7 +69,7 @@ def parser_version() -> str:
     again only after an update, with no version number to remember to bump.
     """
     digest = hashlib.sha256()
-    for module in (__file__, sn.__file__, integrated_graphics.__file__):
+    for module in (__file__, sn.__file__, integrated_graphics.__file__, faults.__file__, memory_power.__file__):
         with open(module, "rb") as f:
             digest.update(f.read())
     return digest.hexdigest()[:16]
@@ -465,10 +467,7 @@ class ListingParser:
         this lets every improvement to spec reading reach them too. Only the
         fields that come from the ad's text change.
         """
-        params = {
-            k: v for k, v in listing.raw_attributes.items() if k not in _SOURCE_ATTRIBUTE_KEYS
-        }
-        specs = parse_specs(listing.title, listing.description, params)
+        specs = parse_specs(listing.title, listing.description, hardware_attributes(listing))
         if specs == listing.parsed_specs:
             return listing
         suspicious = any(w.startswith("suspicious price") for w in listing.parse_warnings)
@@ -530,9 +529,17 @@ class ListingParser:
 _SOURCE_ATTRIBUTE_KEYS = frozenset({"city_id", "sponsored_level", "original_price", "badges"})
 
 
+def hardware_attributes(listing: Listing) -> dict[str, str]:
+    """The ad's characteristics that describe the laptop."""
+    return {k: v for k, v in listing.raw_attributes.items() if k not in _SOURCE_ATTRIBUTE_KEYS}
+
+
+
 #: Characteristics on an ad's own page that describe its hardware, and the
-#: names :func:`parse_specs` knows them by. The rest (colour, weight, ports,
-#: "Memorija grafičke" read as RAM …) would only mislead the spec reading.
+#: names :func:`parse_specs` knows them by. The rest (colour, ports …) would
+#: only mislead the spec reading. The number of cores is left out: "1" as often
+#: as the real one.
+CPU_CLOCK_KEY = "Brzina procesora (GHz)"
 _AD_PAGE_ATTRIBUTES = {
     "Model procesora": "Model procesora",
     "Procesor": "Procesor",
@@ -545,7 +552,22 @@ _AD_PAGE_ATTRIBUTES = {
     "HDD - Hard disk (GB)": "HDD kapacitet",
     "Display (incha)": "Display",
     "Operativni sistem": "Operativni sistem",
+    "Rezolucija": "Rezolucija",
+    CPU_CLOCK_KEY: CPU_CLOCK_KEY,
+    "Godina proizvodnje": "Godina proizvodnje",
+    "Baterija (trajanje)": "Baterija (trajanje)",
+    "Garancija (mjeseci)": "Garancija (mjeseci)",
+    "Masa (kg)": "Masa (kg)",
+    AD_CREATED_KEY: AD_CREATED_KEY,
 }
+#: Those read on their own (:func:`_page_facts`), never as part of the ad's text.
+_FACT_KEYS = frozenset({
+    "Rezolucija", CPU_CLOCK_KEY, "Godina proizvodnje", "Baterija (trajanje)", "Garancija (mjeseci)", "Masa (kg)",
+    AD_CREATED_KEY,
+})
+#: Resolutions shops tick whatever the screen (December 2026: 34 of the 37 ads
+#: with one of these name another in their text).
+_PLACEHOLDER_RESOLUTIONS = frozenset({"1024 x 768", "2560 x 1440"})
 _CPU_MODEL_KEY, _CPU_BRAND_KEY = "Model procesora", "Procesor"
 _GPU_MODEL_KEY, _GPU_VENDOR_KEY = "Grafička karta", "Proizvođač grafičke"
 _VRAM_KEY = "Memorija grafičke"
@@ -572,9 +594,13 @@ _SCREEN_RANGE_RE = re.compile(r"^\s*(?:vi[šs]e|manje)\s+od\b", re.IGNORECASE)
 def ad_page_attributes(attributes: dict[str, str]) -> dict[str, str]:
     """The hardware characteristics of an ad page, as :func:`parse_specs` reads them."""
     out: dict[str, str] = {}
+    # One shop fills every number in as 100, and the year as 2008.
+    a_template = "100" in (attributes.get("Masa (kg)"), attributes.get(CPU_CLOCK_KEY))
     for name, key in _AD_PAGE_ATTRIBUTES.items():
         value = str(attributes.get(name) or "").strip()
         if not value or value.lower() == "ostalo":  # "other": says nothing
+            continue
+        if key in _FACT_KEYS and a_template and key != AD_CREATED_KEY:
             continue
         if key in ("SSD kapacitet", "HDD kapacitet"):
             if not value.isdigit() or int(value) == 0:
@@ -611,6 +637,28 @@ def _without_placeholders(params: dict[str, str]) -> dict[str, str]:
     if _SCREEN_RANGE_RE.match(str(out.get(_DISPLAY_KEY) or "")):
         del out[_DISPLAY_KEY]
     return out
+
+
+def _page_facts(params: dict[str, str]) -> dict[str, Any]:
+    """The characteristics that stand on their own, as :class:`ParsedSpecs`
+    fields; a figure no laptop has is left out."""
+
+    def number(key: str, low: float, high: float) -> float | None:
+        m = _NUMBER_RE.search(str(params.get(key) or ""))
+        value = float(m.group().replace(",", ".")) if m else None
+        return value if value is not None and low <= value <= high else None
+
+    lasts = re.search(r"(?:(\d{1,2})\s*h)?\s*(?:(\d{1,2})\s*min)?$", str(params.get("Baterija (trajanje)") or "").strip())
+    hours = int(lasts.group(1) or 0) + int(lasts.group(2) or 0) / 60 if lasts else 0.0
+    year, months = number("Godina proizvodnje", 2005, 2100), number("Garancija (mjeseci)", 1, 60)
+    if "godin" in str(params.get("Garancija (mjeseci)") or ""):  # "5+ godina"
+        months = months and months * 12
+    return {
+        "year": int(year) if year else None,
+        "battery_hours": round(hours, 1) if 0 < hours <= 30 else None,
+        "warranty_months": int(months) if months else None,
+        "weight_kg": number("Masa (kg)", 0.7, 6),
+    }
 
 
 def _with_brand(model: str | None, brand: str | None) -> str | None:
@@ -760,7 +808,9 @@ def parse_specs(title: str, description: str | None, params: dict[str, str]) -> 
     from all of them together. Placeholder characteristics are left out first.
     """
     params = _without_placeholders(params)
-    param_text = " | ".join(f"{k}: {v}" for k, v in params.items() if k != _VRAM_KEY)
+    param_text = " | ".join(
+        f"{k}: {v}" for k, v in params.items() if k != _VRAM_KEY and k not in _FACT_KEYS
+    )
     text = " | ".join(x for x in (title, param_text, description) if x)
     cpu_named = _with_brand(params.get(_CPU_MODEL_KEY), params.get(_CPU_BRAND_KEY))
     gpu_named = _with_brand(params.get(_GPU_MODEL_KEY), params.get(_GPU_VENDOR_KEY))
@@ -787,6 +837,10 @@ def parse_specs(title: str, description: str | None, params: dict[str, str]) -> 
     storage_gb, other_drive = _settle_storage(title, params, description)
     if storage_gb is None and stor.capacity_gb and sn.drive_sold(stor.capacity_gb):
         storage_gb = stor.capacity_gb
+    screen = sn.normalize_screen(text)
+    ticked = params.get("Rezolucija")
+    if ticked and ticked not in _PLACEHOLDER_RESOLUTIONS and (theirs := sn.normalize_screen(ticked)):
+        screen = screen.merged_over(theirs) if screen else theirs
     also_said = {part: f"{gb} GB" for part, gb in (("ram", other_ram), ("storage", other_drive)) if gb}
     return ParsedSpecs(
         cpu=CpuSpecs(
@@ -810,13 +864,17 @@ def parse_specs(title: str, description: str | None, params: dict[str, str]) -> 
         ram_gb=ram_gb if ram_gb is not None else sn.normalize_ram(text),
         ram_type=ram_type.type,
         ram_speed_mts=ram_type.speed_mts,
+        ram_channels=memory_power.memory_channels(f"{title} | {description or ''}", ram_type.type),
+        card_watts=memory_power.card_watts(f"{title} | {description or ''}") if gpu.is_dedicated else None,
         storage_gb=storage_gb,
         storage_type=_storage_type(stor.type),
         screen_size_inches=_settle_screen(title, params.get(_DISPLAY_KEY), description),
-        screen=sn.normalize_screen(text),
+        screen=screen,
         battery_wh=sn.normalize_battery_wh(text),
         battery_health=sn.normalize_battery(text),
         operating_system=sn.normalize_os(text),
+        **_page_facts(params),
+        faults=faults.find_faults(title, description),
         also_said=also_said,
     )
 

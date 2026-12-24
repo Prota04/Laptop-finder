@@ -133,6 +133,12 @@ class ParsedSpecs(BaseModel):
     ram_gb: int | None = None
     ram_type: str | None = None                  # "DDR4", "DDR5", "LPDDR5X", ...
     ram_speed_mts: int | None = None             # e.g. 3200 (MHz / MT/s as advertised)
+    #: 1 or 2 memory channels in use (one or two sticks; soldered LPDDR fills
+    #: both), and who says so when the ad does not.
+    ram_channels: int | None = None
+    ram_channels_from: str | None = None
+    #: The graphics card's power limit in this laptop, in watts.
+    card_watts: int | None = None
     storage_gb: int | None = None
     storage_type: Literal["SSD", "HDD", "hybrid", "unknown"] | None = None
     screen_size_inches: float | None = None
@@ -141,7 +147,14 @@ class ParsedSpecs(BaseModel):
     #: The battery's capacity when new, in watt-hours.
     battery_wh: float | None = None
     battery_health: str | None = None
+    #: What the seller says: hours a charge lasts, year made, warranty, weight.
+    battery_hours: float | None = None
+    year: int | None = None
+    warranty_months: int | None = None
+    weight_kg: float | None = None
     operating_system: str | None = None
+    #: Faults the ad admits to: kind -> its own words (src/services/faults.py).
+    faults: dict[str, str] = Field(default_factory=dict)
     #: "ram" / "storage" -> another figure the ad gives for it, when its title,
     #: characteristics and description don't settle which is right.
     also_said: dict[str, str] = Field(default_factory=dict)
@@ -290,6 +303,9 @@ class ScoreResult(BaseModel):
     hardware_data_source: Literal["offline_table", "heuristic", "none"] = "none"
     confidence: float = Field(default=1.0, ge=0.0, le=1.0)
     explanation: str = ""
+    #: Where the score most likely lies, for what the ad leaves unsaid.
+    score_low: float | None = None
+    score_high: float | None = None
     scored_at: datetime
 
 
@@ -301,6 +317,11 @@ class PricePoint(BaseModel):
     listing_id: str
     price_bam: float
     observed_at: datetime
+
+
+#: The entry in :attr:`AdDetails.attributes` for the day the ad was first
+#: posted ("2026-10-15"): a renewed ad shows a newer date in the search results.
+AD_CREATED_KEY = "Oglas postavljen"
 
 
 class AdDetails(BaseModel):

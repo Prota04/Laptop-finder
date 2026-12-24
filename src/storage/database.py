@@ -39,8 +39,11 @@ logger = logging.getLogger(__name__)
 #: v5: listings.listing_json (re-scoring), scores.is_current / performance_score.
 #: A new table needs no new version: CREATE TABLE IF NOT EXISTS adds it, and
 #: older code that does not know it still opens the database (ad_details,
-#: held_alerts, catalog_specs, unalerted_listings).
+#: held_alerts, catalog_specs, unalerted_listings). So for a new column that may
+#: be empty: :data:`_ADDED_COLUMNS`.
 SCHEMA_VERSION = 6
+
+_ADDED_COLUMNS = {"scores": {"score_low": "REAL", "score_high": "REAL"}}
 
 _TABLES_SQL = """
 CREATE TABLE IF NOT EXISTS listings (
@@ -101,6 +104,8 @@ CREATE TABLE IF NOT EXISTS scores (
     scored_at           TEXT NOT NULL,
     performance_score   REAL,                          -- v5
     is_current          INTEGER NOT NULL DEFAULT 1,    -- v5: 0 = superseded
+    score_low           REAL,                          -- the likely range of final_score
+    score_high          REAL,
     FOREIGN KEY(source, listing_id) REFERENCES listings(source, listing_id) ON DELETE CASCADE
 );
 
@@ -268,6 +273,10 @@ class Storage:
                 cur.executescript(_TABLES_SQL)
                 if version < SCHEMA_VERSION:
                     self._upgrade_tables(cur)
+                for table, added in _ADDED_COLUMNS.items():
+                    present = {r["name"] for r in cur.execute(f"PRAGMA table_info({table})")}
+                    for name in added.keys() - present:
+                        cur.execute(f"ALTER TABLE {table} ADD COLUMN {name} {added[name]}")
                 cur.executescript(_INDEX_SQL)
                 cur.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
                 cur.execute(
@@ -546,10 +555,19 @@ class Storage:
 
     def active_listings(self) -> list[Listing]:
         """Every active listing, as it was last parsed (for re-scoring)."""
+        return self._listings("is_active = 1")
+
+    def gone_listings(self, *, seen_since: datetime) -> list[Listing]:
+        """The listings no longer for sale that were last seen after ``seen_since``:
+        what they asked is still a market price."""
+        since = seen_since.astimezone(timezone.utc).isoformat(timespec="seconds")
+        return self._listings("is_active = 0 AND last_seen_at >= ?", since)
+
+    def _listings(self, which: str, *params: Any) -> list[Listing]:
         conn = self._require_conn()
         with self._lock:
             rows = conn.execute(
-                "SELECT listing_json FROM listings WHERE is_active = 1 AND listing_json IS NOT NULL"
+                f"SELECT listing_json FROM listings WHERE listing_json IS NOT NULL AND {which}", params
             ).fetchall()
         out: list[Listing] = []
         for row in rows:
@@ -562,18 +580,7 @@ class Storage:
     def all_listings(self) -> list[Listing]:
         """Every stored listing, active or not, as it was last parsed (the
         evidence for hardware taken from other ads for the same laptop)."""
-        conn = self._require_conn()
-        with self._lock:
-            rows = conn.execute(
-                "SELECT listing_json FROM listings WHERE listing_json IS NOT NULL"
-            ).fetchall()
-        out: list[Listing] = []
-        for row in rows:
-            try:
-                out.append(Listing.model_validate_json(row["listing_json"]))
-            except ValueError as exc:
-                logger.warning("stored listing unreadable; skipped: %s", exc)
-        return out
+        return self._listings("1")
 
     def update_specs(self, listing: Listing) -> None:
         """Store specs read again from a stored listing's text.
@@ -913,13 +920,15 @@ class Storage:
         try:
             with self._tx():
                 current = conn.execute(
-                    "SELECT id, final_score, confidence, explanation, components_json FROM scores "
+                    "SELECT id, final_score, confidence, explanation, components_json, score_low, score_high "
+                    "FROM scores "
                     "WHERE source=? AND listing_id=? AND profile_name=? AND is_current=1 "
                     "ORDER BY id DESC LIMIT 1",
                     key,
                 ).fetchone()
                 if current is not None and tuple(current)[1:] == (
-                    result.final_score, result.confidence, result.explanation, components
+                    result.final_score, result.confidence, result.explanation, components,
+                    result.score_low, result.score_high,
                 ):
                     conn.execute(
                         "UPDATE scores SET scored_at=?, hardware_data_source=? WHERE id=?",
@@ -935,18 +944,31 @@ class Storage:
                     """INSERT INTO scores (
                         source, listing_id, profile_name, final_score, confidence,
                         cpu_score, gpu_score, performance_score,
-                        hardware_data_source, explanation, components_json, scored_at
-                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        hardware_data_source, explanation, components_json, scored_at,
+                        score_low, score_high
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (
                         *key, result.final_score,
                         result.confidence, result.cpu_score,
                         result.gpu_score, result.performance_score,
                         result.hardware_data_source,
                         result.explanation, components, scored_at,
+                        result.score_low, result.score_high,
                     ),
                 )
         except sqlite3.Error as exc:
             raise StorageError(f"save_score({result.listing_id}) failed: {exc}") from exc
+
+    def current_final_scores(self, profile_name: str) -> list[float]:
+        """The scores of a profile's ads still for sale, best first."""
+        conn = self._require_conn()
+        with self._lock:
+            return [row[0] for row in conn.execute(
+                "SELECT s.final_score FROM scores s "
+                "JOIN listings l ON l.source = s.source AND l.listing_id = s.listing_id "
+                "WHERE s.profile_name = ? AND s.is_current = 1 AND l.is_active = 1 "
+                "ORDER BY s.final_score DESC", (profile_name,)
+            )]
 
     def retire_scores(self, profile_name: str, keys: Iterable[tuple[str, str]]) -> None:
         """Keep the scores of these (source, listing_id) as history only.

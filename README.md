@@ -14,7 +14,7 @@ dashboard** for browsing deals and run logs and editing profiles and settings.
 Key features:
 
 - **Multi-source monitoring** — pluggable adapter pattern (`BaseSourceAdapter`); OLX.ba live today, more sources scaffolded.
-- **Hardware benchmarks** — CPU and GPU scores from PassMark's lists, saved in `data/benchmarks.json` and scaled for laptops, with estimates from the family, generation and power class for the rest. No lookups on other sites during a check.
+- **Hardware benchmarks** — CPU and GPU scores from PassMark's lists, saved in `data/benchmarks.json` and scaled for laptops, with estimates from the closest listed chip, or from similar ads, for the rest. No lookups on other sites during a check.
 - **Weighted scoring engine** — pure-function scoring with per-profile weights (price value, CPU/GPU scores, RAM, storage, condition, freshness, distance, screen, battery) plus confidence penalties for missing specs.
 - **Location** — pick where you are like on OLX (the whole country, a canton or region, or some places in one); keep only ads from there or also from a radius around it, and score nearer ads higher.
 - **SQLite persistence** — listings, parsed specs, scores, price history, notification history and run logs with versioned schema migrations.
@@ -253,8 +253,10 @@ one, active or expired:
 
 - **The same exact code** (one configuration): a Lenovo or HP part number
   ("83K101N2HV", "B9YX6ET"), an HP product number ("15-fd0127dx"), an ASUS
-  or Acer model with its configuration ("X1504VA-BQ1649", "A315-59-76ZH") or
-  an Acer part number ("NX.JSVEU.00P"). Their CPU is taken if at least two
+  or Acer model with its configuration ("X1504VA-BQ1649", "A315-59-76ZH"),
+  an Acer part number ("NX.JSVEU.00P"), an MSI part number or model
+  ("9S7-15SK21-033", "F2HMG-033"), a Dell configuration ("PV15250_RPLU_001",
+  "PC14250 BTO010") or a Gigabyte part number ("9LJR2EEF93SD"). Their CPU is taken if at least two
   thirds of them name it. This is as good as the ad naming it. A dedicated
   GPU is taken the same way, when the other ads for the code all name the
   same one.
@@ -262,7 +264,7 @@ one, active or expired:
   G1i", "EliteBook 840 G8", "250R G10"), a Lenovo product name ("15IRH10",
   "V15 G4 AMN", "ThinkPad T14 Gen 3") or machine type ("83K1"), an ASUS
   model ("X1504VA"), an Acer model ("A315-59"), a Dell model ("Latitude
-  5520", "Pro PV15250"), an HP product series ("15-fd0") or a MacBook
+  5520", "Pro PV15250"), an MSI model ("A13VEK"), an HP product series ("15-fd0") or a MacBook
   ("MacBook Neo", "MacBook Air 13 2020"). A model line comes with several
   CPUs, so only the CPUs that fit what the ad says count ("Core i5",
   "Ryzen 7", "11th gen"). One of them is assumed if at least two ads name it
@@ -296,19 +298,24 @@ An ad that names an exact code is looked up in the maker's catalog
   platform, a part is read only when every choice agrees. PartSurfer does not
   know model names ("15-fd0127dx"), so they are not looked up. This is the
   API PartSurfer's own page uses, not a documented one, so HP may change it.
-- **Lenovo, ASUS and Acer codes**: Icecat's open catalog, which needs a free
+- **Lenovo and ASUS codes**: Icecat's open catalog, which needs a free
   Open Icecat account (register at icecat.biz) and its username in
   `config.json`: `"catalog": {"icecat_username": "your-name"}`. Without one,
-  only HP codes are looked up.
+  only HP codes are looked up. It knows a third of the codes; of Acer's it
+  knew 1 in 18, and of MSI's, Dell's and Gigabyte's none, so it is not asked
+  about those.
 - **MacBooks**: the specs of every Apple-silicon MacBook are kept in
   `src/services/macbooks.py`, as no catalog covers Apple. The model is told
   from Air, Pro or Neo, the chip, the size and the year; what all the models
-  that fit share is used (the chip, the memory type, the screen...). Intel
-  MacBooks are left out: one model came with several CPUs.
+  that fit share is used (the chip, the memory type, the screen...). An Intel
+  MacBook's ad says "i7" and the year at most, so its CPU comes from a table by
+  size, year and tier: the one with the clock speed the ad gives ("2,6 GHz"),
+  else the standard one. That named 60 MacBooks' CPUs in December 2026.
 
 Each check looks up at most 10 codes, 1.5 seconds apart, those of ads that do
-not name their CPU first: new ads' codes before scoring, the others after the
-alerts. Every answer is kept: a code is never asked again, or only after 30
+not name their CPU first, and HP's before the others (its own list knows 97%
+of the codes asked, Icecat a third): new ads' codes before scoring, the others
+after the alerts. Every answer is kept: a code is never asked again, or only after 30
 days if the catalog did not know it.
 
 The ad is then compared with the maker's specs part by part
@@ -350,13 +357,45 @@ memory type never, on the memory size in 11 of 84 and the storage in 10 of
 of the 11 and 9 of the 10 the ad said more, mostly shops that upgraded the
 laptop and say so: hence the ad's counts there.
 
+#### Other characteristics on an ad's page
+
+These are read on their own and shown on the deal page: the year made, the
+warranty, the weight, how long the battery lasts ("do 3h"), and the day the ad
+was first posted, as a renewed ad looks new in the search results. The battery
+life counts in the Battery score when the battery's capacity is not known, the
+resolution when the ad's text names none, and the clock speed and year help to
+tell an Intel MacBook's CPU. The number of cores is not read: it says "1" as
+often as the real number.
+
+#### Condition and faults
+
+The condition is the one the seller ticked, with these exceptions:
+
+- **"New" with an old CPU counts as refurbished**, when the CPU came out in 2020
+  or before: 37 ads in December 2026, most of them for business laptops
+  (EliteBook 840 G5, Latitude 5580). Laptops with CPUs from 2021 are still sold
+  new. The year comes from the CPU's model number (`src/services/cpu_age.py`).
+- **Sold for parts, or with a broken screen, counts as damaged**, so profiles with
+  `exclude_damaged` leave it out.
+- **Every other fault the text admits to costs condition points**: a weak or
+  missing battery and a part that does not work ("touchpad ne radi") 20, a
+  missing charger and a damaged body 10. `src/services/faults.py` holds the
+  wordings; "bez oštećenja" and the like do not count.
+
+The ad's page shows the faults in the seller's own words. One ad for several
+laptops ("samo u kompletu") loses 15% confidence, as its specs and price may be
+those of different ones. Damaged laptops and such ads are left out of the
+prices the app learns.
+
 #### Placeholder characteristics
 
 Some characteristics are placeholders that many shop ads carry whatever the
 laptop has, and are ignored: a drive of exactly 100 GB ("SSD kapacitet: 100
 gb"), a drive under 32 GB (RAM typed into the wrong field), an HDD no larger
 than the SSD (the same drive given twice) and the screen-size ranges "više od
-19" and "manje od 10.1". So is a size no drive is sold in ("2470 gb"). The ad
+19" and "manje od 10.1". So is a size no drive is sold in ("2470 gb"), the
+resolutions 1024 × 768 and 2560 × 1440 (ticked for Full HD laptops), and every
+number of a page that fills them all in as 100. The ad
 still shows them; the specs come from the title and description instead, or
 stay unknown.
 
@@ -444,9 +483,20 @@ travel or display-focused profile.
 - **CPU and GPU scores** (0–100) come from PassMark's CPU Mark and G3D Mark,
   saved in `data/benchmarks.json` (about 5,800 CPUs and 2,800 GPUs; see
   [Benchmark data](#benchmark-data)). A part that isn't listed gets an
-  estimate from its family, generation and power class (an i5 of a given
-  generation, ×1.1 for an i7, ×1.5 for an Intel H part …). A part it doesn't
-  recognise counts as unknown. The app used to ask
+  estimate. For a CPU that is the figure of the closest listed laptop chip:
+  the one the name is a slip for ("i7-7700QH", "i7-7200U"), else the one of
+  its family, generation and power class with the nearest number. Without
+  one, and for a graphics card, it comes from the family, generation and
+  power class (an i5 of a given generation, ×1.1 for an i7, ×1.5 for an
+  Intel H part …). A part it doesn't recognise counts as unknown.
+- **A CPU named only by its family** ("i5", "Ryzen 7") is scored from the
+  other ads: the median of the nine nearest in price that name their CPU in
+  full, among laptops of the same brand and condition, with or without a
+  dedicated card (`src/services/family_cpu.py`). With the name hidden from
+  3,575 ads that give it, that was 0.4 points off in the median, against 9.2
+  for one fixed figure per family. The price itself is judged without this
+  guess, by the median of all those ads.
+- The app used to ask
   NanoReview first, but its site refuses automated requests, so that was
   removed; the `nanoreview` section of an older config is ignored, and its
   `nanoreview_cpu_score` / `nanoreview_gpu_score` weights and
@@ -455,16 +505,28 @@ travel or display-focused profile.
 - Each weighted part gets 0–100. A part that can't be judged (unknown CPU or
   GPU, RAM not stated) is left out and its weight goes to the others.
 - **Price** (`price_value`) asks two things:
-  - Two thirds of it: is the price low for what the ad has? Each check
-    learns what ads ask for given hardware from all the ads it scores: the
-    CPU and GPU scores, RAM, storage, new or used, Apple or not, and a
-    budget line (Aspire, Vivobook, HP 250...) or a business one (ThinkPad,
-    EliteBook, ProBook...) named in the title
-    (`src/services/market_price.py`). An ad priced like that gets 50; one a
-    typical miss cheaper (about 20% on December 2026 data) 75, and two or
-    more 100; dearer ones lose points the same way. The explanation says
-    how it compares: "Strong price: 281 EUR is 38% below what ads with
-    similar hardware ask (about 453 EUR)."
+  - Two thirds of it: is the price low for this laptop? Each check learns
+    what ads ask (`src/services/market_price.py`) from all the ads it scores
+    and those that went in the last 45 days. First from the laptop: the CPU
+    and GPU scores, how old the CPU is, RAM (size and type), storage, screen,
+    condition, a shop or a private seller, Apple or not, and a budget line
+    (Aspire, Vivobook, HP 250...) or a business one (ThinkPad, EliteBook...).
+    Then from how much more or less the ads for the same brand, series, model
+    and exact code ask; the more there are, the more they count. An ad is not
+    compared with itself or its reposts, nor with ads for the same laptop in
+    the same city at the same price, most likely the same seller's.
+
+    An ad priced like that gets 50; one a typical miss cheaper (about 18% on
+    December 2026 data) 75, and two or more 100; dearer ones lose points the
+    same way. The explanation says how it compares: "Strong price: 281 EUR is
+    38% below what 4 other ads for the same laptop ask (about 453 EUR)."
+
+    How well it predicts, on 4,696 ads with each left out in turn: half of
+    them ask within 11.4% of the prediction (16.5% before the age, the RAM
+    type, the seller and the other ads for the same laptop counted), new ones
+    within 9.4%, used ones 16.9%, and those naming an exact code 7.7%. The
+    age matters most: a laptop from 2012 is worth far less than its CPU score
+    says.
   - The other third: where the price sits in the profile's budget, 100 at
     its minimum and 0 at its maximum. Without a maximum, the dearest ad
     scored stands in for it.
@@ -478,13 +540,33 @@ travel or display-focused profile.
   than 200 priced ads with a known CPU to learn from, the budget alone
   decides. The `cheapest_acceptable` mode still sorts by price.
 - **Confidence** drops for every unknown part (CPU or GPU −30 points, other
-  specs −15, a benchmark score −5 for a listed model, −10 for an estimate). Below 60% the
-  score shrinks with it, down to half at 0%, so a listing nothing is known
-  about can't top the list or reach the alert threshold. The two numbers are
+  specs −15, a benchmark score −5 for a listed model, −10 for an estimate,
+  −20 for a CPU named only by its family). Below 60% the score shrinks with
+  it, down to half at 0%, so a listing nothing is known about can't top the list or reach the alert threshold. The two numbers are
   `scoring.full_trust_confidence` (0.6) and
   `scoring.zero_confidence_score_factor` (0.5).
 - **Integrated graphics** are looked up for the CPU and scored as that GPU,
   not as one "integrated" class (see *Built-in graphics* below).
+- **Memory sticks and power limits** change what a chip does, and its name
+  does not tell (`src/services/memory_power.py`):
+  - *Sticks.* Built-in graphics with one stick instead of two are far slower:
+    the same i5-1235U [gained 48 to 63%](https://nerdzap.com/news/laptop-ram-upgrade-integrated-graphics-dual-channel/)
+    from a second one. They come from the ad ("1x16GB", "dual channel", "free
+    slot"), the maker's specs, other ads for the same code, or soldered LPDDR
+    memory, which fills both channels. Then the graphics score moves: ×0.75
+    with one and ×1.10 with two, or ×0.66 and ×1 for Iris Xe and Arc, names
+    Intel allows only with two. Chips that come with one kind of memory
+    (Apple, Snapdragon, Core Ultra 2xxV, Ryzen 7020, Intel N) stay as they are.
+  - *Power.* Three chips did [30 to 41% less](https://www.tomshardware.com/pc-components/cpus/lunar-lake-benchmarks-reveal-good-power-efficiency-and-gpu-performance-core-ultra-7-268v-shows-big-regressions-in-multi-core-performance)
+    multi-core work at 15 W than at 28 W. No ad gives the CPU's limit (a "TDP
+    45W" is the chip's, not the laptop's), so it only widens the range below. A
+    graphics card's ("RTX 3050 (95W)") moves its score by up to −15 or +10%.
+  - An ad that says nothing of its sticks or its card's power loses 2 points of
+    confidence, once.
+- **The range beside a score** ("66.3, 62–68") is where it most likely lies: how
+  far each hardware score may be off for the memory and power above, for a CPU
+  only estimated, or for a part the ad leaves out. Sorting, filters and alerts
+  use the score itself.
 - **RAM**: size first, then type (DDR5/LPDDR5 +6, DDR3 −10; an unstated type
   counts as DDR4), then speed against that type's usual speed (±2.5 at most).
 - **Screen** and **Battery** (`screen`, `battery` weights; 0 unless a profile
@@ -526,17 +608,24 @@ A score is looked up in this order:
 1. `CPU_EXACT_SCORES` / `GPU_EXACT_SCORES` in
    `src/services/hardware_benchmarks.py`: figures set by hand. They win over
    the file. Today they hold what PassMark doesn't list: Apple's GPUs, Radeon
-   Vega 7, and graphics named without a model ("AMD Radeon Graphics").
+   Vega 7, graphics named without a model ("AMD Radeon Graphics"), Intel's
+   shared names by size (see *Built-in graphics*), and three corrections.
 2. `data/benchmarks.json`. A GPU in a laptop ad is matched to PassMark's
    laptop entry ("RTX 4060 Laptop GPU", "GTX 1650 (Mobile)") before the
    desktop card, and to the low-power Max-Q build last.
-3. The estimate above.
+3. The estimate above. Tried on 982 listed laptop chips, each left out in
+   turn, the closest chip's figure is 1.1 points off in the median, the
+   formula's 2.1.
 
 Both 1 and 2 count as listed models (−5 confidence). On December 2026 data,
-86% of the active ads that name a CPU got a listed one and nearly all the
-rest name no model number ("Core i7", "Ryzen 5"); 95% of the GPUs were
-listed, and the rest is the MacBook Neo's GPU, which nobody has a figure for
-yet.
+90% of the ads that name a CPU got a listed one and nearly all the rest name
+no model number ("Core i7", "Ryzen 5"); 99% of the graphics named were listed.
+
+A few of PassMark's laptop figures rest on few results and come out in the
+wrong order. Where [Blender's open benchmark](https://opendata.blender.org/)
+and the parts' own specs both say otherwise, the figure is set by hand: the
+RTX 3050 (40.4) below the 3050 Ti, the Arc 140T (29.8) above the 130T, and the
+Radeon 680M (24.7) nearer the 780M.
 
 To refresh the file (PassMark adds new parts every week):
 
@@ -567,7 +656,10 @@ about 1,050 laptop CPUs, `src/services/integrated_graphics.py`, which also names
 its sources. It counts above what the ad says ("Intel Arc", or "Iris Xe" for a
 chip with UHD), and the deal page shows both. An "i5-1235" or "i7-7700QH" gets
 the graphics of the chip its CPU score comes from. If the CPU's model is not
-known ("Core i5 11th gen"), what the ad says counts. After the benchmark file is
+known ("Core i5 11th gen"), what the ad says counts. Intel sells parts four times
+apart in size under one name, so the size is added here: "UHD Graphics 48EU" (an
+i5-13420H; 16 to 64 execution units), "Graphics 4Xe" (a Core Ultra 5 225U; one to
+four Xe cores, "Xe3" for the newest). Each scores by its size. After the benchmark file is
 refreshed, a test names the new laptop CPUs the table still lacks.
 
 ### Notifications
@@ -576,6 +668,7 @@ refreshed, a test names the new laptop CPUs the table still lacks.
 {
   "notification": {
     "enabled": true,
+    "alert_best_percent": 5,
     "minimum_score": 75,
     "notify_only_new_listings": true,
     "notify_price_drops": true,
@@ -595,8 +688,14 @@ refreshed, a test names the new laptop CPUs the table still lacks.
 Alerts and the digest go to the console: the terminal the app runs in, and
 the log file (`logs/app.log`).
 
-Each profile can set its own `notify_min_score`; otherwise `minimum_score`
-applies. `batch_notifications: true` sends one summary per run instead of one
+**Which ads are announced.** Each profile announces its best
+`alert_best_percent` of ads (5 by default): its alert score is the one they
+reach, worked out from its current scores (`src/services/alert_threshold.py`).
+One fixed score does not mean the same everywhere: in December 2026, 70 let
+through 394 of Programming's 901 ads and none of Student Basic's 189; the best 5%
+are 46 and 10, from 85.2 and 64.9. A profile's own `notify_min_score` counts
+above that. `minimum_score` applies to profiles with fewer than 40 scored ads,
+or to all of them with `alert_best_percent` at 0. `batch_notifications: true` sends one summary per run instead of one
 message per deal.
 
 An ad is announced once, under the profile it suits best. It is not announced
@@ -761,7 +860,7 @@ reload, since the page's data is from before the check.
 | `/profiles` | Active and inactive search profiles: mode, alert score, filters and each weight's share. |
 | `/profiles/choose` | **Help me choose** — a three-question survey (use, budget, priority) that suggests premade profiles fitted to the answers. Query params: `use`, `budget`, `priority`. |
 | `/profiles/premade` | Every premade profile, marked when you already have one by that name. **Add and turn on** (POST `/profiles/premade/add`) copies one into the config; **Customize** opens it in the profile editor (`/settings/profiles/new?preset=…`). |
-| `/logs` | Recent runs with their status (`success`, `partial`, `interrupted`, `failed`, …) and the warnings and errors each one reported. Under them, where the scan of older pages is: the next page of each search, how many the last whole scan had, and when it last started over. |
+| `/logs` | Recent runs with their status (`success`, `partial`, `interrupted`, `failed`, …) and the warnings and errors each one reported. Under them, where the scan of older pages is: the next page of each search, how many the last whole scan had, and when it last started over. **Accuracy** shows how well ads are read and prices predicted (`src/services/accuracy.py`), measured by one check a day: the share of ads whose CPU, graphics, memory and storage are known, how often the title, the characteristics and the description agree, how often the ad agrees with the maker's specs, and the typical miss of the expected price. A share 3 points under the usual value of the last week, or a miss 15% bigger, is marked and the check warns of it. Below are the 20 ads whose price is furthest from the expected one, often ones read wrong. |
 | `/settings` | Summary of sources and notification thresholds. |
 | `/settings/profiles`, `/settings/general` | Editors for search profiles and general settings (language, check interval, pages per check and the seconds between requests of each source, alert thresholds, deal digest, location). The digest section shows when the next digest goes and when the last one went. Saved changes reach the running scheduler without a restart. |
 | `/pipeline/run` (POST) | The **Run Check** button: starts one pipeline run in the background and returns to the page, which shows its progress. Refused while a check runs. |
@@ -857,6 +956,11 @@ python -m pytest tests/unit/test_web.py -v
 The suite is fully **offline**: HTTP layers use injected mock transports,
 storage uses `tmp_path` SQLite databases, and schedulers use fake clocks.
 
+`tests/fixtures/checked_ads.json` has 200 real ads from December 2026 with what
+a person reads in them, without personal data. `tests/unit/test_checked_ads.py`
+compares the parser with them part by part and lists its few known mistakes
+there: 7 of 1,318 parts. A change to the parser that misreads one more fails.
+
 ## 10. Project Structure
 
 ```
@@ -884,11 +988,18 @@ storage uses `tmp_path` SQLite databases, and schedulers use fake clocks.
 │   │   ├── laptop_models.py    # Laptop models and part numbers named in an ad
 │   │   ├── model_inference.py  # CPU/GPU taken from other ads for the same laptop
 │   │   ├── catalog_check.py    # The ad compared with the maker's specs for its laptop
-│   │   ├── macbooks.py         # The specs of every Apple-silicon MacBook
+│   │   ├── macbooks.py         # Apple-silicon MacBooks' specs, Intel ones' CPUs and graphics cards
 │   │   ├── hardware_benchmarks.py        # CPU/GPU scores: hand-set figures, benchmarks.json, estimates
+│   │   ├── family_cpu.py                 # scores a CPU named only by its family from other ads
 │   │   ├── integrated_graphics.py        # The graphics built into each laptop CPU
 │   │   ├── scoring_engine.py   # Pure weighted scoring + explanations
 │   │   ├── market_price.py     # What ads with the same hardware ask (the price score's market side)
+│   │   ├── faults.py           # Faults told in the description
+│   │   ├── condition.py        # The condition an ad is judged by
+│   │   ├── cpu_age.py          # The year a CPU came out
+│   │   ├── memory_power.py     # Memory channels and power limits of built-in graphics
+│   │   ├── alert_threshold.py  # The score each profile announces from (its best few percent)
+│   │   ├── accuracy.py         # Daily figures on how well ads are read and prices predicted
 │   │   ├── profile_presets.py  # Premade profiles + the "help me choose" survey
 │   │   ├── notification_service.py        # Console alerts + dedupe
 │   │   └── digest.py           # When the daily/weekly deal digest is due, and its deals
@@ -906,6 +1017,7 @@ storage uses `tmp_path` SQLite databases, and schedulers use fake clocks.
 └── tests/
     ├── conftest.py
     ├── fakes/                  # Scheduler/notification test doubles
+    ├── fixtures/checked_ads.json  # 200 ads read by hand
     ├── fixtures/olx/           # Saved HTML pages for adapter tests
     ├── fixtures/benchmarks/    # Trimmed PassMark list pages for the sync script's tests
     ├── unit/                   # Per-module test suites (config … web)

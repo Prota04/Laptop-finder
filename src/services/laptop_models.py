@@ -7,7 +7,9 @@ names are read here:
   ("83RR00GGHV"), an HP part number ("B9YX6ET") or product number
   ("15-fd0127dx"), an ASUS model with its configuration ("X1504VA-BQ123"), an
   Acer part number ("NX.JSVEU.00P") or model with its configuration
-  ("A315-59-76ZH").
+  ("A315-59-76ZH"), an MSI part number ("9S7-15SK21-033") or model with its
+  configuration ("F2HMG-033"), a Gigabyte part number ("9LJR2EEF93SD"), a Dell
+  configuration ("PV15250_RPLU_001", "LDC15255-A117", "PC14250 BTO010").
 * A **model line** is shared by several configurations of one platform:
   "HP ProBook 4 G1i", "Lenovo 15IRH10", "ASUS X1504VA", "Dell Pro PV15250",
   "Latitude 5520", "MacBook Neo".
@@ -18,10 +20,11 @@ its series. Pure functions, no I/O.
 
 from __future__ import annotations
 
+import functools
 import re
 from dataclasses import dataclass
 
-__all__ = ["LaptopModel", "laptop_models"]
+__all__ = ["LaptopModel", "brand_of", "laptop_models", "price_groups"]
 
 
 @dataclass(frozen=True)
@@ -41,6 +44,8 @@ _BRANDS: dict[str, re.Pattern[str]] = {
     "acer": re.compile(r"\b(?:acer|aspire|nitro|swift|predator|travelmate|extensa)\b", re.I),
     "dell": re.compile(r"\b(?:dell|latitude|inspiron|vostro|precision|xps|alienware)\b", re.I),
     "apple": re.compile(r"\b(?:apple|macbook)\b", re.I),
+    "msi": re.compile(r"\bmsi\b", re.I),
+    "gigabyte": re.compile(r"\b(?:gigabyte|aorus)\b", re.I),
 }
 
 # -- HP ---------------------------------------------------------------------- #
@@ -88,8 +93,27 @@ _ACER_MODEL_RE = re.compile(r"\b([A-Z]{1,3}\d{2,3}-\d{2,3}[A-Z]{0,2})(?:-([A-Z0-
 
 _DELL_LINE_RE = re.compile(r"\b(latitude|inspiron|vostro|precision)\s+(?:1[3-7]\s+)?(\d{4})\b", re.I)
 #: The 2025 names: "Dell Pro 14 PC14250", "Pro 15 Essential PV15250", "Dell 15 DC15250".
-_DELL_PRO_RE = re.compile(r"\b(P[VCBA]1[3-6]\d{3}|D[BC]1[3-6]\d{3})\b")
+_DELL_PRO_RE = re.compile(r"(?<![A-Z0-9])(P[VCBA]1[3-6]\d{3}|D[BC]1[3-6]\d{3})(?![A-Z0-9])")
+#: One configuration of them: "PV15250_RPLU_001_P8L-56" (what follows the
+#: number is the language and system), "PC16250-008", "LDC15250-5315BLK".
+_DELL_CONFIG_RE = re.compile(
+    r"(?<![A-Z0-9])L?((?:P[VCBA]|D[BC])1[3-6]\d{3})(_[A-Z]{3,4}(?:-[A-Z])?_\d{3}|-[A-Z]?\d{2,4})(?!\d)"
+)
+#: "PC14250 BTO010", "BTO010_PC14250": built-to-order configurations.
+_DELL_BTO_RE = re.compile(r"(?<![A-Z0-9])(BTO\d{3})(?!\d)")
 _XPS_RE = re.compile(r"\bxps\s+(1[3-7])\s+(\d{4})\b", re.I)
+
+# -- MSI --------------------------------------------------------------------- #
+
+#: Part numbers: "9S7-15SK21-033"; a cut one ("9S7-15SK21-0") does not count.
+_MSI_PART_RE = re.compile(r"\b(9S7-[0-9A-Z]{6}-\d{3,4})(?!\d)")
+#: Model numbers, with their configuration when given: "A13VEK-2005", "C2WE-223XHU".
+_MSI_MODEL_RE = re.compile(r"\b([A-H]\d{1,2}[A-Z]{2,7})(?:-(\d{3,4})[A-Z]{0,4})?\b")
+
+# -- Gigabyte ---------------------------------------------------------------- #
+
+#: "9LJR2EEF93SD", and "MF5-H2EE354KD" until 2023.
+_GIGABYTE_PART_RE = re.compile(r"\b([A-Z0-9]{9}\d[A-Z]{2}|[A-Z0-9]{3}-[A-Z0-9]{6}\d[A-Z]{2})\b")
 
 # -- Apple ------------------------------------------------------------------- #
 
@@ -173,6 +197,13 @@ def _acer(title: str, text: str) -> list[LaptopModel]:
 
 def _dell(title: str, text: str) -> list[LaptopModel]:
     out: list[LaptopModel] = []
+    for m in _DELL_CONFIG_RE.finditer(text):
+        code = f"{m.group(1)}{m.group(2)}"
+        out.append(LaptopModel(f"dell {code.lower()}", f"Dell {code}", True))
+    bto, model = _DELL_BTO_RE.search(text), _DELL_PRO_RE.search(text) or re.search(r"_(P[VCBA]1[3-6]\d{3})_", text)
+    if bto and model:
+        code = f"{model.group(1)} {bto.group(1)}"
+        out.append(LaptopModel(f"dell {code.lower()}", f"Dell {code}", True))
     for m in _DELL_PRO_RE.finditer(title):
         name = f"Dell {'Pro ' if m.group(1).startswith('P') else ''}{m.group(1)}"
         out.append(LaptopModel(f"dell {m.group(1).lower()}", name, False))
@@ -183,6 +214,24 @@ def _dell(title: str, text: str) -> list[LaptopModel]:
         name = f"Dell XPS {m.group(1)} {m.group(2)}"
         out.append(LaptopModel(name.lower(), name, False))
     return out
+
+
+def _msi(title: str, text: str) -> list[LaptopModel]:
+    out = [LaptopModel(f"msi {m.group(1).lower()}", f"MSI {m.group(1)}", True) for m in _MSI_PART_RE.finditer(text)]
+    for m in _MSI_MODEL_RE.finditer(text):
+        if m.group(2):
+            code = f"{m.group(1)}-{m.group(2)}"
+            out.append(LaptopModel(f"msi {code.lower()}", f"MSI {code}", True))
+    for m in _MSI_MODEL_RE.finditer(title):
+        out.append(LaptopModel(f"msi {m.group(1).lower()}", f"MSI {m.group(1)}", False))
+    return out
+
+
+def _gigabyte(title: str, text: str) -> list[LaptopModel]:
+    return [
+        LaptopModel(f"gigabyte {m.group(1).lower()}", f"Gigabyte {m.group(1)}", True)
+        for m in _GIGABYTE_PART_RE.finditer(text)
+    ]
 
 
 def _apple(title: str, text: str) -> list[LaptopModel]:
@@ -199,7 +248,48 @@ def _apple(title: str, text: str) -> list[LaptopModel]:
     return [LaptopModel(f"apple {name.lower()}", name, False)]
 
 
-_BY_BRAND = {"hp": _hp, "lenovo": _lenovo, "asus": _asus, "acer": _acer, "dell": _dell, "apple": _apple}
+_BY_BRAND = {
+    "hp": _hp, "lenovo": _lenovo, "asus": _asus, "acer": _acer, "dell": _dell, "apple": _apple,
+    "msi": _msi, "gigabyte": _gigabyte,
+}
+
+
+#: Series names, as titles write them. What follows ("ThinkPad T14") is the model.
+_SERIES_RE = re.compile(
+    r"\b(thinkpad|thinkbook|ideapad|legion|loq|yoga|v1[457]|elite\s?book|probook|zbook|omnibook|pavilion|envy"
+    r"|victus|omen|spectre|dragonfly|latitude|precision|xps|inspiron|vostro|alienware|dell pro|vivobook|zenbook"
+    r"|tuf|rog|expertbook|proart|chromebook|aspire|swift|nitro|predator|travelmate|extensa|spin"
+    r"|macbook(?: (?:air|pro|neo))?|surface|lifebook|galaxy ?book|matebook|magicbook|gram|katana|cyborg|thin"
+    r"|modern|prestige|stealth|raider|vector|crosshair|sword|creator|toughbook|tecra|satellite|portege|dynabook"
+    r"|aorus|(?:hp )?2[45][05]r?|hp 1[4-7])\b",
+    re.I,
+)
+_SERIES_MODEL_RE = re.compile(
+    r"[\s\-]*(?:(?:slim|pro|plus|go|flip|gaming|x360)\s*)?([a-z]{0,3}\d{1,4}[a-z]{0,2})\b", re.I
+)
+
+
+@functools.lru_cache(maxsize=16384)
+def price_groups(title: str, description: str | None) -> tuple[tuple[str, ...], ...]:
+    """What an ad's laptop has in common with others that cost alike, from the
+    widest to the narrowest: its brand, its series ("thinkpad"), its model
+    ("thinkpad t14") and its exact codes. Empty where the ad does not tell."""
+    brand = brand_of(title)
+    models = laptop_models(title, description)
+    named = _SERIES_RE.search(title)
+    series = re.sub(r"\s", "", named.group(1).lower()) if named else None
+    line = next((m.key for m in models if not m.exact), None)
+    if line is None and named and (number := _SERIES_MODEL_RE.match(title, named.end())):
+        line = f"{series} {number.group(1).lower()}"
+    return tuple(
+        tuple(k for k in keys if k)
+        for keys in ((brand,), (series,), (line,), [m.key for m in models if m.exact])
+    )
+
+
+def brand_of(title: str) -> str | None:
+    """The laptop's maker as the title names it, by name or by series."""
+    return next((brand for brand, pattern in _BRANDS.items() if pattern.search(title)), None)
 
 
 def laptop_models(title: str, description: str | None = None) -> list[LaptopModel]:
