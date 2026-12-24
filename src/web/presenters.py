@@ -353,12 +353,20 @@ def filter_summary(filters: Any) -> list[str]:
         parts.append(_("{kind} only", kind=f["storage_type_required"]))
     if f.get("dedicated_gpu_required"):
         parts.append(_("Dedicated GPU"))
+    if f.get("cpu_min_score"):
+        parts.append(_("CPU score ≥ {n}", n=f"{f['cpu_min_score']:g}"))
+    if f.get("gpu_min_score"):
+        parts.append(_("Graphics score ≥ {n}", n=f"{f['gpu_min_score']:g}"))
     if f.get("condition_allowed"):
         parts.append(_("Condition: {names}", names=_lower_names(f["condition_allowed"])))
     if f.get("exclude_damaged"):
         parts.append(_("Not damaged"))
     if f.get("max_listing_age_hours"):
-        parts.append(_("Listed ≤ {n} h ago", n=f["max_listing_age_hours"]))
+        days, rest = divmod(f["max_listing_age_hours"], 24)
+        parts.append(
+            _("Listed ≤ {n} days ago", n=days) if days > 1 and not rest
+            else _("Listed ≤ {n} h ago", n=f["max_listing_age_hours"])
+        )
     if f.get("seller_type_allowed"):
         names = _lower_names(f["seller_type_allowed"])
         parts.append(_("{names} sellers", names=names[:1].upper() + names[1:]))

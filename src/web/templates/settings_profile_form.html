@@ -107,6 +107,16 @@
                value="{{ form_data.get('max_listing_age_hours', '') }}">
       </label>
       <label>
+        {{ _("Lowest CPU Score (0–100)") }}
+        <input type="number" name="cpu_min_score" step="any" min="0" max="100"
+               value="{{ form_data.get('cpu_min_score', '') }}" placeholder="{{ _('e.g. 22 (Core i5-8250U)') }}">
+      </label>
+      <label>
+        {{ _("Lowest Graphics Score (0–100)") }}
+        <input type="number" name="gpu_min_score" step="any" min="0" max="100"
+               value="{{ form_data.get('gpu_min_score', '') }}" placeholder="{{ _('e.g. 32 (GeForce GTX 1650)') }}">
+      </label>
+      <label>
         {{ _("Excluded Keywords") }}
         <input type="text" name="excluded_keywords" value="{{ form_data.get('excluded_keywords', '') }}"
                placeholder="{{ _('Separated by commas') }}">

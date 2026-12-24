@@ -1196,44 +1196,99 @@ async def test_a_deal_is_marked_by_its_own_profiles_alert_score(client, app, sto
 
 
 # --------------------------------------------------------------------------- #
-# Premade profiles and the "help me choose" survey
+# "Help me choose" and premade profiles
 # --------------------------------------------------------------------------- #
 
 
+CHOSEN = {"use": ["gaming", "office"], "kind_gaming": "light", "budget": "1500", "step_screen": "lot"}
+
+
 @pytest.mark.asyncio
-async def test_survey_asks_three_questions(editor):
+async def test_the_helper_asks_three_things_and_requires_two(editor):
     client, _, _ = editor
     r = await client.get("/profiles/choose")
     assert r.status_code == 200
-    for text in ("What will you use it for?", "The most you would pay", "What matters most?"):
+    for text in ("What will you use it for?", "The most you would pay", "How much does each thing matter?"):
         assert text in r.text
-    assert "Recommended for you" not in r.text
+    soup = _soup(r.text)
+    assert soup.select_one("#your-profile") is None
+    assert [i["name"] for i in soup.select("#profile-helper [required]")] == ["budget"]
+    assert len(soup.select('input[value="normal"][checked]')) == 8  # nothing decided yet
+    assert soup.select_one("details.more-limits[open]") is None
+    assert not soup.select_one('[name="price_min"]')["value"] and not soup.select_one('[name="max_age_days"]')["value"]
 
 
 @pytest.mark.asyncio
-async def test_survey_recommends_a_profile_fitted_to_the_answers(editor):
+async def test_the_helper_makes_a_profile_from_the_answers(editor):
     client, _, _ = editor
-    r = await client.get(
-        "/profiles/choose", params={"use": "gaming", "budget": "1500", "priority": "power"}
-    )
+    r = await client.get("/profiles/choose", params=CHOSEN)
     assert r.status_code == 200
-    assert "Best match" in r.text
-    assert 'value="Gaming Performance (up to 1500 BAM)"' in r.text
-    assert "750–1500 BAM" in r.text
-    assert "Performance per price" in r.text
-    assert "Turn off my other profiles (1 on)" in r.text
-    assert "/settings/profiles/new?preset=gaming-performance&amp;budget=1500&amp;priority=power" in r.text
+    soup = _soup(r.text)
+    result = soup.select_one(".choose-results")
+    assert result.select_one('input[name="name"]')["value"] == "Office + Gaming (up to 1500 BAM)"
+    chips = [c.text for c in result.select(".chip")]
+    assert chips == ["Up to 1500 BAM", "RAM ≥ 8 GB", "Storage ≥ 256 GB", "SSD only", "Graphics score ≥ 8",
+                     "Condition: new, used, refurbished, unknown", "Not damaged"]
+    assert "Distance" not in result.text  # no location is set
+    assert "Turn off my other profiles (1 on)" in result.text
+    # The answers are still there, and show what they were taken to mean.
+    form = soup.select_one("#profile-helper")
+    assert [i["value"] for i in form.select('[name="use"][checked]')] == ["office", "gaming"]
+    assert form.select_one('[name="kind_gaming"][checked]')["value"] == "light"
+    assert form.select_one('[name="step_screen"][checked]')["value"] == "lot"
+    assert form.select_one('[name="step_gpu_score"][checked]')["value"] == "lot"
 
 
 @pytest.mark.asyncio
-async def test_survey_explains_a_missing_or_bad_budget(editor):
+async def test_the_helper_explains_a_wrong_answer(editor):
     client, _, _ = editor
     r = await client.get("/profiles/choose", params={"use": "gaming", "budget": "lots"})
     assert r.status_code == 422
-    assert "is not a number" in r.text
+    assert "is not a number" in r.text and _soup(r.text).select_one('[name="budget"]')["value"] == "lots"
     r = await client.get("/profiles/choose", params={"use": "gaming", "budget": "50"})
     assert "Enter a budget between 100 and 20000 BAM." in r.text
-    assert "Recommended for you" not in r.text
+    r = await client.get("/profiles/choose", params={"budget": "900"})
+    assert "Pick what you will use the laptop for." in r.text
+    assert _soup(r.text).select_one("#your-profile") is None
+
+
+@pytest.mark.asyncio
+async def test_adding_the_profile_the_answers_make(editor):
+    client, app, path = editor
+    page = _soup((await client.get("/profiles/choose", params=CHOSEN)).text)
+    data: dict[str, list[str]] = {}
+    for field in page.select(".add-form input:not([type=checkbox])"):
+        data.setdefault(field["name"], []).append(field["value"])
+    r = await client.post("/profiles/choose/add", data=data, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"].startswith("/profiles?flash=")
+    profile = app.state.config.get_profile("Office + Gaming (up to 1500 BAM)")
+    assert profile.active and profile.filters.gpu_min_score == 8 and profile.filters.price_max == 1500
+    assert app.state.config.get_profile("Best Value Laptop").active  # others stay on
+    assert "Office + Gaming (up to 1500 BAM)" in path.read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_adding_wrong_answers_changes_nothing(editor):
+    client, app, path = editor
+    before = path.read_text(encoding="utf-8")
+    r = await client.post("/profiles/choose/add", data={"use": "gaming"}, follow_redirects=False)
+    assert r.status_code == 303 and "Not+added" in r.headers["location"].replace("%20", "+")
+    assert path.read_text(encoding="utf-8") == before and len(app.state.config.profiles) == 2
+
+
+@pytest.mark.asyncio
+async def test_customizing_the_profile_the_answers_make(editor):
+    client, app, _ = editor
+    page = _soup((await client.get("/profiles/choose", params=CHOSEN)).text)
+    r = await client.get(page.select_one(".add-form a")["href"])
+    data = _submitted(r.text)
+    assert data["name"] == ["Office + Gaming (up to 1500 BAM)"] and data["gpu_min_score"] == ["8.0"]
+    r = await client.post("/settings/profiles/save", data=data | {"is_new": "true", "cpu_min_score": "21.5"})
+    assert r.status_code == 303
+    filters = app.state.config.get_profile("Office + Gaming (up to 1500 BAM)").filters
+    assert (filters.cpu_min_score, filters.gpu_min_score) == (21.5, 8)
+    # wrong answers in the address leave the form empty
+    assert _submitted((await client.get("/settings/profiles/new?use=gaming")).text).get("name") in (None, [""])
 
 
 @pytest.mark.asyncio
@@ -1247,23 +1302,6 @@ async def test_premade_page_lists_every_preset_and_marks_those_you_have(editor):
         assert preset.name.replace("&", "&amp;") in r.text
     assert r.text.count("In your profiles") == 1  # Best Value Laptop
     assert r.text.count("Add and turn on") == len(PRESETS) - 1
-
-
-@pytest.mark.asyncio
-async def test_adding_a_fitted_preset_saves_it_turned_on(editor):
-    client, app, path = editor
-    r = await client.post(
-        "/profiles/premade/add",
-        data={"preset": "gaming-budget", "budget": "900", "priority": "cheap"},
-        follow_redirects=False,
-    )
-    assert r.status_code == 303
-    assert r.headers["location"].startswith("/profiles?flash=")
-    profile = app.state.config.get_profile("Gaming Budget (up to 900 BAM)")
-    assert profile.active and profile.mode == "cheapest_acceptable"
-    assert (profile.filters.price_min, profile.filters.price_max) == (400, 900)
-    assert app.state.config.get_profile("Best Value Laptop").active  # others stay on
-    assert "Gaming Budget (up to 900 BAM)" in path.read_text(encoding="utf-8")
 
 
 @pytest.mark.asyncio
@@ -1301,15 +1339,14 @@ async def test_adding_an_unknown_preset_changes_nothing(editor):
 async def test_customizing_a_preset_fills_in_the_new_profile_form(editor):
     client, app, _ = editor
     page = await client.get(
-        "/settings/profiles/new", params={"preset": "programming", "budget": "1200"}
+        "/settings/profiles/new", params={"preset": "programming"}
     )
     assert page.status_code == 200
-    assert 'value="Programming (up to 1200 BAM)"' in page.text
     data = _submitted(page.text)
-    assert data["price_max"] == ["1200.0"] and data["ram_min_gb"] == ["16"]
+    assert data["name"] == ["Programming"] and data["price_max"] == ["2000.0"] and data["ram_min_gb"] == ["16"]
     r = await client.post("/settings/profiles/save", data=data | {"is_new": "true"})
     assert r.status_code == 303
-    assert app.state.config.get_profile("Programming (up to 1200 BAM)").active
+    assert app.state.config.get_profile("Programming").active
 
 
 @pytest.mark.asyncio

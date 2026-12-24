@@ -236,6 +236,36 @@ class TestMandatoryFilters:
         assert res.excluded_count == 1
         assert any("Accessory" in r for r in res.excluded_listings[0].reasons)
 
+    @pytest.mark.parametrize(
+        ("least", "kept"),
+        [
+            ({"cpu_min_score": 40}, {"both", "cpu"}),  # exactly 40 is enough
+            ({"cpu_min_score": 40.5}, set()),
+            ({"gpu_min_score": 20}, {"both"}),
+            ({"cpu_min_score": 10, "gpu_min_score": 20}, {"both"}),
+        ],
+    )
+    def test_lowest_hardware_scores(self, least, kept) -> None:
+        """An ad that names no graphics, or none we know, doesn't meet a minimum for them."""
+        provider = FakeProvider({"intel core i5-8250u": 40.0}, {"nvidia geforce gtx 1650": 31.6, "weak": 6.0})
+        ads = [
+            make_listing("both", gpu_name="NVIDIA GeForce GTX 1650"),
+            make_listing("cpu", gpu_name="Weak"),
+            make_listing("neither", cpu_name="Never Heard Of", gpu_name=None),
+        ]
+        res = score(ads, make_profile(filters=ProfileFilters(**least)), provider)
+        assert {s.listing.listing_id for s in res.scored_listings} == kept
+        assert all(x.reasons for x in res.excluded_listings) and res.excluded_count == 3 - len(kept)
+
+    def test_why_hardware_is_too_slow(self) -> None:
+        provider = FakeProvider({"intel core i5-8250u": 21.7})
+        filters = ProfileFilters(cpu_min_score=32, gpu_min_score=20)
+        res = score([make_listing()], make_profile(filters=filters), provider)
+        assert res.excluded_listings[0].reasons == [
+            "CPU score below minimum requirement (21.7 < 32).",
+            "Graphics unknown; profile requires a score of at least 20.",
+        ]
+
     def test_inactive_status_excluded(self) -> None:
         res = score([make_listing("X", status="sold")])
         assert res.excluded_count == 1

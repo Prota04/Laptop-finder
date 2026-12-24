@@ -18,7 +18,9 @@ from pydantic import ValidationError
 from src.config import WEEKDAYS, AppConfig, load_config
 from src.services import digest, model_inference
 from src.services.catalog_check import CATALOG_NAMES
-from src.services.profile_presets import PRESETS, PRIORITIES, USES, recommend, tailored
+from src.services.profile_builder import NEEDS, USES, Answers, build
+from src.services.profile_builder import STEPS as HELPER_STEPS
+from src.services.profile_presets import PRESETS, make_profile
 from src.services.run_progress import STEPS
 from src.services.scoring_engine import ScoringEngine
 from src.utils import i18n
@@ -85,7 +87,8 @@ def test_every_label_from_a_table_has_its_serbian():
     labels = [
         *SCRIPT_TEXTS, *COMPONENT_LABELS.values(), *MODE_LABELS.values(), "Starting",
         *(label for _key, label in (*STEPS, *RAM_BUCKETS, *GRAPHICS, *CONDITIONS, *AGES)),
-        *(text for _key, label, hint in (*USES, *PRIORITIES) for text in (label, hint)),
+        *(text for u in USES for text in (u.label, u.hint, u.name, *(k.label for k in u.kinds))),
+        *(label for _key, label in NEEDS), *(label for _key, label, _weight in HELPER_STEPS),
         *(text for p in PRESETS for text in (p.name, p.summary)),
         *(day.capitalize() for day in WEEKDAYS),
         *(f"{datetime(2026, month, 1):%B}" for month in range(1, 13)),
@@ -275,21 +278,24 @@ def test_times_and_ages_in_serbian(serbian):
 
 @pytest.mark.parametrize("preset", PRESETS, ids=lambda p: p.key)
 def test_a_premade_profile_scores_the_same_in_either_language(preset):
-    english = tailored(preset)
+    english = make_profile(preset)
     i18n.use("sr")
-    serbian_profile = tailored(preset)
+    serbian_profile = make_profile(preset)
     assert serbian_profile.name == TEXTS[preset.name]
     assert ScoringEngine._resolve_use_case(serbian_profile) == ScoringEngine._resolve_use_case(english)
     same = {"name", "description"}
     assert serbian_profile.model_dump(exclude=same) == english.model_dump(exclude=same)
 
 
-def test_why_a_premade_profile_is_suggested():
-    assert recommend("mac", 1500)[0].why.startswith("Made for MacBook buyers; ")
+def test_a_profile_made_from_answers_is_the_same_in_either_language():
+    answers = Answers(uses=("programming", "creative"), budget=1500)
+    english = build(answers)
     i18n.use("sr")
-    assert recommend("gaming", 1500)[0].why == (
-        "Napravljen za tu namjenu; 1500 BAM je u njegovom uobičajenom rasponu (1100–3000 BAM)."
-    )
+    serbian_profile = build(answers)
+    assert serbian_profile.name == "Programiranje + Foto i video (do 1500 BAM)"
+    assert serbian_profile.description == "Namjena: Programiranje, Obrada fotografija i videa."
+    same = {"name", "description"}
+    assert serbian_profile.model_dump(exclude=same) == english.model_dump(exclude=same)
 
 
 # --------------------------------------------------------------------------- #
@@ -299,7 +305,7 @@ def test_why_a_premade_profile_is_suggested():
 PAGES = [
     "/", "/deals", "/deals?confident=1&min_score=99", "/deals?ram=12-16&age=7&price_min=100&storage_min=256",
     "/deals/olx_ba/L1", "/deals/olx_ba/L2", "/deals/olx_ba/none", "/deals/compare?id=olx_ba/L1&id=olx_ba/L2",
-    "/deals/compare", "/profiles", "/profiles/choose", "/profiles/choose?use=gaming&budget=1500&priority=cheap",
+    "/deals/compare", "/profiles", "/profiles/choose", "/profiles/choose?use=gaming&use=office&budget=1500&cheapest=on",
     "/profiles/choose?use=&budget=x", "/profiles/premade", "/logs", "/settings", "/settings/general",
     "/settings/profiles", "/settings/profiles/new", f"/settings/profiles/{PROFILE}/edit",
 ]

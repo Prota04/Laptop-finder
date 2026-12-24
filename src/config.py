@@ -287,6 +287,9 @@ class ProfileFilters(BaseModel):
     storage_min_gb: int | None = Field(default=None, ge=1)
     storage_type_required: Literal["SSD", "HDD", "any"] | None = None
     dedicated_gpu_required: bool | None = None
+    #: The lowest CPU and graphics score (0-100, as each ad's page shows them).
+    cpu_min_score: float | None = Field(default=None, ge=0, le=100)
+    gpu_min_score: float | None = Field(default=None, ge=0, le=100)
     condition_allowed: list[Condition] | None = None
     exclude_damaged: bool | None = None
     max_listing_age_hours: int | None = Field(default=None, ge=1)

@@ -27,7 +27,8 @@ from src.config import (
 )
 from src.services import digest
 from src.services.alert_threshold import MIN_ADS
-from src.services.profile_presets import get_preset, tailored, unique_name
+from src.services.profile_builder import build, read_answers
+from src.services.profile_presets import get_preset, make_profile, unique_name
 from src.utils import i18n
 from src.utils.i18n import _
 from src.web.presenters import location_picker
@@ -129,6 +130,8 @@ def _parse_profile_form(form: FormData, errors: list[str]) -> dict[str, Any]:
         "storage_min_gb": _parse_number(form, "storage_min_gb", int, errors),
         "max_listing_age_hours": _parse_number(form, "max_listing_age_hours", int, errors),
         "dedicated_gpu_required": form.get("dedicated_gpu_required") == "on" or None,
+        "cpu_min_score": _parse_number(form, "cpu_min_score", float, errors),
+        "gpu_min_score": _parse_number(form, "gpu_min_score", float, errors),
         "exclude_damaged": form.get("exclude_damaged") == "on" or None,
         "condition_allowed": [str(c) for c in form.getlist("condition_allowed")] or None,
         "seller_type_allowed": [str(c) for c in form.getlist("seller_type_allowed")] or None,
@@ -337,21 +340,17 @@ async def profiles_list(request: Request):
 
 @router.get("/settings/profiles/new")
 async def profile_new_form(request: Request):
-    """An empty form, or one filled in from a premade profile (``?preset=``),
-    fitted to the survey's ``budget`` and ``priority`` when given."""
+    """An empty form, or one filled in from a premade profile (``?preset=``) or
+    from the answers of the "Help me choose" page (``?use=...``)."""
     form_data: dict[str, Any] = {}
+    profile = None
     preset = get_preset(request.query_params.get("preset", ""))
     if preset is not None:
-        try:
-            budget = float(request.query_params.get("budget") or "") or None
-        except ValueError:
-            budget = None
-        try:
-            profile = tailored(
-                preset, budget=budget, priority=request.query_params.get("priority")
-            )
-        except ValidationError:
-            profile = tailored(preset)
+        profile = make_profile(preset)
+    elif "use" in request.query_params:
+        answers, errors = read_answers(request.query_params)
+        profile = build(answers) if not errors else None
+    if profile is not None:
         form_data = _profile_to_form_dict(profile)
         config = _get_config(request)
         taken = {p.name for p in config.profiles} if config else set()

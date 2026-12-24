@@ -370,6 +370,13 @@ class TestScores:
         rows = store._conn.execute("SELECT final_score FROM scores ORDER BY id").fetchall()
         assert [r["final_score"] for r in rows] == [70, 85]
 
+    def test_a_score_that_moved_a_little_replaces_the_current_one(self, store) -> None:
+        store.upsert_listing(make_listing())
+        for score, why in ((70, "a"), (70.9, "b"), (70.5, "c"), (71.5, "d")):
+            store.save_score(self._result(score=score).model_copy(update={"explanation": why}))
+        rows = store._conn.execute("SELECT final_score, explanation, is_current FROM scores ORDER BY id").fetchall()
+        assert [tuple(r) for r in rows] == [(70.5, "c", 0), (71.5, "d", 1)]
+
     def test_retired_score_is_no_longer_a_deal(self, store) -> None:
         store.upsert_listing(make_listing())
         store.save_score(self._result())

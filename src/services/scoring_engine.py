@@ -496,6 +496,23 @@ def _apply_mandatory_filters(
     return reasons
 
 
+def _too_slow(filters: ProfileFilters, components: Mapping[str, float | None]) -> list[str]:
+    """Why the hardware is under the profile's lowest scores, if it is. As with
+    the other minimums, an ad that doesn't say does not meet one."""
+    reasons: list[str] = []
+    for label, least, score in (
+        ("CPU", filters.cpu_min_score, components["cpu_score"]),
+        ("Graphics", filters.gpu_min_score, components["gpu_score"]),
+    ):
+        if least is None:
+            continue
+        if score is None:
+            reasons.append(f"{label} unknown; profile requires a score of at least {least:g}.")
+        elif score < least:
+            reasons.append(f"{label} score below minimum requirement ({score:g} < {least:g}).")
+    return reasons
+
+
 # --------------------------------------------------------------------------- #
 # Location (PRD §5.1 "location preferences", §5.2 "location nearby")
 # --------------------------------------------------------------------------- #
@@ -906,18 +923,15 @@ class ScoringEngine:
             gpu_s = components["gpu_score"]
             perf = self._performance_score(cpu_s, gpu_s)
 
+            reasons = _too_slow(self.profile.filters, components)
             if mode == "performance_per_price" and (
                 price_eur is None or price_eur <= 0 or perf is None
             ):
+                reasons.append("Cannot rank by performance per price (missing price or hardware scores).")
+            if reasons:
                 excluded.append(
                     ExcludedListing(
-                        listing=listing,
-                        reasons=[
-                            "Cannot rank by performance per price "
-                            "(missing price or hardware scores)."
-                        ],
-                        profile_name=self.profile.name,
-                        mode=mode,
+                        listing=listing, reasons=reasons, profile_name=self.profile.name, mode=mode
                     )
                 )
                 continue
