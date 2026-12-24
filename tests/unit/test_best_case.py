@@ -275,7 +275,7 @@ class TestAdPageStep:
         def broken(*args, **kwargs):
             raise RuntimeError("scoring broke")
 
-        monkeypatch.setattr("src.services.scheduler.could_be_a_deal", broken)
+        monkeypatch.setattr("src.services.scheduler.could_be_a_deal_steps", broken)
         st = Storage(tmp_path / "p.db")
         adapter = PageAdapter(listings=[raw("A1", "HP 250R Core 7", 2400)], pages={"A1": {}})
         try:

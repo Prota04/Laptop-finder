@@ -1553,8 +1553,11 @@ async def test_a_location_change_waits_for_a_running_check(located):
     from urllib.parse import unquote_plus
 
     client, app, _ = located
-    async with app.state.scheduler._run_lock:  # a check is running
+    scheduler = app.state.scheduler
+    async with scheduler._run_lock:  # a check is running
+        scheduler._checking = True
         r = await client.post("/deals/location", data={"location": "1", "location_places": "Tuzla"})
+        scheduler._checking = False
         assert "A check is running; the deals are scored for the new location when it ends." in unquote_plus(
             r.headers["location"]
         )

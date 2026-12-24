@@ -534,9 +534,10 @@ async def test_a_check_judges_prices_against_its_own_ads(base_config_dict, monke
 
     def fake_fit(listings, provider):
         learnt_from.append(sorted(l.listing_id for l in listings))
+        yield
         return FixedMarket(ratio=0.5)
 
-    monkeypatch.setattr("src.services.scheduler.market_prices", fake_fit)
+    monkeypatch.setattr("src.services.scheduler.market_prices_steps", fake_fit)
     sched = scheduler_for(make_app_cfg(base_config_dict), db,
                           adapters={"olx_ba": FakeAdapter(listings=two_raw())})
     result = await sched.run_once()
@@ -548,8 +549,12 @@ async def test_a_check_judges_prices_against_its_own_ads(base_config_dict, monke
 @pytest.mark.asyncio
 async def test_what_ads_gone_lately_asked_still_counts(base_config_dict, monkeypatch, db):
     learnt_from: list[list[str]] = []
-    monkeypatch.setattr("src.services.scheduler.market_prices",
-                        lambda listings, provider: learnt_from.append(sorted(l.listing_id for l in listings)))
+
+    def fake_fit(listings, provider):
+        learnt_from.append(sorted(l.listing_id for l in listings))
+        yield
+
+    monkeypatch.setattr("src.services.scheduler.market_prices_steps", fake_fit)
     cfg = make_app_cfg(base_config_dict)
     await sqlite_scheduler(cfg, db, two_raw()).run_once()
     db.mark_gone("olx_ba", "L2")
@@ -564,7 +569,7 @@ async def test_when_the_market_cannot_be_worked_out_the_budget_judges(base_confi
     def broken(listings, provider):
         raise RuntimeError("fit broke")
 
-    monkeypatch.setattr("src.services.scheduler.market_prices", broken)
+    monkeypatch.setattr("src.services.scheduler.market_prices_steps", broken)
     sched = scheduler_for(make_app_cfg(base_config_dict), db,
                           adapters={"olx_ba": FakeAdapter(listings=two_raw())})
     result = await sched.run_once()
@@ -1190,7 +1195,7 @@ async def test_held_alerts_survive_a_profile_that_could_not_be_scored(
     def broken(*_a, **_k):
         raise RuntimeError("scoring broke")
 
-    monkeypatch.setattr(scheduler_module, "score_listings", broken)
+    monkeypatch.setattr(scheduler_module, "score_listings_steps", broken)
     result = await sqlite_scheduler(cfg, db, two_raw(), notifier=RecordingNotifier()).run_once()
     assert result.notification_candidates == []
     assert held_ids(db) == [waiting]
@@ -1643,6 +1648,107 @@ async def test_rescore_waits_for_a_running_check(base_config_dict, db):
         await asyncio.sleep(0)
         assert not task.done()
     assert (await task).status == "success"
+
+
+def many_raw(n: int = 40):
+    return [make_raw_listing(f"M{i}", f"ThinkPad T480 broj {i}", 400 + 10 * i) for i in range(n)]
+
+
+@pytest.fixture
+def every_step(monkeypatch):
+    """Lets whatever waits run after every step, not every 10 ms."""
+    monkeypatch.setattr("src.utils.pacing.SLICE_SECONDS", 0.0)
+
+
+async def scoring_started(db, work):
+    """Waits until ``work``, a check or a re-scoring, has saved a few scores, not all."""
+    saved, save = [], db.save_score
+    db.save_score = lambda *a, **k: (saved.append(1), save(*a, **k))[1]
+    while len(saved) < 5:
+        assert not work.done()
+        await asyncio.sleep(0)
+    db.save_score = save
+
+
+@pytest.mark.asyncio
+async def test_a_check_due_while_ads_are_scored_again_waits_for_it(base_config_dict, db, every_step):
+    scheduler = sqlite_scheduler(make_app_cfg(base_config_dict), db, many_raw())
+    await scheduler.run_once()
+    rescore = asyncio.create_task(scheduler.rescore())
+    await scoring_started(db, rescore)
+    assert not scheduler.is_running  # the dashboard shows no check, and starts one when asked
+    check = asyncio.create_task(scheduler.run_once())
+    await asyncio.sleep(0)
+    assert scheduler.is_running and not rescore.done()
+    assert (await scheduler.run_once()).status == "skipped"  # a second one still is
+    assert (await check).status == "success" and rescore.done() and rescore.result().status == "success"
+    assert not scheduler.is_running
+
+
+@pytest.mark.asyncio
+async def test_settings_saved_while_ads_are_scored_count_from_the_next_time(base_config_dict, db, every_step):
+    cfg = make_app_cfg(base_config_dict)
+    scheduler = sqlite_scheduler(cfg, db, many_raw())
+    await scheduler.run_once()
+    elsewhere = AppConfig.model_validate(
+        {**cfg.model_dump(mode="json"), "location": {"place": "Tuzla", "mode": "strict"}})
+    first = asyncio.create_task(scheduler.rescore())
+    await scoring_started(db, first)
+    scheduler.update_config(elsewhere)
+    second = asyncio.create_task(scheduler.rescore())
+    assert (await first).scored_count == 40  # every ad by the settings it began with
+    assert (await second).excluded_count == 40
+
+
+@pytest.mark.asyncio
+async def test_stopping_while_ads_are_scored_again(base_config_dict, db, every_step):
+    scheduler = sqlite_scheduler(make_app_cfg(base_config_dict), db, many_raw())
+    await scheduler.run_once()
+    task = asyncio.create_task(scheduler.rescore())
+    await scoring_started(db, task)
+    await scheduler.stop()
+    assert task.cancelled() and not scheduler._run_lock.locked()
+    assert not db._conn.in_transaction
+    assert len(current_scores(db, "Best Value Laptop", limit=100)) == 40  # each ad has one score, old or new
+    assert (await scheduler.run_once()).status == "success"
+
+
+@pytest.mark.asyncio
+async def test_a_check_stopped_while_scoring_alerts_its_new_ads_next_time(base_config_dict, db, every_step):
+    cfg = make_app_cfg(base_config_dict, notification={
+        "minimum_score": 0.0, "alert_best_percent": 0, "max_notifications_per_run": 100})
+    notifier = RecordingNotifier()
+    scheduler = sqlite_scheduler(cfg, db, many_raw(), notifier=notifier)
+    task = asyncio.create_task(scheduler.run_once())
+    await scoring_started(db, task)
+    await scheduler.stop()
+    assert task.cancelled() and notifier.sent == []
+    assert db.recent_runs()[0]["status"] == "interrupted"
+    result = await scheduler.run_once()
+    assert result.new_listings == 0 and len(notifier.sent) == 40
+
+
+@pytest.mark.asyncio
+async def test_alerts_are_not_cut_in_two(base_config_dict, db, every_step):
+    """From the first alert to the note that the ads were alerted, nothing else runs."""
+    cfg = make_app_cfg(base_config_dict, notification={
+        "minimum_score": 0.0, "alert_best_percent": 0, "max_notifications_per_run": 100})
+    turns: list[int] = []
+
+    class Notifier(RecordingNotifier):
+        def notify(self, candidate):
+            turns.append(len(ticks))
+            super().notify(candidate)
+
+    ticks: list[int] = []
+    scheduler = sqlite_scheduler(cfg, db, many_raw(), notifier=Notifier())
+    done = scheduler._alerts_done
+    scheduler._alerts_done = lambda *a: (turns.append(len(ticks)), done(*a))
+    check = asyncio.create_task(scheduler.run_once())
+    while not check.done():
+        ticks.append(1)
+        await asyncio.sleep(0)
+    assert len(turns) == 41 and len(set(turns)) == 1 and len(ticks) > 200
 
 
 @pytest.mark.asyncio

@@ -283,18 +283,18 @@ async def test_digest_waits_while_a_profile_cannot_be_scored(base_config_dict, d
 
     import src.services.scheduler as scheduler_module
 
-    real = scheduler_module.score_listings
+    real = scheduler_module.score_listings_steps
 
-    def flaky(listings, profile, **kw):
+    def flaky(listings, profile, *args, **kw):
         if profile.name == "Second":
             raise RuntimeError("boom")
-        return real(listings, profile, **kw)
+        return real(listings, profile, *args, **kw)
 
-    monkeypatch.setattr(scheduler_module, "score_listings", flaky)
+    monkeypatch.setattr(scheduler_module, "score_listings_steps", flaky)
     waiting = await check(cfg, db, local(2026, 12, 14, 8, 10), notifier)
     assert notifier.digests == []
     assert "the digest waits for a check that scores every profile" in waiting.warnings
-    monkeypatch.setattr(scheduler_module, "score_listings", real)
+    monkeypatch.setattr(scheduler_module, "score_listings_steps", real)
     await check(cfg, db, local(2026, 12, 14, 8, 40), notifier)
     assert len(notifier.digests) == 1
     assert "Best Value Laptop" in notifier.digests[0] and "Second" in notifier.digests[0]

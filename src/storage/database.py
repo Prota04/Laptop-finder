@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any, Iterable, Iterator, Mapping
 
 from src.models.domain import AdDetails, Listing, PricePoint, RunLogEntry, ScoreResult
+from src.utils.pacing import Steps, finish
 
 logger = logging.getLogger(__name__)
 
@@ -555,15 +556,18 @@ class Storage:
 
     def active_listings(self) -> list[Listing]:
         """Every active listing, as it was last parsed (for re-scoring)."""
-        return self._listings("is_active = 1")
+        return finish(self.active_listings_steps())
 
-    def gone_listings(self, *, seen_since: datetime) -> list[Listing]:
+    def active_listings_steps(self) -> Steps[list[Listing]]:
+        return self._listings_steps("is_active = 1")
+
+    def gone_listings_steps(self, *, seen_since: datetime) -> Steps[list[Listing]]:
         """The listings no longer for sale that were last seen after ``seen_since``:
         what they asked is still a market price."""
         since = seen_since.astimezone(timezone.utc).isoformat(timespec="seconds")
-        return self._listings("is_active = 0 AND last_seen_at >= ?", since)
+        return self._listings_steps("is_active = 0 AND last_seen_at >= ?", since)
 
-    def _listings(self, which: str, *params: Any) -> list[Listing]:
+    def _listings_steps(self, which: str, *params: Any) -> Steps[list[Listing]]:
         conn = self._require_conn()
         with self._lock:
             rows = conn.execute(
@@ -575,12 +579,16 @@ class Storage:
                 out.append(Listing.model_validate_json(row["listing_json"]))
             except ValueError as exc:
                 logger.warning("stored listing unreadable; skipped: %s", exc)
+            yield
         return out
 
     def all_listings(self) -> list[Listing]:
         """Every stored listing, active or not, as it was last parsed (the
         evidence for hardware taken from other ads for the same laptop)."""
-        return self._listings("1")
+        return finish(self.all_listings_steps())
+
+    def all_listings_steps(self) -> Steps[list[Listing]]:
+        return self._listings_steps("1")
 
     def update_specs(self, listing: Listing) -> None:
         """Store specs read again from a stored listing's text.

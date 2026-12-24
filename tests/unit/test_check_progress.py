@@ -184,15 +184,27 @@ async def test_progress_follows_the_run_and_clears_after_it(base_config_dict, tm
 async def test_an_overlapping_run_does_not_replace_the_last_result(base_config_dict, tmp_path):
     st = Storage(tmp_path / "p.db")
     ref: list = []
-    sched = scheduler_with(base_config_dict, st, FakeAdapter(listings=[]), ref)
+    adapter = FakeAdapter(listings=[])
+    sched = scheduler_with(base_config_dict, st, adapter, ref)
+    fetch, answered = adapter.fetch_raw_listings, asyncio.Event()
+
+    async def slow_fetch(**kw):
+        await answered.wait()
+        return await fetch(**kw)
+
     try:
         first = await sched.run_once()
-        async with sched._run_lock:
-            skipped = await sched.run_once()
+        adapter.fetch_raw_listings = slow_fetch
+        going = asyncio.create_task(sched.run_once())
+        await asyncio.sleep(0)
+        skipped = await sched.run_once()
+        assert sched.last_result is first
+        answered.set()
+        second = await going
     finally:
         st.close()
     assert skipped.status == "skipped"
-    assert sched.last_result is first
+    assert sched.last_result is second
 
 
 # --------------------------------------------------------------------------- #

@@ -34,6 +34,7 @@ from src.services.hardware_benchmarks import HardwareKind, benchmark_score, lapt
 from src.services.market_price import MarketPrices
 from src.services.memory_power import TWO_CHANNELS
 from src.services.scoring_engine import ScoringEngine
+from src.utils.pacing import Steps, finish
 
 __all__ = ["INTEGRATED_GPU_CEILING", "ProfileBar", "best_case", "could_be_a_deal"]
 
@@ -163,6 +164,18 @@ def could_be_a_deal(
     market: MarketPrices | None,
     now: datetime,
 ) -> set[tuple[str, str]]:
+    """:func:`could_be_a_deal_steps` in one go."""
+    return finish(could_be_a_deal_steps(listings, bars, app_config, market=market, now=now))
+
+
+def could_be_a_deal_steps(
+    listings: Sequence[Listing],
+    bars: Sequence[ProfileBar],
+    app_config: Any,
+    *,
+    market: MarketPrices | None,
+    now: datetime,
+) -> Steps[set[tuple[str, str]]]:
     """The (source, listing id) of each listing that could reach some
     profile's alert score once its page is read. ``market`` judges prices as
     it will when the ads are scored."""
@@ -173,9 +186,12 @@ def could_be_a_deal(
         if profile.filters.price_max is None:
             filters = profile.filters.model_copy(update={"price_max": _NO_PRICE_CEILING_BAM})
             profile = profile.model_copy(update={"filters": filters})
-        result = ScoringEngine(profile, _Ceilings(), app_config, market=market).score(
-            [best_case(l, profile, partly_named) for l in listings], mode=bar.mode, now=now
-        )
+        best = []
+        for listing in listings:
+            best.append(best_case(listing, profile, partly_named))
+            yield
+        engine = ScoringEngine(profile, _Ceilings(), app_config, market=market)
+        result = yield from engine.score_steps(best, mode=bar.mode, now=now)
         keep.update(
             (sl.listing.source, sl.listing.listing_id)
             for sl in result.scored_listings

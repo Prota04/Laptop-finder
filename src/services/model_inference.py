@@ -33,6 +33,7 @@ from src.models.domain import CpuSpecs, GpuSpecs, Listing, ParsedSpecs
 from src.services import spec_normalizer as sn
 from src.services.laptop_models import LaptopModel, laptop_models
 from src.services.listing_parser import cpu_brand, gpu_brand, own_graphics, spec_confidence
+from src.utils.pacing import Steps, finish
 
 __all__ = ["LINE_CONFIDENCE_COST", "ModelEvidence", "borrow_hardware", "built_in", "fits", "gpu_unnamed_in",
            "taken_cpu", "taken_gpu"]
@@ -61,8 +62,13 @@ class ModelEvidence:
 
     @classmethod
     def gather(cls, listings: Iterable[Listing]) -> "ModelEvidence":
+        return finish(cls.gather_steps(listings))
+
+    @classmethod
+    def gather_steps(cls, listings: Iterable[Listing]) -> Steps["ModelEvidence"]:
         evidence = cls()
         for listing in listings:
+            yield
             if listing.is_accessory_or_parts:
                 continue
             specs = listing.parsed_specs
