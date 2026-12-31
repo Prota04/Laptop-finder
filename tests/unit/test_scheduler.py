@@ -1387,6 +1387,17 @@ def test_only_budgets_with_a_gap_are_searched_separately(base_config_dict, db, b
     assert sched._progress_plan()["search"][1] == sc.max_pages * len(searched) + sc.older_pages_per_run
 
 
+@pytest.mark.parametrize("off, pages", [(timedelta(minutes=9), 2), (timedelta(hours=1), 12), (timedelta(days=7), 20)])
+def test_after_a_break_a_check_reads_the_older_pages_it_missed(base_config_dict, db, off, pages):
+    db.set_meta("check_breaks:olx_ba", json.dumps({"last_check": (NOW - off).isoformat(), "breaks": []}))
+    sched = scheduler_for(make_app_cfg(base_config_dict), db)
+    sc = sched.config.sources[0]
+    assert (sched.config.check_interval_minutes, sc.older_pages_per_run) == (10, 2)
+    assert sched._source(sc).older_pages_per_run == pages
+    sched._paused_until["olx_ba"] = NOW  # OLX has blocked the app before
+    assert sched._source(sc).older_pages_per_run == 2
+
+
 @pytest.mark.asyncio
 async def test_fetch_plan_has_the_dates_the_last_run_read(base_config_dict, db):
     posted, renewed = NOW - timedelta(days=5), NOW - timedelta(hours=1)

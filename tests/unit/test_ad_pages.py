@@ -773,15 +773,16 @@ class TestAdPagePhase:
             assert [c.listing.listing_id for c in notifier.sent] == ["A1"]
             assert st.unalerted_listings() == {("olx_ba", "A2")}
 
-            # A2 has waited since the last check: its page comes before a newer ad's.
+            # A newer ad's page comes before that of A2, which stays new meanwhile.
             a3 = raw("A3", "Laptop Core 5 model 3", 1200, hours_old=0.5)
             later = PageAdapter(listings=[a3, a1, a2], pages={"A2": fast, "A3": fast})
-            await pipeline(base_config_dict, st, later, pages_per_run=1, notifier=notifier).run_once()
-            assert later.page_requests == ["A2"]
-            alert = notifier.sent[-1]
-            assert alert.listing.listing_id == "A2" and alert.event_type == "new_deal"
-            assert "new listing above score threshold" in alert.reason_summary
-            assert st.unalerted_listings() == {("olx_ba", "A3")}
+            for turn in ("A3", "A2"):
+                await pipeline(base_config_dict, st, later, pages_per_run=1, notifier=notifier).run_once()
+                assert later.page_requests[-1] == turn
+                alert = notifier.sent[-1]
+                assert alert.listing.listing_id == turn and alert.event_type == "new_deal"
+                assert "new listing above score threshold" in alert.reason_summary
+            assert st.unalerted_listings() == set()
         finally:
             st.close()
 
@@ -1057,8 +1058,12 @@ class TestPagesBetweenChecks:
             await sched.run_once()
             assert adapter.page_requests == ["N1", "N2"]
             assert await sched.read_waiting_pages() == 2
-            assert adapter.page_requests[2:] == ["A1", "A2"]
+            # The new ad left without its page comes before the older ones.
+            assert adapter.page_requests[2:] == ["N3", "A1"]
             assert await sched.read_waiting_pages() == 0  # as many again, no more
+            assert st.unalerted_listings() == {("olx_ba", "N3")}
+            await sched.run_once()  # it goes through this check's alerts as new
+            assert st.unalerted_listings() == set()
         finally:
             st.close()
 

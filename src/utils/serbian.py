@@ -793,10 +793,12 @@ TEXTS: dict[str, str] = {
     "Check Interval (minutes)": "Razmak između provjera (minute)",
     "Fetching from {source}": "Preuzimanje: {source}",
     "A check reads the newest result pages until it meets ads it already has, then a few older ones, so "
-    "prices and “still listed” stay up to date. More pages, or less time between them, find more at once "
+    "prices and “still listed” stay up to date; after a break it reads up to 20, to catch up. "
+    "More pages, or less time between them, find more at once "
     "but ask more of the site, which may block the app for it.":
         "Provjera čita najnovije stranice s rezultatima dok ne naiđe na oglase koje već ima, a zatim "
-        "nekoliko starijih, da cijene i podatak „još objavljeno” budu tačni. Više stranica, ili manji razmak "
+        "nekoliko starijih, da cijene i podatak „još objavljeno” budu tačni; nakon pauze čita ih do 20, da "
+        "nadoknadi propušteno. Više stranica, ili manji razmak "
         "između njih, odjednom nalazi više, ali više opterećuje sajt, koji zbog toga može blokirati aplikaciju.",
     "Newest pages per check, at most": "Najviše najnovijih stranica po provjeri",
     "Older pages per check (0 = off)": "Starijih stranica (0 = isključeno)",

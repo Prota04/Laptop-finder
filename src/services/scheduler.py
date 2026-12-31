@@ -134,6 +134,9 @@ ASK_ITS_PAGE_AFTER = timedelta(days=3)
 #: than :data:`BREAK_IN_CHECKS`.
 PRESUMED_GONE_AFTER = timedelta(days=7)
 BREAK_IN_CHECKS = timedelta(days=1)
+#: The most older result pages a check reads to make up for checks missed: as
+#: many as the settings allow for one check.
+CATCH_UP_PAGES = 20
 
 #: ``meta`` keys: a source's last whole check and the breaks before it; whether
 #: the ads given up too soon by earlier versions, seen in the last
@@ -736,12 +739,10 @@ class PipelineScheduler:
         # An ad stays new until a check gets through its alerts with what its
         # page says, so the ads of a check that stopped before its alerts, or
         # that had no time left for their pages, are new here too.
-        found_keys, new_keys = new_keys, self._unalerted(r, new_keys)
+        new_keys = self._unalerted(r, new_keys)
         # New ads' pages come before scoring: an ad is alerted as new only
-        # while it is new. Those that have waited since an earlier check first.
-        listings, waiting = await self._ad_page_phase(
-            r, listings, new_keys, new_ads=True, first=new_keys - found_keys
-        )
+        # while it is new.
+        listings, waiting = await self._ad_page_phase(r, listings, new_keys, new_ads=True)
         await self._catalog_phase(r, listings, lambda l: _key(l) in new_keys)
         listings = await in_slices(self._borrow_phase(r, listings))
 
@@ -768,8 +769,12 @@ class PipelineScheduler:
         # pages of ads not seen for some days, which say whether they are still
         # for sale. When checks run on their own the pages are only picked here
         # and read between checks.
-        # Their specs are saved; the next check scores them.
-        await self._ad_page_phase(r, listings, new_keys, new_ads=False, market=market)
+        # Their specs are saved; the next check scores them. Between checks, new
+        # ads that still wait for their page go first: that check can alert them.
+        between = waiting if self.loop is not None else set()
+        await self._ad_page_phase(
+            r, listings, new_keys - between, new_ads=False, first=between, market=market
+        )
         await self._catalog_phase(r, listings, lambda l: _key(l) not in new_keys)
 
     # -- fetch ------------------------------------------------------------------ #
@@ -931,11 +936,27 @@ class PipelineScheduler:
         return adapter
 
     def _source(self, sc: SourceConfig) -> SourceConfig:
-        """``sc`` as this check uses it: ad pages as far apart as search pages
+        """``sc`` as this check uses it: with the older pages of the checks
+        missed since the last one too, and ad pages as far apart as search pages
         once OLX blocked them at a shorter delay (until the app restarts)."""
+        older = min(sc.older_pages_per_run * self._checks_due(sc.name), CATCH_UP_PAGES)
+        changes: dict[str, Any] = {"older_pages_per_run": older}
         if sc.name in self._slower_ad_pages:
-            return sc.model_copy(update={"ad_page_delay_seconds": None})
-        return sc
+            changes["ad_page_delay_seconds"] = None
+        return sc.model_copy(update=changes)
+
+    def _checks_due(self, source: str) -> int:
+        """How many checks there was time for since the last whole one, this one
+        included; just this one once ``source`` has blocked the app."""
+        try:
+            last = json.loads(self.storage.get_meta(BREAKS_KEY.format(source=source)) or "{}").get("last_check")
+            if last is None or source in self._paused_until:
+                return 1
+            passed = self._now_fn() - datetime.fromisoformat(last)
+        except Exception as exc:  # the check can do without
+            log.warning("time of the last check of %s unreadable: %s", source, exc)
+            return 1
+        return max(1, round(passed / timedelta(minutes=self.config.check_interval_minutes)))
 
     async def _close_adapters(self) -> None:
         adapters, self._adapters = list(self._adapters.values()), {}
@@ -1205,7 +1226,7 @@ class PipelineScheduler:
                 waiting.update(_key(l) for l in queue[tried:])
         out = [l for l in out if _key(l) not in r.gone]
         if waiting:
-            log.info("%d new ad(s) wait for a later check to read their page; they stay new",
+            log.info("%d new ad(s) still wait for their page to be read; they stay new",
                      len(waiting))
         return out, waiting
 
