@@ -19,7 +19,15 @@ import re
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from src.utils.places import find_place
 
@@ -159,6 +167,11 @@ class SourceConfig(BaseModel):
         if self.ad_page_delay_seconds is None:
             return self.delay_between_requests_seconds
         return self.ad_page_delay_seconds
+
+    @model_serializer(mode="wrap")
+    def _keep_null_delay(self, handler: Any) -> dict[str, Any]:
+        """Settings are saved without their None values, but here None is not the default."""
+        return {**handler(self), "ad_page_delay_seconds": self.ad_page_delay_seconds}
 
     @field_validator("name")
     @classmethod

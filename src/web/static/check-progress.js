@@ -88,7 +88,7 @@
     set("monitor", s.monitor);
     const monitorDot = strip("monitor-dot");
     if (monitorDot) monitorDot.className = `dot ${s.monitor_on ? "dot-ok" : "dot-off"}`;
-    set("next", s.next_check ? `· next ${s.next_check}` : "");
+    set("next", s.next_check ? _("· next {time}", { time: s.next_check }) : "");
     show("next", Boolean(s.next_check));
     if (s.last_run) {
       set("last-status", s.last_run.status);

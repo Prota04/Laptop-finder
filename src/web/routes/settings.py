@@ -9,6 +9,7 @@ from fastapi import APIRouter, Request
 from src.services import digest
 from src.utils.i18n import LANGUAGES, _, plural
 from src.web.presenters import location_text
+from src.web.routes.settings_editor import _get_config
 
 router = APIRouter()
 
@@ -24,7 +25,7 @@ def _digest_text(config) -> str:
 
 @router.get("/settings")
 async def settings_page(request: Request):
-    config = request.app.state.config
+    config = _get_config(request)
     summary: dict = {}
     if config is not None:
         n = config.notification

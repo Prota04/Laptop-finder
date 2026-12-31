@@ -1074,7 +1074,8 @@ _MASKS: tuple[re.Pattern[str], ...] = (
     _MX_RE,
     _QUADRO_RE,
     _RX_RE,
-    re.compile(r"\b(?:up\s+to|do|max\.?|pro[sš]irivo\s+(?:na|do))\s+\d{1,3}\s*(?:gb|tb)\b", re.IGNORECASE),
+    # The most it takes: "max 32GB", but not "M3 Max 36GB".
+    re.compile(r"\b(?:up\s+to|do|(?<!\bm\d\s)max\.?|pro[sš]irivo\s+(?:na|do))\s+\d{1,3}\s*(?:gb|tb)\b", re.IGNORECASE),
     re.compile(r"\b\d{1,2}(?:[.,]\d)?\s*(?:\"|''|-?\s?in(?:ch|[cč]\w?)(?:\w*))", re.IGNORECASE),
     re.compile(r"\b1[0-8][.,]\d\b"),
     re.compile(r"\b\d{1,3}\s*%"),

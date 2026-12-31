@@ -46,7 +46,7 @@ from src.web.presenters import (
 )
 from src.web.routes import dashboard, deals, logs, pipeline, profiles, settings
 from src.web.routes import profile_picker, settings_editor
-from src.web.routes.settings_editor import reload_config
+from src.web.routes.settings_editor import config_written_at, reload_config
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +61,7 @@ SCRIPT_TEXTS = (
     "Run Check",
     "Checking…",
     "Checking: {step}",
+    "· next {time}",
     "in {time}",
     "All of Bosnia and Herzegovina",
     "{first}, {second} and {n} more",
@@ -122,6 +123,7 @@ def create_app(
     app.state.storage = storage
     app.state.config = config
     app.state.config_path = config_path
+    app.state.config_written_at = config_written_at(app)
     app.state.scheduler = scheduler
     app.state.format_price = format_price
     app.state.market = KeptMarket()

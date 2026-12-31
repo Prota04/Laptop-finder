@@ -241,6 +241,7 @@ class TestRamAndStorage:
             ("128GB RAM; 1TB SSD", 128, 1024, "SSD"),
             ("SSD 256GB RAM 8GB", 8, 256, "SSD"),
             ("8GB RAM (do 32GB) 256GB SSD", 8, 256, "SSD"),
+            ("MacBook Pro 16 M3 Max 36GB/1TB", 36, 1024, "SSD"),
             ("Lenovo i5 16 ram 512 ssd", 16, 512, "SSD"),
         ],
     )

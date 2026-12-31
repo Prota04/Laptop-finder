@@ -29,7 +29,7 @@ _PAGE = "/profiles"
 
 @router.get("/profiles")
 async def profiles_page(request: Request):
-    config = request.app.state.config
+    config = _get_config(request)
     thresholds = alert_scores(config, request.app.state.storage)
     profiles = []
     if config is not None:

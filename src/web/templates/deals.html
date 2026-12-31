@@ -51,10 +51,10 @@
       <summary><span class="micro">{{ _("Price (BAM)") }}</span></summary>
       <div class="facet-body">
         <div class="range-row">
-          <input type="number" name="price_min" min="0" step="10" inputmode="numeric" aria-label="{{ _('Minimum price') }}"
+          <input type="number" name="price_min" min="0" step="any" inputmode="numeric" aria-label="{{ _('Minimum price') }}"
                  placeholder="{{ price_bounds[0]|int if price_bounds else _('Min') }}" value="{{ q.price_min|int if q.price_min is not none else '' }}">
           <span>–</span>
-          <input type="number" name="price_max" min="0" step="10" inputmode="numeric" aria-label="{{ _('Maximum price') }}"
+          <input type="number" name="price_max" min="0" step="any" inputmode="numeric" aria-label="{{ _('Maximum price') }}"
                  placeholder="{{ price_bounds[1]|int if price_bounds else _('Max') }}" value="{{ q.price_max|int if q.price_max is not none else '' }}">
         </div>
       </div>
