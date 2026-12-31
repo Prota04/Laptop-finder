@@ -177,7 +177,8 @@ async def test_progress_follows_the_run_and_clears_after_it(base_config_dict, tm
     assert percents == sorted(percents) and percents[-1] < 100
     assert all(s["run_id"] == result.run_id for s in seen)
     assert sched.progress is None and sched.progress_snapshot() is None
-    assert sched.last_result is result
+    assert (sched.last_result.run_id, sched.last_result.ad_pages_read) == (result.run_id, 2)
+    assert result.profile_results and not sched.last_result.profile_results  # a check's ads take much memory
 
 
 @pytest.mark.asyncio
@@ -198,13 +199,13 @@ async def test_an_overlapping_run_does_not_replace_the_last_result(base_config_d
         going = asyncio.create_task(sched.run_once())
         await asyncio.sleep(0)
         skipped = await sched.run_once()
-        assert sched.last_result is first
+        assert sched.last_result.run_id == first.run_id
         answered.set()
         second = await going
     finally:
         st.close()
     assert skipped.status == "skipped"
-    assert sched.last_result is second
+    assert sched.last_result.run_id == second.run_id
 
 
 # --------------------------------------------------------------------------- #

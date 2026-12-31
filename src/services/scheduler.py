@@ -47,7 +47,7 @@ import logging
 import math
 import uuid
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterator, Literal, Mapping, Sequence
@@ -435,7 +435,7 @@ class PipelineScheduler:
         self._rescore_tasks: set[asyncio.Task[Any]] = set()
         #: How far the check in progress is (None between checks).
         self.progress: RunProgress | None = None
-        #: The outcome of the last check that ran to its end.
+        #: The outcome of the last check that ran to its end, without its ads.
         self.last_result: RunResult | None = None
         # One adapter per source for a whole check (one connection, one pace),
         # and what each source may still spend on ad pages in it.
@@ -663,7 +663,8 @@ class PipelineScheduler:
                 result.status = "partial"
             self._finalize(result)
             self.progress = None
-            self.last_result = result
+            # The ads of a check take some 100 MB, until the next one is over.
+            self.last_result = replace(result, profile_results=[], notification_candidates=[])
         return result
 
     # -- progress ----------------------------------------------------------------- #
@@ -746,7 +747,7 @@ class PipelineScheduler:
 
         # 7) Score per profile ------------------------------------------------- #
         self._step("scoring")
-        await in_slices(self._score_phase(r, listings, self._build_score_provider()))
+        market = await in_slices(self._score_phase(r, listings, self._build_score_provider()))
 
         # 9) Candidates + 11) send --------------------------------------------- #
         # In one go up to the digest: a check stopped halfway through would send
@@ -768,7 +769,7 @@ class PipelineScheduler:
         # for sale. When checks run on their own the pages are only picked here
         # and read between checks.
         # Their specs are saved; the next check scores them.
-        await self._ad_page_phase(r, listings, new_keys, new_ads=False)
+        await self._ad_page_phase(r, listings, new_keys, new_ads=False, market=market)
         await self._catalog_phase(r, listings, lambda l: _key(l) not in new_keys)
 
     # -- fetch ------------------------------------------------------------------ #
@@ -1121,6 +1122,7 @@ class PipelineScheduler:
         *,
         new_ads: bool,
         first: set[ListingKey] = frozenset(),
+        market: MarketPrices | None = None,
     ) -> tuple[list[Listing], set[ListingKey]]:
         """Read the pages of in-budget ads whose CPU or GPU is unknown or vague.
 
@@ -1136,6 +1138,7 @@ class PipelineScheduler:
         to learn whether they are still for sale: today's deals first, then
         those unseen the longest. While checks run on their own, older ads'
         pages are not read here but left for :meth:`read_waiting_pages`.
+        ``market`` is what these ads ask, if already worked out.
 
         Returns the listings with what their pages said, without those that
         are no longer for sale, and the new ads whose
@@ -1164,7 +1167,7 @@ class PipelineScheduler:
                 and (_key(l) in new_keys) == new_ads
                 and self._needs_ad_page(l, done)
             ]
-            worth = await in_slices(self._could_be_deals(r, unclear, out))
+            worth = await in_slices(self._could_be_deals(r, unclear, out, market))
             r.ad_pages_ruled_out += len(unclear) - len(worth)
             queue = sorted(worth, key=lambda l: l.posted_at or l.first_seen_at, reverse=True)
             queue.sort(key=lambda l: _key(l) not in first)
@@ -1344,7 +1347,7 @@ class PipelineScheduler:
         self.storage.set_meta(PAGE_DROPS_KEY, json.dumps([[*key, *drop] for key, drop in drops.items()]))
 
     def _could_be_deals(
-        self, r: RunResult, listings: Sequence[Listing], on_offer: Sequence[Listing]
+        self, r: RunResult, listings: Sequence[Listing], on_offer: Sequence[Listing], market: MarketPrices | None
     ) -> Steps[list[Listing]]:
         """The listings whose page could make them a deal for some active
         profile, at the prices the ads ``on_offer`` ask; all of them if that
@@ -1360,8 +1363,9 @@ class PipelineScheduler:
             for p in self.config.active_profiles
         ]
         try:
-            gone = yield from self._gone_lately()
-            market = yield from market_prices_steps([*on_offer, *gone], self._build_score_provider())
+            if market is None:
+                gone = yield from self._gone_lately()
+                market = yield from market_prices_steps([*on_offer, *gone], self._build_score_provider())
             keep = yield from could_be_a_deal_steps(listings, bars, self.config, market=market, now=self._now_fn())
         except Exception as exc:  # defensive: reading too many pages beats reading none
             r.warnings.append(f"could not tell which ad pages are worth reading: {exc}")
@@ -1616,7 +1620,10 @@ class PipelineScheduler:
                 return None
         return HardwareScores()
 
-    def _score_phase(self, r: RunResult, listings: Sequence[Listing], provider: Any) -> Steps[None]:
+    def _score_phase(
+        self, r: RunResult, listings: Sequence[Listing], provider: Any
+    ) -> Steps[MarketPrices | None]:
+        """Score ``listings`` for every active profile; what ads ask comes back."""
         config = self.config  # settings saved meanwhile count from the next check on
         try:
             self.storage.retire_other_profiles([p.name for p in config.active_profiles])
@@ -1646,6 +1653,7 @@ class PipelineScheduler:
             yield from self._save_score_history(r, sr, ScoringEngine(profile, app_config=config).weights, provider)
         self._thresholds.clear()
         yield from self._accuracy_phase(r, listings, market)
+        return market
 
     def _market_prices(
         self, r: RunResult, listings: Sequence[Listing], provider: Any

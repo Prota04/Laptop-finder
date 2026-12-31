@@ -307,11 +307,13 @@ def price_groups(title: str, description: str | None) -> tuple[tuple[str, ...], 
     )
 
 
+@functools.lru_cache(maxsize=16384)
 def brand_of(title: str) -> str | None:
     """The laptop's maker as the title names it, by name or by series."""
     return next((brand for brand, pattern in _BRANDS.items() if pattern.search(title)), None)
 
 
+@functools.lru_cache(maxsize=16384)
 def make_of(title: str) -> str | None:
     """The laptop's maker: a key of :data:`MAKES`, "another", or None when the
     title names none."""

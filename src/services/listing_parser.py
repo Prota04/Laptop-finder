@@ -476,7 +476,7 @@ class ListingParser:
         this lets every improvement to spec reading reach them too. Only the
         fields that come from the ad's text change.
         """
-        specs = parse_specs(listing.title, listing.description, hardware_attributes(listing))
+        specs = _read_specs(listing.title, listing.description, tuple(hardware_attributes(listing).items()))
         if specs == listing.parsed_specs:
             return listing
         suspicious = any(w.startswith("suspicious price") for w in listing.parse_warnings)
@@ -542,6 +542,12 @@ def hardware_attributes(listing: Listing) -> dict[str, str]:
     """The ad's characteristics that describe the laptop."""
     return {k: v for k, v in listing.raw_attributes.items() if k not in _SOURCE_ATTRIBUTE_KEYS}
 
+
+@functools.lru_cache(maxsize=4096)
+def _read_specs(title: str, description: str | None, attributes: tuple[tuple[str, str], ...]) -> ParsedSpecs:
+    """:func:`parse_specs`, remembered: every check reads again the ads whose
+    hardware came from elsewhere (some 1,400), and their text seldom changes."""
+    return parse_specs(title, description, dict(attributes))
 
 
 #: Characteristics on an ad's own page that describe its hardware, and the
