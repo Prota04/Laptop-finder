@@ -681,15 +681,16 @@ def _with_brand(model: str | None, brand: str | None) -> str | None:
 
 def _pick_cpu(texts: list[str | None], fallback: str) -> sn.CpuNorm:
     """The first CPU with a model number, in the order the sources are trusted;
-    else the first one named at all."""
+    else the first one named at all, with the number or the generation the ad
+    gives elsewhere."""
     found = [sn.normalize_cpu(t) for t in texts if t]
     for cpu in found:
         if cpu.canonical and cpu.model:
             return cpu
-    for cpu in found:
-        if cpu.canonical:
-            return cpu
-    return sn.normalize_cpu(fallback)
+    named = next((cpu for cpu in found if cpu.canonical), None)
+    if named is not None and named.generation is None:
+        named = next((cpu for cpu in found if cpu.generation and cpu.family == named.family), named)
+    return sn.cpu_by_number(fallback, named) or named or sn.normalize_cpu(fallback)
 
 
 def _pick_gpu(named_by: list[str | None], description: str | None, fallback: str) -> sn.GpuNorm:
@@ -795,6 +796,21 @@ def _gaming_card(title: str, text: str, gpu: sn.GpuNorm, cpu: sn.CpuNorm) -> tup
     return gpu, None
 
 
+def _is_its_own_radeon(gpu: sn.GpuNorm, cpu: sn.CpuNorm, text: str) -> bool:
+    """Whether the "dedicated" card an ad ticks but does not name is the
+    graphics built into its low-power AMD chip.
+
+    In December 2026 that was so for all 9 such ads, EliteBooks and IdeaPads:
+    with a real card, the ad names it or the laptop is of a gaming line.
+    """
+    return bool(
+        gpu.is_dedicated and not gpu.canonical
+        and (cpu.canonical or "").startswith("AMD") and cpu.model and not re.search(r"H[SX]?$", cpu.model)
+        and not sn.is_gaming_line(text) and not re.search(r"nvidia|geforce|\b[rg]tx", text, re.IGNORECASE)
+        and sn.integrated_gpu(cpu)
+    )
+
+
 def own_graphics(cpu: sn.CpuNorm, said: str | None) -> sn.GpuNorm | None:
     """The graphics built into ``cpu``, whatever the ad calls them (``said``).
 
@@ -829,6 +845,8 @@ def parse_specs(title: str, description: str | None, params: dict[str, str]) -> 
         description,
         " | ".join(x for x in (title, param_text) if x),
     )
+    if _is_its_own_radeon(gpu, cpu, text):
+        gpu = sn.GpuNorm(None, False, None)
     gpu, gpu_source = _gaming_card(title, f"{title} {description or ''}", gpu, cpu)
     if gpu.is_dedicated and gpu.vram_gb is None:
         vram = _NUMBER_RE.match(str(params.get(_VRAM_KEY) or ""))

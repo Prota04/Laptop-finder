@@ -195,8 +195,12 @@ def lookup_keys(kind: HardwareKind, key: str) -> tuple[str, ...]:
     "Radeon RX 540X" as the RX 540 it renames. "RTX 2000" is the RTX 2000 Ada.
     A CPU named without its ending ("Core 5 120", "Ryzen 5 5500", "i5-1235") is
     the laptop chip of that number, the commonest first, not the desktop one.
-    A Snapdragon X code differs from the listed one in its last digit only."""
+    A Snapdragon X code differs from the listed one in its last digit only.
+    The list has "GeForce GT 750M", "Core Ultra 9 290HX Plus" and "RTX PRO 1000
+    Blackwell Generation" for names ads and the app shorten."""
     if kind == "cpu":
+        if re.fullmatch(r"intel core ultra \d \d{2}0hx", key):
+            return key, f"{key} plus"
         if _NO_ENDING_RE.fullmatch(key):
             return (*(key + ending for ending in _LAPTOP_ENDINGS), key)
         m = re.fullmatch(r"(qualcomm snapdragon x\d? .*\d{2})1\d{2}", key)
@@ -212,6 +216,11 @@ def lookup_keys(kind: HardwareKind, key: str) -> tuple[str, ...]:
     m = re.fullmatch(r"(amd radeon rx 5[4-8]0)x", base)
     if m:
         bases.append(m.group(1))
+    m = re.fullmatch(r"nvidia geforce (\d{3}m)", base)
+    if m:
+        bases.append(f"nvidia geforce gt {m.group(1)}")
+    if re.fullmatch(r"nvidia rtx pro \d{3,4}", base):
+        bases.append(f"{base} blackwell generation")
     return tuple(k for b in bases for k in (f"{b} {LAPTOP_GPU}", b, f"{b} {MAX_Q}"))
 
 

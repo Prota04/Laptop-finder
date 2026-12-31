@@ -228,7 +228,13 @@ them. The CPU and
 GPU are taken from the most specific place that names them: the title, then
 the characteristic, then the description. A card the description names counts
 even when the ad ticks only "Integrisana" (integrated): in December 2026 every
-such ad had the card.
+such ad had the card. The other way round, a card that is ticked but never
+named, beside a low-power Ryzen outside the gaming lines, is the Ryzen's own
+Radeon graphics.
+
+An ad that names only the CPU's family ("i5", "Ultra 7") or none may still give
+the chip's number somewhere: "GeekBook 125U", "Procesor dodatno: 386H". It
+counts when exactly one laptop chip of that family has the number.
 
 A gaming laptop (ROG, TUF, Legion, LOQ, Nitro, Victus, Katana...) always has a
 graphics card. If the ad gives only its number ("i7, 4060, 16GB"), that is the
@@ -255,7 +261,7 @@ one, active or expired:
 - **The same exact code** (one configuration): a Lenovo or HP part number
   ("83K101N2HV", "B9YX6ET"), an HP product number ("15-fd0127dx"), an ASUS
   or Acer model with its configuration ("X1504VA-BQ1649", "A315-59-76ZH"),
-  an Acer part number ("NX.JSVEU.00P"), an MSI part number or model
+  an Acer part number ("NX.JSVEU.00P", "NH.U3QEU.007"), an MSI part number or model
   ("9S7-15SK21-033", "F2HMG-033"), a Dell configuration ("PV15250_RPLU_001",
   "PC14250 BTO010") or a Gigabyte part number ("9LJR2EEF93SD"). Their CPU is taken if at least two
   thirds of them name it. This is as good as the ad naming it. A dedicated
