@@ -14,7 +14,7 @@ Responsibilities (PRD §21.8)
   renders the PRD §13 layout (title, price+currency, deal score, CPU/GPU
   benchmark scores, reason, location, link, event type, matched profile).
 * **Channel delivery** — ``console``: the project logger, so alerts show in
-  the terminal and in the log file. A failing channel is logged and never
+  the terminal and in the log file, whatever its level. A failing channel is logged and never
   crashes the service; remaining channels still run.
 * **History** — after at least one channel accepts the message, write one
   row per delivered channel via ``Storage.log_notification``.
@@ -22,6 +22,7 @@ Responsibilities (PRD §21.8)
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from typing import Any, Sequence
 
@@ -32,6 +33,11 @@ from ..utils.logger import get_logger
 log = get_logger("notifier")
 
 __all__ = ["NotificationReport", "NotificationService"]
+
+
+def _say(text: str, *args: Any) -> None:
+    """Log a message meant for the user, also where only warnings are logged."""
+    log.log(max(logging.INFO, log.getEffectiveLevel()), text, *args)
 
 
 @dataclass
@@ -100,7 +106,7 @@ class NotificationService:
         for channel in self.channels:
             try:
                 if channel == "console":
-                    log.info("deal digest:\n%s", text)
+                    _say("deal digest:\n%s", text)
                     ok = True
                 else:
                     log.warning("unsupported notification channel '%s'; skipped", channel)
@@ -173,7 +179,7 @@ class NotificationService:
             log.error("notification history write failed (%s): %s", channel, exc)
 
     def _deliver_console(self, cand: Any, msg: str) -> bool:
-        log.info("deal notification [%s]:\n%s", getattr(cand, "event_type", "?"), msg)
+        _say("deal notification [%s]:\n%s", getattr(cand, "event_type", "?"), msg)
         return True
 
     def _admit(self, cand: Any, report: NotificationReport) -> bool:

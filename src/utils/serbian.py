@@ -830,6 +830,10 @@ TEXTS: dict[str, str] = {
     "Nothing changes until you save.": "Ništa se ne mijenja dok ne sačuvate.",
     "Save settings": "Sačuvaj podešavanja",
     "General settings saved successfully.": "Opšta podešavanja su sačuvana.",
+    "config.json was changed by hand and has a mistake, so nothing was saved. "
+    "Correct the file and try again; the log says what is wrong.":
+        "config.json je ručno mijenjan i ima grešku, pa ništa nije sačuvano. "
+        "Ispravite fajl i pokušajte ponovo; u logu piše šta ne valja.",
     "Cannot run check: configuration or storage not initialized.":
         "Provjera ne može početi: konfiguracija ili baza nije učitana.",
     "A check is already running.": "Provjera je već u toku.",

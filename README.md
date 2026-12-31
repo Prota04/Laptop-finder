@@ -58,6 +58,10 @@ All behaviour is driven by **`config.json`** at the project root. A gitignored
 overrides (e.g. real notification thresholds). The config is validated by
 Pydantic at load time; all problems are aggregated into one readable error.
 
+You can edit either file while the app runs: it takes the change up when you
+open the Settings or Profiles page or save something there, or when it
+restarts. While the file has a mistake, the dashboard saves nothing over it.
+
 ### Basic settings
 
 ```json
@@ -734,7 +738,7 @@ refreshed, a test names the new laptop CPUs the table still lacks.
 ```
 
 Alerts and the digest go to the console: the terminal the app runs in, and
-the log file (`logs/app.log`).
+the log file (`logs/app.log`), whatever `logging.level` is.
 
 **Which ads are announced.** Each profile announces its best
 `alert_best_percent` of ads (5 by default): its alert score is the one they

@@ -9,15 +9,17 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, quote
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from pydantic import ValidationError
 from starlette.datastructures import FormData, QueryParams
 
 from src.config import (
+    LOCAL_OVERRIDE_FILENAME,
     WEEKDAYS,
     WEIGHT_COMPONENTS,
     AppConfig,
@@ -41,17 +43,27 @@ router = APIRouter()
 # ---- helpers --------------------------------------------------------------- #
 
 
+def config_written_at(app: Any) -> list[int]:
+    """When config.json and its local override were last written."""
+    path = app.state.config_path
+    files = [Path(path), Path(path).with_name(LOCAL_OVERRIDE_FILENAME)] if path else []
+    return [f.stat().st_mtime_ns for f in files if f.is_file()]
+
+
 def reload_config(app: Any) -> None:
     """Reload config.json and hand it to the dashboard and the scheduler.
 
-    Called after ``save_config()`` so edits apply without a restart.
+    Called after ``save_config()`` so edits apply without a restart, and when
+    the file was changed by hand.
     """
     config_path = getattr(app.state, "config_path", None)
     try:
         kwargs: dict[str, Any] = {}
         if config_path:
             kwargs["path"] = config_path
+        written = config_written_at(app)  # first, so a change made meanwhile is seen next time
         app.state.config = load_config(**kwargs)
+        app.state.config_written_at = written
         i18n.use(app.state.config.language)
         update = getattr(app.state.scheduler, "update_config", None)
         if callable(update):
@@ -184,8 +196,12 @@ def _form_values(form: FormData) -> dict[str, Any]:
 
 
 def _get_config(request: Request) -> AppConfig | None:
-    """Retrieve the current config from app state."""
-    return getattr(request.app.state, "config", None)
+    """The current config, with what was changed in its file by hand since the
+    app read it: saving the config would undo that."""
+    app = request.app
+    if config_written_at(app) != app.state.config_written_at:
+        reload_config(app)
+    return getattr(app.state, "config", None)
 
 
 def _get_config_path(request: Request) -> str | None:
@@ -198,6 +214,11 @@ def _save_and_reload(
     new_cfg: AppConfig,
 ) -> None:
     """Persist validated config to disk and hot-reload app state."""
+    if config_written_at(request.app) != request.app.state.config_written_at:
+        raise HTTPException(409, _(
+            "config.json was changed by hand and has a mistake, so nothing was saved. "
+            "Correct the file and try again; the log says what is wrong."
+        ))
     config_path = _get_config_path(request)
     kwargs: dict[str, Any] = {}
     if config_path:

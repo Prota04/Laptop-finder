@@ -155,10 +155,11 @@ class FakeStorage:
 # --------------------------------------------------------------------------- #
 
 
-def test_new_deal_console_delivery_and_formatting(caplog):
+@pytest.mark.parametrize("level", [logging.INFO, logging.ERROR])
+def test_new_deal_console_delivery_and_formatting(caplog, level):
     svc = NotificationService(make_app_cfg(), FakeStorage(), channels=["console"])
     cand = make_candidate(score=91.0)
-    with caplog.at_level(logging.INFO, logger="olx_tracker.notifier"):
+    with caplog.at_level(level, logger="olx_tracker.notifier"):  # an alert shows whatever is logged
         report = svc.notify(cand)  # sync path — console only
 
     assert isinstance(report, NotificationReport)

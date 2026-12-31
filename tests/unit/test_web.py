@@ -17,7 +17,7 @@ import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 
-from src.config import AppConfig, SearchProfile
+from src.config import AppConfig, SearchProfile, load_config
 from src.models.domain import (
     CatalogCheck,
     CpuSpecs,
@@ -935,6 +935,25 @@ async def _save_limits(app, **fields):
         assert not page.select("input[name$=':off']")
         data = {**shown, **{f"{name}:olx_ba": value for name, value in fields.items()}}
         return shown, await c.post("/settings/general", data=data, follow_redirects=False)
+
+
+@pytest.mark.asyncio
+async def test_saving_keeps_what_was_changed_by_hand(fetching):
+    path = fetching.state.config_path
+    config = json.loads(path.read_text())
+    config["sources"][0]["ad_page_delay_seconds"] = None  # as far apart as search pages
+    config["notification"] = {"minimum_score": 91}
+    path.write_text(json.dumps(config))
+    _, r = await _save_limits(fetching, max_pages="5")
+    assert r.status_code == 303
+    for saved in (fetching.state.config, load_config(path)):
+        source = saved.sources[0]
+        assert (source.max_pages, source.ad_page_delay, saved.notification.minimum_score) == (5, 5, 91)
+
+    path.write_text("{ not finished")
+    _, r = await _save_limits(fetching, max_pages="6")
+    assert r.status_code == 409 and "has a mistake" in r.text
+    assert path.read_text() == "{ not finished"
 
 
 @pytest.mark.asyncio
