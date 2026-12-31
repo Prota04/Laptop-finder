@@ -142,6 +142,11 @@ Each run then reads:
 2. **`older_pages_per_run` older pages**, continuing where the last run stopped.
    The scan starts over once it passes the last page, or once it reaches ads
    older than every active profile's `max_listing_age_hours`. `0` turns it off.
+   After a break a run also reads the older pages of the runs it missed, up to
+   20 in all, at the same pace, which takes up to two minutes more. On 31
+   December 2026, after a week off and with no price limit, such a run reached
+   two days back; without it, four hours. Once OLX has blocked the app, it does
+   not do so until a restart.
    With several searches, each has a scan of its own, and they take turns: a
    run reads the older pages of one. The **Logs** page shows where each scan is
    and when it last started over.
@@ -158,7 +163,8 @@ Each run then reads:
    20 pages at 3 seconds apart), newest ads first. While the app runs
    continuously, older ads' pages are read between the checks, a few every
    minute, so a check itself only searches, reads new ads' pages, scores and
-   alerts. There they have the same limits to themselves: up to
+   alerts. The pages of new ads that a check had no time for go before them.
+   Between checks they have the same limits to themselves: up to
    `ad_pages_per_run` pages that fit `ad_page_seconds_per_run`, however many
    new ads there were. With `--run-now` or `--web-only` a check reads them at
    its end. A
@@ -218,9 +224,10 @@ position is kept in the database, so `--run-now` runs continue it too.
 A check reads the pages of new ads before scoring, since an ad is alerted as
 new only while it is new. An ad stays new until a check gets through its
 alerts with what its page says. So if the app is closed during a check, or a
-check runs out of time or is blocked before an ad's page, the next check reads
-that ad's page first, before those of the ads it sees for the first time, and
-alerts the ad as new. (An ad whose page was asked for but could not be read is
+check runs out of time or is blocked before an ad's page, the page is read
+later, and the next check after that alerts the ad as new. Newer ads' pages go
+first, so many ads waiting after a break do not hold up an ad posted a minute
+ago. (An ad whose page was asked for but could not be read is
 no longer new; its page is tried again among the older ads'.) What is left of
 the time goes to the pages of ads stored earlier, after the alerts, as those
 pages cannot make an alert in this check. While the app runs continuously they
