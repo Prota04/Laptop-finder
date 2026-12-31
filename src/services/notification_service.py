@@ -14,7 +14,8 @@ Responsibilities (PRD §21.8)
   renders the PRD §13 layout (title, price+currency, deal score, CPU/GPU
   benchmark scores, reason, location, link, event type, matched profile).
 * **Channel delivery** — ``console``: the project logger, so alerts show in
-  the terminal and in the log file, whatever its level. A failing channel is logged and never
+  the terminal and in the log file, whatever its level. ``desktop``: a popup
+  with the price, the title and the link, through ``notify-send``. A failing channel is logged and never
   crashes the service; remaining channels still run.
 * **History** — after at least one channel accepts the message, write one
   row per delivered channel via ``Storage.log_notification``.
@@ -22,12 +23,15 @@ Responsibilities (PRD §21.8)
 
 from __future__ import annotations
 
+import html
 import logging
+import subprocess
 from dataclasses import dataclass, field
 from typing import Any, Sequence
 
 from ..config import AppConfig
 from ..utils.formatters import format_notification_digest, format_notification_message
+from ..utils.i18n import _
 from ..utils.logger import get_logger
 
 log = get_logger("notifier")
@@ -38,6 +42,16 @@ __all__ = ["NotificationReport", "NotificationService"]
 def _say(text: str, *args: Any) -> None:
     """Log a message meant for the user, also where only warnings are logged."""
     log.log(max(logging.INFO, log.getEffectiveLevel()), text, *args)
+
+
+def _pop_up(text: str) -> None:
+    """Show ``text`` on the desktop, its first line as the title."""
+    title, _newline, body = text.partition("\n")
+    subprocess.run(
+        # The body is markup, and it holds titles that sellers wrote.
+        ["notify-send", "--app-name", _("Laptop Deal Tracker"), "--", title, html.escape(body.strip(), quote=False)],
+        check=True, capture_output=True, timeout=5,
+    )
 
 
 @dataclass
@@ -102,20 +116,8 @@ class NotificationService:
         A digest lists listings already known, so it writes no notification
         history: it never stops a later alert about one of them.
         """
-        outcome: dict[str, bool] = {}
-        for channel in self.channels:
-            try:
-                if channel == "console":
-                    _say("deal digest:\n%s", text)
-                    ok = True
-                else:
-                    log.warning("unsupported notification channel '%s'; skipped", channel)
-                    continue
-            except Exception as exc:  # channel isolation (PRD §17)
-                log.error("channel '%s' failed: %s", channel, exc)
-                ok = False
-            outcome[channel] = ok
-        return outcome
+        outcome = {channel: self._tell(channel, "deal digest", text, text) for channel in self.channels}
+        return {channel: ok for channel, ok in outcome.items() if ok is not None}
 
     def update_config(self, config: AppConfig) -> None:
         """Apply edited notification settings."""
@@ -178,8 +180,20 @@ class NotificationService:
         except Exception as exc:  # history failure must not crash the service
             log.error("notification history write failed (%s): %s", channel, exc)
 
-    def _deliver_console(self, cand: Any, msg: str) -> bool:
-        _say("deal notification [%s]:\n%s", getattr(cand, "event_type", "?"), msg)
+    @staticmethod
+    def _tell(channel: str, label: str, text: str, popup: str) -> bool | None:
+        """Whether ``channel`` took the message; None when there is no such channel."""
+        try:
+            if channel == "console":
+                _say("%s:\n%s", label, text)
+            elif channel == "desktop":
+                _pop_up(popup)
+            else:
+                log.warning("unsupported notification channel '%s'; skipped", channel)
+                return None
+        except Exception as exc:  # channel isolation (PRD §17)
+            log.error("channel '%s' failed: %s", channel, exc)
+            return False
         return True
 
     def _admit(self, cand: Any, report: NotificationReport) -> bool:
@@ -207,19 +221,13 @@ class NotificationService:
         self, cands: Sequence[Any], msg: str, report: NotificationReport
     ) -> None:
         """Deliver one message about ``cands`` on every channel."""
+        label = f"deal notification [{getattr(cands[0], 'event_type', '?')}]"
+        popup = format_notification_digest(cands)
         delivered: list[str] = []
         for channel in self.channels:
-            try:
-                if channel == "console":
-                    ok = self._deliver_console(cands[0], msg)
-                else:
-                    log.warning("unsupported notification channel '%s'; skipped", channel)
-                    continue
-            except Exception as exc:  # channel isolation (PRD §17)
-                log.error("channel '%s' failed: %s", channel, exc)
-                ok = False
+            ok = self._tell(channel, label, msg, popup)
             if ok:
                 delivered.append(channel)
-            else:
+            elif ok is False:
                 report.channels_failed[channel] = report.channels_failed.get(channel, 0) + 1
         self._record(cands, delivered, report)

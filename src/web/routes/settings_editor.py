@@ -583,6 +583,7 @@ async def general_settings_form(request: Request):
             "max_notifications_per_run": config.notification.max_notifications_per_run,
             "min_price_drop_percent": config.notification.min_price_drop_percent,
             "cooldown_hours": config.notification.cooldown_hours,
+            "desktop_alerts": "on" if "desktop" in config.notification.channels else "off",
             "digest_frequency": config.notification.digest.frequency,
             "digest_weekday": config.notification.digest.weekday,
             "digest_hour": config.notification.digest.hour,
@@ -659,6 +660,10 @@ async def general_settings_save(request: Request):
                 notif_updates[fld] = val
     if "alert_best_percent" in form:  # empty: the minimum score for every profile
         notif_updates["alert_best_percent"] = _parse_number(form, "alert_best_percent", float, errors) or 0.0
+    if "desktop_alerts" in form:
+        others = [c for c in config.notification.channels if c != "desktop"]
+        wanted = form["desktop_alerts"] == "on"
+        notif_updates["channels"] = [*others, "desktop"] if wanted else others or ["console"]
     if "digest_frequency" in form:
         notif_updates["digest"] = {
             **config.notification.digest.model_dump(),

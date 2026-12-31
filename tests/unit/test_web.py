@@ -301,6 +301,36 @@ async def test_settings_general_page(client):
 
 
 @pytest.mark.asyncio
+async def test_the_overview_lists_the_alerts_of_the_week(app, client, storage):
+    for channel in ("console", "desktop"):  # one alert, told twice
+        storage.log_notification("L1", PROFILE, channel, 82.5, 950.0, reason="new_deal", source="olx_ba")
+    storage.log_notification("L2", "Gaming", "console", 71.0, 500.0, reason="price_drop", source="olx_ba")
+    storage._require_conn().execute(  # one too old to list
+        "INSERT INTO notifications (listing_id, source, profile_name, channel, score, price_bam, sent_at, reason) "
+        "VALUES ('L1', 'olx_ba', 'Gaming', 'console', 99, 1000, '2025-01-01T00:00:00+00:00', 'new_deal')"
+    )
+    soup = _soup((await client.get("/")).text)
+    rows = [" ".join(r.text.split()) for r in soup.select('section[aria-labelledby="alerts-h"] tbody tr')]
+    assert len(rows) == 2 and soup.select_one('a[href="#alerts-h"]').text == "2"
+    sold, active = sorted(rows, key=lambda text: TITLE in text)
+    assert "71.0 Sold Dell Latitude Price drop No longer listed Gaming 500 BAM" in sold
+    assert f"82.5 {TITLE} {PROFILE} 950 BAM now 900 BAM" in active
+
+
+@pytest.mark.asyncio
+async def test_popups_on_the_desktop_can_be_turned_on(storage, base_config_dict, write_config):
+    app = create_app(storage=storage, config=AppConfig.model_validate(base_config_dict),
+                     config_path=write_config(base_config_dict))
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://x") as c:
+        for choice, channels in (("on", ["console", "desktop"]), ("on", ["console", "desktop"]), ("off", ["console"])):
+            r = await c.post("/settings/general", data={"desktop_alerts": choice}, follow_redirects=False)
+            assert r.status_code == 303
+            assert app.state.config.notification.channels == channels
+            page = _soup((await c.get("/settings/general")).text)
+            assert page.select_one('select[name="desktop_alerts"] option[selected]')["value"] == choice
+
+
+@pytest.mark.asyncio
 async def test_settings_profile_new_page(client):
     r = await client.get("/settings/profiles/new")
     assert r.status_code == 200
