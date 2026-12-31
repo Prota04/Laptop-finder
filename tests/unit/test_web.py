@@ -768,6 +768,18 @@ async def test_other_sites_cannot_submit_forms(editor):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("bound, asked, status", [
+    ("127.0.0.1", "localhost:8000", 200), ("127.0.0.1", "evil.example:8000", 400), ("0.0.0.0", "my-pc:8000", 200),
+])
+async def test_a_local_dashboard_answers_only_as_this_computer(storage, config, bound, asked, status):
+    from main import _web_config
+
+    app = _web_config(create_app(storage=storage, config=config), bound, 8000).app
+    async with AsyncClient(transport=ASGITransport(app=app), base_url=f"http://{asked}") as c:
+        assert (await c.get("/settings")).status_code == status
+
+
+@pytest.mark.asyncio
 async def test_run_check_never_redirects_off_site(storage, config):
     app = create_app(storage=storage, config=config, scheduler=_FakeScheduler())
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://x") as c:

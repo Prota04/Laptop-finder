@@ -91,12 +91,24 @@ def _print_summary(result) -> None:
         print(f"error: {err}", file=sys.stderr)
 
 
+def _web_config(app, host: str, port: int):
+    """How the dashboard is served."""
+    import uvicorn
+    from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+    own_names = ["127.0.0.1", "localhost"]
+    if host in own_names:
+        # There is no login, and another site's name can be made to lead here.
+        app.add_middleware(TrustedHostMiddleware, allowed_hosts=own_names)
+    # No line per request: open pages ask how a check is doing every second,
+    # and this terminal is where alerts show.
+    return uvicorn.Config(app, host=host, port=port, log_level="info", access_log=False)
+
+
 async def _run_web_async(app, host: str, port: int) -> None:  # pragma: no cover - manual mode
     import uvicorn
 
-    config = uvicorn.Config(app, host=host, port=port, log_level="info")
-    server = uvicorn.Server(config)
-    await server.serve()
+    await uvicorn.Server(_web_config(app, host, port)).serve()
 
 
 async def _amain(args: argparse.Namespace) -> int:  # pragma: no cover - manual mode
