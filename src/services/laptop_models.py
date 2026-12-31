@@ -24,7 +24,7 @@ import functools
 import re
 from dataclasses import dataclass
 
-__all__ = ["LaptopModel", "brand_of", "laptop_models", "price_groups"]
+__all__ = ["MAKES", "LaptopModel", "brand_of", "laptop_models", "make_of", "price_groups"]
 
 
 @dataclass(frozen=True)
@@ -46,6 +46,24 @@ _BRANDS: dict[str, re.Pattern[str]] = {
     "apple": re.compile(r"\b(?:apple|macbook)\b", re.I),
     "msi": re.compile(r"\bmsi\b", re.I),
     "gigabyte": re.compile(r"\b(?:gigabyte|aorus)\b", re.I),
+}
+#: Makers whose ads are too few to compare prices within, or to read codes for.
+_OTHER_MAKES: dict[str, re.Pattern[str]] = {
+    "fujitsu": re.compile(r"\b(?:fujitsu|lifebook|celsius)\b", re.I),
+    "microsoft": re.compile(r"\b(?:microsoft|surface)\b", re.I),
+    "toshiba": re.compile(r"\b(?:toshiba|satellite|dynabook|tecra|portege)\b", re.I),
+    "samsung": re.compile(r"\b(?:samsung|galaxy ?book)\b", re.I),
+    "casper": re.compile(r"\b(?:casper|nirvana|excalibur)\b", re.I),
+    "another": re.compile(
+        r"\b(?:medion|akoya|erazer|chuwi|corebook|blackview|acebook|panasonic|toughbook|sony|vaio|razer|geekom|"
+        r"geekbook|huawei|matebook|honor|magicbook|xiaomi|redmibook|lg gram|nec|packard bell|compaq)\b", re.I
+    ),
+}
+#: The makers a profile can name, and how they write their names.
+MAKES = {
+    "hp": "HP", "lenovo": "Lenovo", "asus": "Asus", "dell": "Dell", "acer": "Acer", "apple": "Apple",
+    "msi": "MSI", "fujitsu": "Fujitsu", "microsoft": "Microsoft", "toshiba": "Toshiba", "gigabyte": "Gigabyte",
+    "casper": "Casper", "samsung": "Samsung",
 }
 
 # -- HP ---------------------------------------------------------------------- #
@@ -290,6 +308,14 @@ def price_groups(title: str, description: str | None) -> tuple[tuple[str, ...], 
 def brand_of(title: str) -> str | None:
     """The laptop's maker as the title names it, by name or by series."""
     return next((brand for brand, pattern in _BRANDS.items() if pattern.search(title)), None)
+
+
+def make_of(title: str) -> str | None:
+    """The laptop's maker: a key of :data:`MAKES`, "another", or None when the
+    title names none."""
+    return brand_of(title) or next(
+        (make for make, pattern in _OTHER_MAKES.items() if pattern.search(title)), None
+    )
 
 
 def laptop_models(title: str, description: str | None = None) -> list[LaptopModel]:

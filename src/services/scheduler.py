@@ -346,7 +346,7 @@ class _SourceBatch:
 # --------------------------------------------------------------------------- #
 
 
-class _HardwareScores:
+class HardwareScores:
     """Answers the scoring engine from the offline benchmark data
     (:mod:`src.services.hardware_benchmarks`), remembering each answer.
 
@@ -1614,7 +1614,7 @@ class PipelineScheduler:
             except Exception as exc:
                 log.warning("score_provider_factory failed: %s", exc)
                 return None
-        return _HardwareScores()
+        return HardwareScores()
 
     def _score_phase(self, r: RunResult, listings: Sequence[Listing], provider: Any) -> Steps[None]:
         config = self.config  # settings saved meanwhile count from the next check on

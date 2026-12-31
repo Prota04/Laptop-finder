@@ -266,6 +266,12 @@
       <a href="{{ listing.url }}" rel="noopener noreferrer nofollow" target="_blank" class="btn btn-primary btn-block">{{ _("Open the ad on OLX ↗") }}</a>
       {% endif %}
     </div>
+    {% if like_this %}
+    <section class="panel" aria-labelledby="like-h">
+      <div class="panel-head"><h2 id="like-h">{{ _("Find more like this") }}</h2></div>
+      <div class="panel-body chips">{% for label, url in like_this %}<a href="{{ url }}" class="chip">{{ label }}</a>{% endfor %}</div>
+    </section>
+    {% endif %}
     <section class="panel" aria-labelledby="facts-h">
       <div class="panel-head"><h2 id="facts-h">{{ _("Listing") }}</h2></div>
       <table class="kv">

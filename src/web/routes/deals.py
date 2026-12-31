@@ -7,7 +7,7 @@ import json
 import logging
 import sqlite3
 from typing import Any
-from urllib.parse import parse_qsl, urlencode
+from urllib.parse import parse_qsl, quote, urlencode
 
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -15,6 +15,8 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from src.config import LocationConfig
 from src.models.domain import AD_CREATED_KEY
 from src.services.alert_threshold import alert_scores
+from src.services.profile_builder import BUDGET_RANGE
+from src.services.scoring_engine import size_class
 from src.utils.i18n import _
 from src.web.catalog import AGES, CatalogQuery, build_catalog
 from src.web.deal_queries import fetch_profile_names, humanize_age, parse_specs, shown_condition, storage_size
@@ -30,6 +32,7 @@ from src.web.presenters import (
     without_value,
 )
 from src.web.routes.pipeline import app_scheduler
+from src.web.routes.profile_picker import CHANGES
 from src.web.routes.settings_editor import (
     _extract_form_data,
     location_form as location_picker_form,
@@ -373,6 +376,22 @@ async def compare_page(request: Request, ids: list[str] = Query(default=[], alia
     )
 
 
+def _like_this(listing: dict, specs: dict) -> list[tuple[str, str]]:
+    """Links to "Help me choose" with answers that ask for laptops like this ad's."""
+    price = listing.get("price_bam")
+    if price is None or price < BUDGET_RANGE[0]:
+        return []
+    url = f"/profiles/choose/like/{quote(listing['source'])}/{quote(str(listing['listing_id']))}"
+    changes = ["cheaper", "faster", "smaller", "screen"]
+    if price <= BUDGET_RANGE[0]:
+        changes.remove("cheaper")
+    if not (specs.get("cpu") or {}).get("normalized_name"):
+        changes.remove("faster")
+    if size_class(specs.get("screen_size_inches")) not in ("medium", "large"):
+        changes.remove("smaller")
+    return [(_("as good or better"), url)] + [(_(CHANGES[key]), f"{url}?but={key}") for key in changes]
+
+
 @router.get("/deals/{source}/{listing_id}")
 async def deal_detail_page(request: Request, source: str, listing_id: str):
     storage = request.app.state.storage
@@ -403,6 +422,7 @@ async def deal_detail_page(request: Request, source: str, listing_id: str):
             "faults": list(dict.fromkeys(w for k, w in (specs.get("faults") or {}).items() if k != "lot")),
             "price_history": price_history,
             "chart": price_chart(price_history),
+            "like_this": _like_this(listing, specs),
             "price_drop": (highest - price) if highest and price is not None and price < highest else None,
             "highest_price": highest,
             "age_display": humanize_age(listing.get("posted_at") or listing.get("first_seen_at")),

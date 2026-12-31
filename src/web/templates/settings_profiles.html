@@ -38,6 +38,7 @@
         </td>
         <td class="buy">
           <div class="row-actions">
+            {% if p.answers %}<a href="/profiles/choose?{{ p.answers }}&amp;{{ {'profile': p.name}|urlencode }}" class="btn btn-ghost btn-sm">{{ _("Change my answers") }}</a>{% endif %}
             <a href="/settings/profiles/{{ p.name|urlencode }}/edit" class="btn btn-secondary btn-sm">{{ _("Edit") }}</a>
             <form method="post" action="/settings/profiles/{{ p.name|urlencode }}/delete"
                   onsubmit='return confirm({{ _('Delete profile "{name}"?', name=p.name) | tojson }})'>

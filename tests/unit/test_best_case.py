@@ -171,6 +171,13 @@ class TestCouldBeADeal:
         cfg = config(base_config_dict)
         assert worth(cfg, ad(cfg, "Lenovo IdeaPad", 1000))  # the page may say 16 GB
 
+    def test_hardware_that_cannot_reach_a_minimum_rules_it_out(self, base_config_dict):
+        data = config(base_config_dict).model_dump(mode="json")
+        data["profiles"][0]["filters"]["gpu_min_score"] = 60  # an integrated one is at most 50
+        cfg = AppConfig.model_validate(data)
+        assert worth(cfg, ad(cfg, "Lenovo IdeaPad 16GB 512GB", 1000))  # the page may name a fast card
+        assert not worth(cfg, ad(cfg, "Lenovo IdeaPad 16GB 512GB", 1000, integrated=True))
+
     def test_too_old_rules_it_out(self, base_config_dict):
         data = config(base_config_dict).model_dump(mode="json")
         data["profiles"][0]["filters"]["max_listing_age_hours"] = 48

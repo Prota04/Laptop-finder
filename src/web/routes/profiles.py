@@ -13,6 +13,7 @@ from pydantic import ValidationError
 
 from src.services.alert_threshold import alert_scores
 from src.utils.i18n import _
+from src.web.presenters import preferred_text
 from src.web.routes.settings_editor import (
     _extract_form_data,
     _format_validation_errors,
@@ -44,6 +45,8 @@ async def profiles_page(request: Request):
                     "mode": p.mode,
                     "weights": {k: round(v, 1) for k, v in p.weights.items()},
                     "filters": filters,
+                    "answers": p.answers,
+                    "preferred": preferred_text(p),
                 }
             )
     return request.app.state.templates.TemplateResponse(
