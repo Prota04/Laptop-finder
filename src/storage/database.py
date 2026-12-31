@@ -197,10 +197,15 @@ CREATE INDEX IF NOT EXISTS idx_listings_source ON listings(source);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_price_history ON price_history(source, listing_id, observed_at);
 CREATE INDEX IF NOT EXISTS idx_price_history_listing ON price_history(source, listing_id);
 CREATE INDEX IF NOT EXISTS idx_scores_listing ON scores(source, listing_id);
-CREATE INDEX IF NOT EXISTS idx_scores_profile_score ON scores(profile_name, final_score DESC);
 CREATE INDEX IF NOT EXISTS idx_notifications_listing ON notifications(listing_id, sent_at);
 CREATE INDEX IF NOT EXISTS idx_notifications_source_listing ON notifications(source, listing_id);
-CREATE INDEX IF NOT EXISTS idx_scores_current ON scores(source, listing_id, profile_name, is_current);
+-- Only the rows in use: every check adds to the score history, which through
+-- an index of all rows would slow the dashboard down a little more each time.
+CREATE INDEX IF NOT EXISTS idx_scores_now ON scores(source, listing_id, profile_name, final_score)
+    WHERE is_current = 1;
+CREATE INDEX IF NOT EXISTS idx_listings_active ON listings(source, listing_id) WHERE is_active = 1;
+DROP INDEX IF EXISTS idx_scores_current;
+DROP INDEX IF EXISTS idx_scores_profile_score;
 """
 
 
