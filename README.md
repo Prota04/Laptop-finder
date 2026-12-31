@@ -151,7 +151,7 @@ Each run then reads:
    (default 180): a check usually has only a few, but after the app was off
    many ads are new, and their alerts wait for their pages. Older ads' pages
    get what is left of `ad_page_seconds_per_run` seconds (default 60, about
-   12 pages at 5 seconds apart), newest ads first. While the app runs
+   20 pages at 3 seconds apart), newest ads first. While the app runs
    continuously, older ads' pages are read between the checks, a few every
    minute, so a check itself only searches, reads new ads' pages, scores and
    alerts. There they have the same limits to themselves: up to
@@ -176,11 +176,12 @@ Each run then reads:
    for not being seen for 7 days, leaving out breaks of more than a day between
    checks.
 
-   Ad pages are as far apart as search pages unless `ad_page_delay_seconds`
-   says otherwise: at 3 seconds apart, the minute holds 20 pages instead of
-   12. If OLX blocks the app while ad pages are closer together than search
-   pages, they go back to the search pages' delay until the app restarts,
-   and the check's warnings say so.
+   Ad pages are 3 seconds apart (`ad_page_delay_seconds`; `null` keeps them as
+   far apart as search pages, 5 seconds). In a trial in December 2026 the app
+   read 613 ad pages this way and OLX never blocked it. If OLX does block it
+   while ad pages are closer together than search pages, they go back to the
+   search pages' delay until the app restarts, and the check's warnings say
+   so.
 
    An ad whose page could not make it a deal is read last. The ad is scored
    as if the page came out as well as possible: the CPU and GPU at the top
