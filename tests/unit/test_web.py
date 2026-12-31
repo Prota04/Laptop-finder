@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -782,26 +783,29 @@ def test_deals_are_sorted_by_real_age_and_price(storage):
     assert order(sort_by="score") == ["mid", "new", "old"]
 
 
-def test_a_profiles_deals_are_found_by_ad_not_by_score_history(storage):
-    """Through the (profile, score) index each ad walks every score the profile
-    ever saved, which took over a minute on a real database."""
+def test_a_profiles_deal_has_its_current_score_not_an_older_one(storage):
     from src.web.deal_queries import fetch_deals
 
     _scored(storage, "ad", price=300, age_hours=1, profiles={"A": 90, "B": 50})
     _scored(storage, "ad", price=300, age_hours=1, profiles={"A": 40})  # replaces the 90
 
-    queries: list[str] = []
-    storage._conn.set_trace_callback(queries.append)
-    deals = fetch_deals(storage, profile_name="A")
-    storage._conn.set_trace_callback(None)
+    assert [(d["profile_name"], d["final_score"]) for d in fetch_deals(storage, profile_name="A")] == [("A", 40)]
+    assert [(d["profile_name"], d["final_score"]) for d in fetch_deals(storage)] == [("B", 50)]
 
-    assert [(d["profile_name"], d["final_score"]) for d in deals] == [("A", 40)]
-    (query,) = queries
-    plan = [row["detail"] for row in storage._conn.execute(f"EXPLAIN QUERY PLAN {query}")]
-    assert [step for step in plan if "s2" in step] == [
-        "SEARCH s2 USING INDEX idx_scores_current "
-        "(source=? AND listing_id=? AND profile_name=? AND is_current=?)"
-    ]
+
+def test_ads_at_alert_level_count_once(storage):
+    from src.web.deal_queries import count_alert_level
+
+    _scored(storage, "both", price=300, age_hours=1, profiles={"A": 90, "B": 85})
+    for listing_id in ("copy1", "copy2"):
+        _scored(storage, listing_id, title="The same ad", price=500, age_hours=1, profiles={"A": 80})
+    _scored(storage, "low", price=400, age_hours=1, profiles={"A": 79, "B": 70})
+    _scored(storage, "gone", price=600, age_hours=1, profiles={"A": 95})
+    storage.mark_gone("olx_ba", "gone")
+
+    assert count_alert_level(storage, {"A": 80, "B": 80}) == 2  # "both" and the copies
+    assert count_alert_level(storage, {"A": 80, "B": 70}) == 3
+    assert count_alert_level(storage, {}) == 0
 
 
 @pytest.mark.asyncio
@@ -1168,20 +1172,21 @@ async def test_dashboard_counts_deals_at_alert_level(client, storage):
     assert "Recent runs" in r.text and "The best 5% of each profile" in r.text
 
 
-@pytest.mark.parametrize("path", ["/", "/deals", f"/deals?profile_name={PROFILE}&min_score=70"])
+@pytest.mark.parametrize(
+    "path", ["/", "/deals", f"/deals?profile_name={PROFILE}&min_score=70", "/deals/olx_ba/L1", "/profiles", "/logs"]
+)
 @pytest.mark.asyncio
-async def test_deals_are_never_read_by_going_through_all_ads_for_each_score(client, storage, path):
-    """SQLite did that for a profile and a least score: the dashboard took over
-    a minute with 5,400 ads, and no other page opened meanwhile."""
+async def test_no_page_goes_through_every_stored_score_or_ad(client, storage, path):
+    """Old scores and ads stay stored, so such a page gets slower with every
+    check; one that did it for each ad took over a minute with 5,400 ads."""
     queries = []
     storage._conn.set_trace_callback(queries.append)
     assert (await client.get(path)).status_code == 200
     storage._conn.set_trace_callback(None)
-    deals = [q for q in queries if "FROM listings l\nCROSS JOIN scores s" in q or "FROM listings l\nJOIN scores s" in q]
-    assert deals
-    for query in deals:
-        plan = [row[3] for row in storage._conn.execute("EXPLAIN QUERY PLAN " + query) if row[1] == 0]
-        assert " l" in plan[0] and plan[1].startswith("SEARCH s USING INTEGER PRIMARY KEY"), plan
+    steps = [row["detail"] for q in queries for row in storage._conn.execute(f"EXPLAIN QUERY PLAN {q}")]
+    whole = [step for step in steps if re.match(r"SCAN (?:s|l|scores|listings)\b", step)]
+    assert whole  # the ads for sale are counted on every page
+    assert not [step for step in whole if not step.endswith(("INDEX idx_scores_now", "INDEX idx_listings_active"))]
 
 
 @pytest.mark.asyncio

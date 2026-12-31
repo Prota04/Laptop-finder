@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Mapping
 
 from src.services.condition import judge_condition
 from src.utils.i18n import _, stored_text
@@ -24,6 +24,7 @@ from src.utils.i18n import _, stored_text
 __all__ = [
     "fetch_deals",
     "fetch_profile_names",
+    "count_alert_level",
     "count_notifications_recent",
     "count_held_alerts",
     "parse_specs",
@@ -32,12 +33,16 @@ __all__ = [
 ]
 
 #: Columns exposed by every deal row (PRD §14 dashboard table + detail page).
-#: The ``+`` keeps SQLite off ``idx_scores_profile_score``: it would pick that
-#: index to save a sort, then walk the profile's whole score history per listing.
-#: CROSS JOIN makes SQLite go through the ads and look up each one's score. With
-#: a profile and a least score it would start from the scores instead and go
-#: through every ad for each: over a minute for the dashboard with 5,400 ads.
+#: CROSS JOIN makes SQLite start from the current scores, a few thousand rows in
+#: an index of their own, and look up each one's ad.
 _DEAL_SELECT = """
+WITH best AS (
+    SELECT id, source, listing_id, ROW_NUMBER() OVER (
+        PARTITION BY source, listing_id ORDER BY final_score DESC, id DESC
+    ) AS place
+    FROM scores
+    WHERE is_current = 1 {profile_filter}
+)
 SELECT
     l.listing_id,
     l.source,
@@ -69,20 +74,11 @@ SELECT
     s.scored_at,
     (SELECT MAX(p.price_bam) FROM price_history p
       WHERE p.source = l.source AND p.listing_id = l.listing_id) AS highest_price
-FROM listings l
-CROSS JOIN scores s ON s.id = (
-    SELECT s2.id
-    FROM scores s2
-    WHERE s2.source = l.source
-      AND s2.listing_id = l.listing_id
-      AND s2.is_current = 1
-      {profile_filter}
-    ORDER BY +s2.final_score DESC, s2.id DESC
-    LIMIT 1
-)
-{where}
-ORDER BY {order} {direction} NULLS LAST, l.last_seen_at DESC
-LIMIT ?
+FROM best
+CROSS JOIN scores s ON s.id = best.id
+CROSS JOIN listings l ON l.source = best.source AND l.listing_id = best.listing_id
+WHERE {where}
+ORDER BY {order} {direction} NULLS LAST, l.last_seen_at DESC, l.rowid
 """
 
 # Whitelisted ORDER BY expressions — never interpolate raw user input into SQL.
@@ -140,6 +136,23 @@ def count_notifications_recent(storage: Any, *, days: int = 7) -> int | None:
         return None
 
 
+def count_alert_level(storage: Any, alert_scores: Mapping[str, float]) -> int:
+    """How many ads for sale score enough for an alert with some profile
+    (``alert_scores``: name -> its least score); copies of one ad count once."""
+    if not alert_scores:
+        return 0
+    enough = " OR ".join("(s.profile_name = ? AND s.final_score >= ?)" for _ in alert_scores)
+    try:
+        return _connect(storage).execute(
+            f"""SELECT COUNT(DISTINCT COALESCE(NULLIF(l.fingerprint, ''), l.source || ':' || l.listing_id))
+                FROM scores s CROSS JOIN listings l ON l.source = s.source AND l.listing_id = s.listing_id
+                WHERE s.is_current = 1 AND l.is_active = 1 AND ({enough})""",
+            [value for pair in alert_scores.items() for value in pair],
+        ).fetchone()[0]
+    except sqlite3.Error:
+        return 0
+
+
 def count_held_alerts(storage: Any) -> int:
     """Alerts held for a later check (over the per-run cap, or undelivered)."""
     try:
@@ -178,31 +191,23 @@ def fetch_deals(
     sort_col = _SORT_COLUMNS.get(sort_by, _SORT_COLUMNS["score"])
     direction = "ASC" if str(order).lower() == "asc" else "DESC"
 
-    # Scopes the score sub-select to one profile. Without it another profile's
-    # score may be picked, and the outer WHERE would then wrongly drop the
-    # listing (combined profile_name + min_score filter, PRD §14).
+    # The profile limits which scores the best is picked from: another
+    # profile's could be better, and the ad's own for this one be missed.
     profile_filter = ""
-    where_parts: list[str] = []
-    # Bind order must follow SQL placeholder order: the correlated sub-select
-    # (JOIN ... ON) appears before the outer WHERE clause, so the profile
-    # param for the sub-select is appended first, then the outer params.
+    where = ["best.place = 1"]
     params: list[Any] = []
     if profile_name:
-        profile_filter = "AND s2.profile_name = ?"
-        params.append(profile_name)          # sub-select binding
-        where_parts.append("s.profile_name = ?")
-        params.append(profile_name)          # outer WHERE binding
+        profile_filter = "AND profile_name = ?"
+        params.append(profile_name)
     if min_score is not None:
-        where_parts.append("s.final_score >= ?")
+        where.append("s.final_score >= ?")
         params.append(float(min_score))
     if not include_inactive:
-        where_parts.append("l.is_active = 1")
-    where = ("WHERE " + " AND ".join(where_parts)) if where_parts else ""
-    params.append(-1)  # copies are grouped below, so the limit applies there
-    cap = None if limit is None else max(1, min(int(limit), 500))
+        where.append("l.is_active = 1")
+    cap = None if limit is None else max(1, min(int(limit), 500))  # on the rows without their copies
 
     sql = _DEAL_SELECT.format(
-        profile_filter=profile_filter, where=where, order=sort_col, direction=direction
+        profile_filter=profile_filter, where=" AND ".join(where), order=sort_col, direction=direction
     )
     try:
         conn = _connect(storage)
