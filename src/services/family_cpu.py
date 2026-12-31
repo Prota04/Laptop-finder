@@ -77,6 +77,19 @@ class FamilyCpus:
                 math.log(price_eur), score,
             )
         self._known = list(known.values())
+        self._families: dict[tuple[str, int | None, bool], list[_Known]] = {}
+
+    def _family(self, name: str, generation: int | None, apple: bool) -> list[_Known]:
+        """The ads whose CPU is of the family ``name``, and of ``generation`` if given."""
+        key = name, generation, apple
+        if key not in self._families:
+            self._families[key] = [
+                k for k in self._known
+                if k.name.startswith((name + " ", name + "-")) and generation in (None, k.generation)
+                # Macs keep their price, so an old chip costs what a newer one does elsewhere.
+                and (k.brand == "apple") == apple
+            ]
+        return self._families[key]
 
     def guess(self, listing: Listing, price_eur: float | None) -> CpuGuess | None:
         """The score of the CPU ``listing`` names only by family; None when it
@@ -86,12 +99,7 @@ class FamilyCpus:
             return None
         family = _GENERATION_RE.sub("", cpu.normalized_name.lower())
         brand = brand_of(listing.title)
-        ads = [
-            k for k in self._known
-            if k.name.startswith((family + " ", family + "-")) and cpu.generation in (None, k.generation)
-            # Macs keep their price, so an old chip costs what a newer one does elsewhere.
-            and (k.brand == "apple") == (brand == "apple")
-        ]
+        ads = self._family(family, cpu.generation, brand == "apple")
         new, dedicated = judged_condition(listing) == "new", listing.parsed_specs.gpu.is_dedicated is True
         same_condition = [k for k in ads if k.new == new]
         same_kind = [k for k in same_condition if k.dedicated == dedicated]
