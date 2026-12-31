@@ -217,9 +217,10 @@ class TestFetchAdDetails:
         await adapter.retry_get(URL)  # a search page
         assert waits == [2.0, 5.0]
 
-    def test_ad_pages_follow_the_search_delay_unless_told_otherwise(self):
-        assert OlxAdapter(SourceConfig(name="olx_ba")).ad_page_interval is None
-        assert SourceConfig(name="olx_ba", delay_between_requests_seconds=4.0).ad_page_delay == 4.0
+    def test_ad_pages_are_3_seconds_apart_unless_told_otherwise(self):
+        assert OlxAdapter(SourceConfig(name="olx_ba")).ad_page_interval == 3.0
+        follow = SourceConfig(name="olx_ba", delay_between_requests_seconds=4.0, ad_page_delay_seconds=None)
+        assert (OlxAdapter(follow).ad_page_interval, follow.ad_page_delay) == (None, 4.0)
         slow = SourceConfig(name="olx_ba", ad_page_delay_seconds=2.0, respect_rate_limits=False)
         assert OlxAdapter(slow).ad_page_interval is None
 
@@ -570,6 +571,7 @@ class TestAdPagePhase:
 
     @pytest.mark.asyncio
     async def test_a_block_stops_reading_and_pauses_the_source(self, base_config_dict, tmp_path):
+        base_config_dict["sources"][0]["ad_page_delay_seconds"] = None  # as far apart as search pages
         st = Storage(tmp_path / "p.db")
         listings = [raw(f"A{i}", f"Laptop Core 5 model {i}", 1500, hours_old=i) for i in range(1, 4)]
         adapter = PageAdapter(listings=listings, pages={f"A{i}": {} for i in range(1, 4)}, block_after=1)
