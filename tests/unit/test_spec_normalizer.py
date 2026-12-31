@@ -95,6 +95,9 @@ class TestCpuNames:
             ("Dell Vostro 15 5510 | i5 11. gen", "Intel Core i5 11th Gen", 11),
             ("Thinkbook G2 i5-11th,8G ddr4", "Intel Core i5 11th Gen", 11),
             ("HP Elitebook 840 G7 Core i5 10th gen.", "Intel Core i5 10th Gen", 10),
+            ("Lenovo T14 I5 vpro 13-ta generacija 10 cores 24gb ram", "Intel Core i5 13th Gen", 13),
+            ("HP Zbook Firefly G8 i7 11ti gen 16gb ram", "Intel Core i7 11th Gen", 11),
+            ("MSI Modern 14-A11M i5 8GB", "Intel Core i5", None),  # a model's name, no generation
             ("Acer Aspire Ryzen 5 16GB 1TB", "AMD Ryzen 5", None),
             ("ASUS S14 Ultra 5 16GB 1TB", "Intel Core Ultra 5", None),
         ],
@@ -747,6 +750,95 @@ class TestShorthandAndNSeries:
     )
     def test_not_these(self, text):
         assert sn.normalize_cpu(text).model is None
+
+
+class TestSlipsAndLoneNumbers:
+    """CPUs and cards of December 2026 ads that were read as none, in part or
+    as another one: misspelled, or with the number apart from the name."""
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("HP Elitebook 8 G1a 16'' Ryzen AL5 340W 16GB 500GB NVME", "AMD Ryzen AI 5 340"),
+            ("HP EliteBook 8 G1A 16'' Ryzen AL 5 340 16GB 500GB SSD", "AMD Ryzen AI 5 340"),
+            ("ASUS Zenbook 14 UX3480KA-U1380 14\"FHD+ OLED RAI5-330 4C/8T", "AMD Ryzen AI 5 330"),
+            ("ASUS ProArt P16 H7606WM-SR145 16\"3K OLED TOUCH RAI9-HX 370", "AMD Ryzen AI 9 HX 370"),
+            ("Hp 855 G8/Rayzen 3pro/8gb ram/512gb ssd", "AMD Ryzen 3"),
+            ("Laptop HP ProBook 4 Ryzen 5 5 220/16GB DDR5/512 GB", "AMD Ryzen 5 220"),
+            ("ASUS Vivobook 15 15.6\" Ryzen 5 125 8GB/512GB", "AMD Ryzen 5 125"),
+            ("Lenovo IdeaPad Slim 3 15.3\" Ryzen 7 155 8GB/512GB", "AMD Ryzen 7 155"),
+            ("Intel(R) Core(TM) 13-5005U CPU @ 2.00GHz", "Intel Core i3-5005U"),
+            ("Acer i5 core TM 10210U 14\" 8/256 GB", "Intel Core i5-10210U"),
+            ("INTEL CORE I5 VPRO 8350", "Intel Core i5-8350"),
+            ("HP PB4G1iR16 16'' FHD, i5-120 16GB DDR5, 512GB SSD", "Intel Core 5 120"),
+            ("Laptop HP 15-fd0124nm i316GB512GBDOS", "Intel Core i3"),
+            ("ASUS ROG Strix G16 16\" 2.5K Core Ultra 9 290HX 32GB RAM", "Intel Core Ultra 9 290HX"),
+            ("Acer E5-522G A8-7410APU/8/128", "AMD A8-7410"),
+            ("Hp A6 6310/4GB/120SSD/17.3/4H", "AMD A6-6310"),
+            ("Acer Aspire ES1 523 AMD Quad Core A8 8GB RAM 256SSD", "AMD A8"),
+            ("AMD PRO A10 8730B", "AMD A10-8730B"),
+            ("ASUS Zenbook A14 Snapdragon X1-100", "Qualcomm Snapdragon X"),
+            ("Snapdragon X Elite X1 26 100", "Qualcomm Snapdragon X X1-26-100"),  # the code is no Elite's
+            ("Snapdragon X Elite - X1E78100", "Qualcomm Snapdragon X Elite X1E-78-100"),
+            ("IdeaPad Slim 3 Snapdragon X/16GB | PROCESOR - Snapdragon X X1-26-100", "Qualcomm Snapdragon X X1-26-100"),
+        ],
+    )
+    def test_cpu(self, text, expected):
+        assert sn.normalize_cpu(text).canonical == expected
+
+    @pytest.mark.parametrize("text", ["i5-120 GB", "i5-240 SSD", "Samsung A8 2018", "A6 2000 stranica", "Ryzen 5 250 SSD"])
+    def test_no_cpu_model(self, text):
+        assert sn.normalize_cpu(text).model is None
+
+    @pytest.mark.parametrize(
+        ("text", "named", "expected"),
+        [
+            ("GEEKOM GeekBook 125U 16GB/500GB Win11 Pro X16-125U", None, "Intel Core Ultra 5 125U"),
+            ("ASUS ROG Strix G16 17-13650HX RTX 4060 16GB", None, "Intel Core i7-13650HX"),
+            ("INTEL I5 12th 1235U 16GB SSD", "Intel Core i5 12th Gen", "Intel Core i5-1235U"),
+            ("Procesor dodatno: 8940HX", "AMD Ryzen 9", "AMD Ryzen 9 8940HX"),
+            ("Procesor dodatno Processor 120U", "Intel Core 5", "Intel Core 5 120U"),
+            ("ZenBook S 14 procesora : 258V", "Intel Core i7", "Intel Core Ultra 7 258V"),
+            ("Core Ultra 7 Series 2 255H", "Intel Core Ultra 7", "Intel Core Ultra 7 255H"),
+            ("Laptop Asus 17.3 Inc/ N3540/4gb/IntelHD", None, "Intel Pentium N3540"),
+            ("Lenovo 5500U 16GB", "AMD Ryzen 5", "AMD Ryzen 5 5500U"),
+            ("Lenovo 5500U 16GB", None, None),  # an i7 or a Ryzen 5
+            ("Laptopi: 1235U, 1335U", "Intel Core i5", None),  # two laptops
+            ("Model procesora: 9980HK", "Intel Core i7", None),  # an i9's number
+            ("i5 8th 1235U", "Intel Core i5 8th Gen", None),
+            ("HP ELITEBOOK X360 1030G7 256GB", None, None),  # the laptop's name
+            ("Dell Inspiron N3010", None, None),
+            ("GT 540M, ekran 1080p, 220V", None, None),
+        ],
+    )
+    def test_cpu_by_number(self, text, named, expected):
+        cpu = sn.cpu_by_number(text, sn.normalize_cpu(named) if named else None)
+        assert (cpu.canonical if cpu else None) == expected
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("Laptop Lenovo GForce 920m 4GB i5-5200U Ram 8GB", "NVIDIA GeForce 920M"),
+            ("Dell Precision 3480 i7 - RTX.A500- 32GB DDR5", "NVIDIA RTX A500"),
+            ("Lenovo ThinkPad P14s G5 Ultra 7 155H/32GB/1TB/ RTX 500", "NVIDIA RTX 500 Ada"),
+            ("Lenovo ThinkPad P53s i7-8565-16GB-512GB Nvidia P520 2GB", "NVIDIA Quadro P520"),
+            ("Lenovo P70 Intel i7 6820hq 17.3\" 4k 4gb ddr5 m3000m", "NVIDIA Quadro M3000M"),
+            ("LAPTOP THINKPAD P52 INTEL I7 8850H 16GB P1000 4GB GRAFIKA", "NVIDIA Quadro P1000"),
+            ("Dell precision m4800 Zasebna nvidia k2100", "NVIDIA Quadro K2100M"),
+            ("HP G4 470 / 17,3 / i5 7200u / 16gb / MX 930", "NVIDIA GeForce 930MX"),
+            ("MSI i7-2670QM / 2 graf GT 635 od 2gb", "NVIDIA GeForce 635M"),
+        ],
+    )
+    def test_card(self, text, expected):
+        from src.services.hardware_benchmarks import benchmark_score
+
+        gpu = sn.normalize_gpu(text)
+        assert (gpu.canonical, gpu.is_dedicated) == (expected, True)
+        assert benchmark_score("gpu", gpu.canonical).tier == "exact"
+
+    @pytest.mark.parametrize("text", ["Lenovo P500 8GB", "Lenovo P500 4GB RAM", "MX 500 SSD", "RTX 500GB", "Dell Precision M4800"])
+    def test_no_card(self, text):
+        assert sn.normalize_gpu(text).canonical is None
 
 
 class TestScreenAndBattery:

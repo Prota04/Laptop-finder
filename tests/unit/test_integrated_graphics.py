@@ -27,11 +27,12 @@ _LAPTOP_CPU_RE = re.compile(
 )
 
 #: On the benchmark list, but its graphics are not known: sample chips and
-#: names never sold, and Snapdragons whose name leaves two possibilities.
+#: names never sold, and a Snapdragon whose name leaves two possibilities.
 _UNKNOWN = {
-    "AMD A10-4657M", "AMD Ryzen 3 3100U", "AMD Ryzen 3 3500U", "AMD Ryzen 5 3550U", "AMD Ryzen 5 7525U",
-    "AMD Ryzen 7 4850U", "AMD Ryzen 9 3950H", "AMD Ryzen 9 4950U", "AMD Ryzen AI 7 449", "Intel Pentium 6505U",
-    "Qualcomm Snapdragon X Plus", "Qualcomm Snapdragon X2 Elite",
+    "AMD A10-4657M", "AMD Ryzen 3 3100U", "AMD Ryzen 3 3500U", "AMD Ryzen 5 215", "AMD Ryzen 5 3550U",
+    "AMD Ryzen 5 7525U", "AMD Ryzen 7 255", "AMD Ryzen 7 4850U", "AMD Ryzen 9 3950H", "AMD Ryzen 9 4950U",
+    "AMD Ryzen AI 7 449", "Intel Pentium 6505U",
+    "Qualcomm Snapdragon X2 Elite",
 }
 
 

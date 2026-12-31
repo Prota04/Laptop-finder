@@ -28,6 +28,9 @@ def named(title: str, description: str = "") -> list[tuple[str, bool]]:
         ("ThinkPad X1 Carbon Gen 9", [("Lenovo ThinkPad X1 Carbon Gen 9", False)]),
         ("ASUS laptop E1504FA-BQA2786 15.6\"", [("ASUS E1504FA-BQA2786", True), ("ASUS E1504FA", False)]),
         ("Acer Aspire Lite AL15-36P-30K6 15.6\"", [("Acer AL15-36P-30K6", True), ("Acer AL15-36P", False)]),
+        ("ACER Nitro V ANV15-A31 NH.U3QEU.007 Black", [("Acer NH.U3QEU.007", True), ("Acer ANV15-A31", False)]),
+        ("ACER Predator Helios Neo 16 PHN16-I31-58YV NH.U66EU.002 Black", [
+            ("Acer NH.U66EU.002", True), ("Acer PHN16-I31-58YV", True), ("Acer PHN16-I31", False)]),
         ("DELL Pro 16 PC16255 8GB RAM", [("Dell Pro PC16255", False)]),
         ("Laptop DELL 15 DC15250 LDC15250-7292BLK", [("Dell DC15250-7292", True), ("Dell DC15250", False)]),
         ("Dell Pro 15 Essential PV15250_RPLU_001_P8L-56", [("Dell PV15250_RPLU_001", True), ("Dell Pro PV15250", False)]),

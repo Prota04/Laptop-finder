@@ -8,8 +8,10 @@ Sources (December 2026): Wikipedia's lists of Intel Core mobile, Celeron and
 Pentium processors and of AMD processors with 3D graphics. For the CPUs these
 leave out or disagree on:
 
-  * Ryzen 5 7533HS, Ryzen AI 7 345 and Ryzen 9 9955HX: AMD's product pages;
-    the other Ryzen 7000HX to 9000HX: Notebookcheck.
+  * Ryzen 5 125 and 7533HS, Ryzen 7 155, Ryzen AI 7 345 and Ryzen 9 9955HX:
+    AMD's product pages; the other Ryzen 7000HX to 9000HX: Notebookcheck.
+  * The Ryzen 100 and 200 chips added in July 2026 (155, 225 and others):
+    Wccftech's table.
   * Snapdragon X and X2: Qualcomm's product pages.
   * Core Ultra HX: Intel's product pages ("Intel Graphics", not Arc).
   * Core 5 205H and Core 7 230H, sold with their graphics disabled:
@@ -57,16 +59,17 @@ _TABLE = {
         "AMD Ryzen 9 ": "6900HS 6900HX 6950H 6950HS 6980HS 6980HX",
     },
     "AMD Radeon 740M": {
-        "AMD Ryzen 3 ": "210 7440U 8440U",
-        "AMD Ryzen 5 ": "220 7540U 7545U 8540U",
-        "AMD Ryzen 7 ": "7445H 7445HS",
+        "AMD Ryzen 3 ": "205 210 7440U 8440U",
+        "AMD Ryzen 5 ": "125 216 220 7540U 7545U 8540U",
+        "AMD Ryzen 7 ": "155 217 7445H 7445HS",
     },
     "AMD Radeon 760M": {
-        "AMD Ryzen 5 ": "230 240 7640H 7640HS 7640U 8640HS 8640U 8645HS",
+        "AMD Ryzen 5 ": "224 225 230 240 7640H 7640HS 7640U 8640HS 8640U 8645HS",
+        "AMD Ryzen 7 ": "165",
     },
     "AMD Radeon 780M": {
-        "AMD Ryzen 7 ": "250 260 7840H 7840HS 7840U 8745H 8745HS 8840H 8840HS 8840U 8845H 8845HS",
-        "AMD Ryzen 9 ": "270 7940H 7940HS 8945H 8945HS",
+        "AMD Ryzen 7 ": "249 250 253 260 7840H 7840HS 7840U 8745H 8745HS 8840H 8840HS 8840U 8845H 8845HS",
+        "AMD Ryzen 9 ": "180 270 7940H 7940HS 8945H 8945HS",
     },
     "AMD Radeon 820M": {
         "AMD Ryzen AI 5 ": "330",
@@ -282,11 +285,9 @@ _TABLE = {
         "Intel Core Ultra 7 ": "245HX",
     },
     "Intel Graphics 4Xe": {
-        "Intel Core 7 ": "270HX",
-        "Intel Core 9 ": "290HX",
         "Intel Core Ultra 5 ": "125U 134U 135U 225U 235U",
-        "Intel Core Ultra 7 ": "155U 164U 165U 251HX 255HX 255U 265HX 265U",
-        "Intel Core Ultra 9 ": "275HX 285HX",
+        "Intel Core Ultra 7 ": "155U 164U 165U 251HX 255HX 255U 265HX 265U 270HX",
+        "Intel Core Ultra 9 ": "275HX 285HX 290HX",
     },
     "Intel Graphics 4Xe3": {
         "Intel Core Ultra 5 ": "325 335 336H",

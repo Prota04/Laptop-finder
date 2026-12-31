@@ -22,8 +22,6 @@ KNOWN_MISTAKES = {
     ("Laptop ASUS Vivobook 15 15 6 FHD", "screen_inches"): None,  # "15 6"
     ("HP 250R G10 I5/8/512/3g garanc15,6 FHD", "screen_inches"): None,
     ("Narucivanje Laptopa po zelji", "cpu"): "AMD Ryzen",  # orders taken, no laptop
-    ("Laptop HP Elitebook 8 G1i 16 U7", "cpu"): "Intel Core Ultra 7",  # "Procesor dodatno - 256V"
-    ("Laptop HP Elitebook 8 G1i 16 U7", "gpu"): "Intel Arc Graphics",
     ("HP laptop Chromebook 14\" MediaTek", "storage_gb"): None,  # "4GB 64GB"
     ("ASUS ROG G750JZ", "storage_gb"): 1024,  # "1TB SSD" is an SSD and an HDD
 }

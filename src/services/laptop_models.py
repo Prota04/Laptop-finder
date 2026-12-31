@@ -6,7 +6,7 @@ names are read here:
 * An **exact code** stands for one configuration: a Lenovo part number
   ("83RR00GGHV"), an HP part number ("B9YX6ET") or product number
   ("15-fd0127dx"), an ASUS model with its configuration ("X1504VA-BQ123"), an
-  Acer part number ("NX.JSVEU.00P") or model with its configuration
+  Acer part number ("NX.JSVEU.00P", "NH.U3QEU.007") or model with its configuration
   ("A315-59-76ZH"), an MSI part number ("9S7-15SK21-033") or model with its
   configuration ("F2HMG-033"), a Gigabyte part number ("9LJR2EEF93SD"), a Dell
   configuration ("PV15250_RPLU_001", "LDC15255-A117", "PC14250 BTO010").
@@ -103,9 +103,11 @@ _ASUS_RE = re.compile(r"\b(?!RX\d|MX\d)([A-Z]{1,2}\d{3,4}[A-Z]{1,4}\d?)(?:-([A-Z
 
 # -- Acer -------------------------------------------------------------------- #
 
-_ACER_PART_RE = re.compile(r"\bNX\.([A-Z0-9]{5})\.([A-Z0-9]{3,4})\b", re.I)
-#: Model numbers, with their configuration when given: "A315-59-76ZH", "AG15-72P".
-_ACER_MODEL_RE = re.compile(r"\b([A-Z]{1,3}\d{2,3}-\d{2,3}[A-Z]{0,2})(?:-([A-Z0-9]{4,5}))?\b")
+#: "NX.JSVEU.00P"; gaming laptops' start with NH.
+_ACER_PART_RE = re.compile(r"\b(N[XH]\.[A-Z0-9]{5}\.[A-Z0-9]{3,4})\b", re.I)
+#: Model numbers, with their configuration when given: "A315-59-76ZH",
+#: "AG15-72P"; those of 2026: "PHN16-I31-58YV", "ANV15-A31".
+_ACER_MODEL_RE = re.compile(r"\b([A-Z]{1,3}\d{2,3}S?-(?:\d{2,3}[A-Z]{0,2}|[A-Z]\d{2}))(?:-([A-Z0-9]{4,5}))?\b")
 
 # -- Dell -------------------------------------------------------------------- #
 
@@ -202,7 +204,7 @@ def _asus(title: str, text: str) -> list[LaptopModel]:
 def _acer(title: str, text: str) -> list[LaptopModel]:
     out: list[LaptopModel] = []
     for m in _ACER_PART_RE.finditer(text):
-        code = f"NX.{m.group(1)}.{m.group(2)}".upper()
+        code = m.group(1).upper()
         out.append(LaptopModel(f"acer {code.lower()}", f"Acer {code}", True))
     for m in _ACER_MODEL_RE.finditer(text):
         if m.group(2):

@@ -349,6 +349,28 @@ class TestSpecPriority:
         specs = parse_specs("Dell Latitude i5-8350U 16GB", None, {"Model procesora": "Intel Core i7-1165G7"})
         assert specs.cpu.normalized_name == "Intel Core i5-8350U"
 
+    def test_the_number_may_stand_apart_from_the_family(self):
+        specs = parse_specs("Laptop ASUS TUF Ryzen 9 RTX 5060", "Procesor dodatno: 8940HX (do 5,3 GHz)", {})
+        assert (specs.cpu.normalized_name, specs.cpu.model) == ("AMD Ryzen 9 8940HX", "8940HX")
+
+    def test_the_generation_may_stand_only_in_the_description(self):
+        specs = parse_specs("HP Victus 16 RTX 4050, 16GB, i5 KAO NOV", "HP Victus 16 i5 14th, RTX 4050, 16GB RAM", {})
+        assert specs.cpu.normalized_name == "Intel Core i5 14th Gen"
+
+    @pytest.mark.parametrize(
+        ("title", "graphics", "dedicated"),
+        [
+            ("HP EliteBook 845 G8 Ryzen 7 Pro 5850U", "AMD Radeon Vega 8 Graphics", False),
+            ("ASUS Vivobook Pro 14 Ryzen 5 5600H", None, True),  # sold with and without a card
+            ("Lenovo LOQ 15ARP10E Ryzen 5 150", None, True),
+            ("Lenovo Ryzen 5 5500U NVIDIA 2GB", None, True),
+            ("Dell Latitude i5-8350U", None, True),
+        ],
+    )
+    def test_a_card_only_ticked_beside_a_low_power_ryzen_is_its_own_radeon(self, title, graphics, dedicated):
+        specs = parse_specs(title, None, {"Vrsta grafičke": "Integrisana + Zasebna"})
+        assert (specs.gpu.normalized_name, specs.gpu.is_dedicated) == (graphics, dedicated)
+
     def test_the_characteristic_beats_a_family_in_the_title(self):
         specs = parse_specs("HP 250R G10 Core 7 16GB", None, {"Model procesora": "Core 7 150U", "Procesor": "Intel"})
         assert specs.cpu.normalized_name == "Intel Core 7 150U"
