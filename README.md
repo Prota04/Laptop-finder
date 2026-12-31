@@ -890,7 +890,9 @@ the process that serves it: for the monitoring loop to use them, run it with
 
 Server-rendered, no login (binds to `127.0.0.1` by default). It can change
 `config.json`, so do not expose it beyond your own machine. Form submissions
-from other websites are refused.
+from other websites are refused, and at its default address it answers only as
+`127.0.0.1` or `localhost`, so that no other site's name can lead to it. With
+another `--host`, such as `0.0.0.0`, it answers to any name.
 
 The layout follows `DESIGN.md`: dense sortable tables, a filter sidebar,
 hairline borders, colour only for meaning (green good, orange warning, red
@@ -900,8 +902,8 @@ on every page whether monitoring is on, how the last run ended and how many
 listings are active.
 
 While a check runs, a progress bar under the status strip shows its step
-(searching OLX, saving listings, reading new ads' pages, looking up
-benchmarks, scoring, sending alerts, reading older ads' pages), how far that
+(searching OLX, saving listings, reading new ads' pages, scoring, sending
+alerts, reading older ads' pages), how far that
 step is (for example "7 of 30" ad
 pages), the share of the whole check done and the time taken. The bar is
 weighted by time (reading older ads' pages is a step only when no further
