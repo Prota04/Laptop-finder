@@ -1032,6 +1032,7 @@ python -m pytest tests/unit/test_web.py -v
 
 The suite is fully **offline**: HTTP layers use injected mock transports,
 storage uses `tmp_path` SQLite databases, and schedulers use fake clocks.
+GitHub also runs it for every pull request (`.github/workflows/tests.yml`).
 
 `tests/fixtures/checked_ads.json` has 200 real ads from December 2026 with what
 a person reads in them, without personal data. `tests/unit/test_checked_ads.py`
