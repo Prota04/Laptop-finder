@@ -211,6 +211,25 @@ def test_disabled_notifications_skip_everything():
     assert store.rows == []
 
 
+def test_a_popup_names_the_deal_and_links_to_it(tmp_path, monkeypatch):
+    told = tmp_path / "told"
+    program = tmp_path / "notify-send"
+    program.write_text(f'#!/bin/sh\nprintf "%s~" "$@" > "{told}"\n')
+    program.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    svc = NotificationService(make_app_cfg({"channels": ["console", "desktop"]}), FakeStorage())
+    listing = make_listing("L1", title="Dell <b>XPS</b> 13")
+    assert svc.notify(make_candidate(score=91.0, listing=listing)).channels_used == {"console": 1, "desktop": 1}
+    title, body = told.read_text().split("~--~")[1].split("~")[:2]
+    assert title == "1 OLX deal found"
+    assert body == ("91/100 | 750 BAM | Dell &lt;b&gt;XPS&lt;/b&gt; 13\n"
+                    "(Best Value Laptop) https://www.olx.ba/detail/L1")
+
+    program.unlink()  # a desktop without it: the other channel still delivers
+    report = svc.notify(make_candidate(listing=listing))
+    assert (report.sent_count, report.channels_used, report.channels_failed) == (1, {"console": 1}, {"desktop": 1})
+
+
 def test_unsupported_channel_is_skipped_not_crash(caplog):
     # The ctor `channels=` argument deliberately bypasses AppConfig's
     # Literal channel whitelist — the service must still degrade gracefully

@@ -399,7 +399,7 @@ class SearchProfile(BaseModel):
 
 
 NotificationChannel = Literal["console", "desktop", "email", "webhook"]
-_IMPLEMENTED_CHANNELS = ("console",)
+_IMPLEMENTED_CHANNELS = ("console", "desktop")
 
 WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 Weekday = Literal["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]

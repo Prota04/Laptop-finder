@@ -117,7 +117,16 @@
         <input type="number" name="cooldown_hours" step="any" min="0"
                value="{{ form_data.get('cooldown_hours', '') }}">
       </label>
+      <label>
+        {{ _("Popups on the Desktop") }}
+        {% set popups = form_data.get('desktop_alerts', 'off') %}
+        <select name="desktop_alerts">
+          <option value="off" {{ 'selected' if popups == 'off' else '' }}>{{ _("Off") }}</option>
+          <option value="on" {{ 'selected' if popups == 'on' else '' }}>{{ _("On") }}</option>
+        </select>
+      </label>
     </div>
+    <p class="meta">{{ _("Popups need a Linux desktop with notify-send. Alerts also show in the terminal, the log file and on the dashboard.") }}</p>
     </div>
   </fieldset>
 

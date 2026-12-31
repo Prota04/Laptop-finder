@@ -35,7 +35,6 @@ TEXTS: dict[str, str] = {
     "Yes": "Da",
     "No": "Ne",
     "none": "nema",
-    "n/a": "nema",
     "of": "od",
     "or": "ili",
     "Or": "Ili",
@@ -128,6 +127,11 @@ TEXTS: dict[str, str] = {
         "Zelene ocjene su dovoljne za obavještenje.",
     "No deals found. Scored listings appear here after the first check.":
         "Nema ponuda. Ocijenjeni oglasi se pojavljuju ovdje nakon prve provjere.",
+    "Alerts of the last 7 days": "Obavještenja u zadnjih 7 dana",
+    "Sent": "Poslano",
+    "Price drop": "Pad cijene",
+    "No longer listed": "Više nije u ponudi",
+    "now {price}": "sada {price}",
     "Recent runs": "Nedavne provjere",
     "Full log →": "Cijeli dnevnik →",
     "No runs yet. Press Run Check to fetch listings now.":
@@ -770,6 +774,11 @@ TEXTS: dict[str, str] = {
     "No configuration loaded. Settings appear here once the tracker runs with a config.json.":
         "Konfiguracija nije učitana. Podešavanja se pojavljuju ovdje kad aplikacija radi s config.json.",
     "Off": "Isključeno",
+    "On": "Uključeno",
+    "Popups on the Desktop": "Obavještenja na radnoj površini",
+    "Popups need a Linux desktop with notify-send. Alerts also show in the terminal, the log file and on the dashboard.":
+        "Za obavještenja na radnoj površini treba Linux s programom notify-send. "
+        "Obavještenja se vide i u terminalu, u log fajlu i na početnoj strani.",
     # ---- general settings -------------------------------------------------------------------------------------
     "General Settings — Config Editor": "Opšta podešavanja — Podešavanja",
     "General Settings": "Opšta podešavanja",

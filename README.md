@@ -7,8 +7,8 @@ Automated laptop deal tracker for the Bosnian market (extensible to others).
 This application continuously monitors classified-listing sources for new, used and
 refurbished laptops, scores their hardware from **PassMark benchmarks kept offline**,
 ranks every listing with a **weighted scoring engine** per search profile,
-persists everything in **SQLite**, alerts you on the **console** when a
-genuine deal appears, and serves a **FastAPI web
+persists everything in **SQLite**, alerts you in the terminal, on the dashboard
+and, if you like, with a desktop popup when a genuine deal appears, and serves a **FastAPI web
 dashboard** for browsing deals and run logs and editing profiles and settings.
 
 Key features:
@@ -20,7 +20,7 @@ Key features:
 - **SQLite persistence** — listings, parsed specs, scores, price history, notification history and run logs with versioned schema migrations.
 - **FastAPI web dashboard** — server-rendered Jinja2 pages: overview, filterable deals table, deal detail, logs, and editors for profiles and settings.
 - **English or Serbian** — the dashboard, the alerts and the digest, chosen in the settings.
-- **Notifications** — console alerts (the terminal and the log file), each ad announced once (under the profile it suits best, never again for another profile or as a repost), price-drop re-alerts, minimum-score thresholds and per-run caps.
+- **Notifications** — in the terminal, the log file and on the dashboard, with desktop popups if you turn them on; each ad announced once (under the profile it suits best, never again for another profile or as a repost), price-drop re-alerts, minimum-score thresholds and per-run caps.
 
 ## 2. Prerequisites
 
@@ -737,8 +737,16 @@ refreshed, a test names the new laptop CPUs the table still lacks.
 }
 ```
 
-Alerts and the digest go to the console: the terminal the app runs in, and
-the log file (`logs/app.log`), whatever `logging.level` is.
+Alerts and the digest go to the `channels`:
+
+- `console`: the terminal the app runs in and the log file (`logs/app.log`),
+  whatever `logging.level` is.
+- `desktop`: a popup with the score, the price, the title and the link, through
+  `notify-send` (most Linux desktops have it). Turn it on under **Settings →
+  General → Popups on the Desktop**.
+
+The overview lists the alerts of the last 7 days, with the price each ad asks
+now.
 
 **Which ads are announced.** Each profile announces its best
 `alert_best_percent` of ads (5 by default): its alert score is the one they
@@ -760,8 +768,8 @@ over that cap, and alerts no channel could deliver, are **held**: a later check
 sends them, best first and still within the cap, as long as the laptop is
 listed and still qualifies (a held alert whose ad was sold or fell below the
 alert score is dropped). The overview shows how many are waiting. Dry runs and
-switched-off alerts leave held alerts as they are. The `desktop`, `email` and `webhook` channels are accepted by
-the config but not implemented yet.
+switched-off alerts leave held alerts as they are. The `email` and `webhook` channels are accepted by the
+config but not implemented yet.
 
 #### Deal digest
 
@@ -905,7 +913,7 @@ reload, since the page's data is from before the check.
 
 | Route | Description |
 |---|---|
-| `/` | **Overview** — monitoring state, active listings, how many are at alert level, profiles, last good and last failed run, notifications in 7 days, the top 8 deals with their reasons, and the last 5 runs. |
+| `/` | **Overview** — monitoring state, active listings, how many are at alert level, profiles, last good and last failed run, the top 8 deals with their reasons, the alerts of the last 7 days, and the last 5 runs. |
 | `/deals` | **Deals catalog** — a filter sidebar with counts beside each option, and a table you sort by clicking its headers. Query params: `sort_by` (`score`, `price`, `age`, `cpu_score`, `gpu_score`, `performance`, `ram`, `confidence`), `order` (`asc`/`desc`), `profile_name`, `min_score`, `price_min`, `price_max`, `ram` (`le8`, `12-16`, `24-32`, `gt32`, `unknown`; repeatable), `storage_min`, `storage_max` (GB; a drive within 3% of a bound counts, as ads give 1 TB as 1000 or 1024 GB), `graphics` (`dedicated`, `integrated`, `unknown`; repeatable), `condition` (repeatable), `age` (days: `1`, `3`, `7`), `confident=1` (hide listings whose confidence is under `scoring.full_trust_confidence`), `q` (text in the title, CPU or GPU), `limit`. A price below the highest price seen is shown as a drop. Copies of one ad (the same title, price and place, as shops post it again) are one row marked "Posted N times", here and on the overview; the ad's page lists the others. Ads a seller paid OLX to show higher are marked "Promoted" and scored like any other. Tick up to four rows to compare them. The sidebar's **Location** filter is the saved location setting, not a query param: a choice in it posts to `/deals/location`, which saves it and scores the stored ads again for it. |
 | `/deals/compare?id=source/id&id=…` | **Compare** — two to four listings side by side; the best value in each row is green. |
 | `/deals/{source}/{listing_id}` | **Deal detail** — spec sheet with benchmark bars, each profile's score with its reasons tagged Good / Note / Warning / Error and a points breakdown, a price-history chart (with a table view), listing facts and the source link. Returns 404 for unknown listings. |
@@ -1061,7 +1069,7 @@ there: 7 of 1,318 parts. A change to the parser that misreads one more fails.
 │   │   ├── alert_threshold.py  # The score each profile announces from (its best few percent)
 │   │   ├── accuracy.py         # Daily figures on how well ads are read and prices predicted
 │   │   ├── profile_presets.py  # Premade profiles + the "help me choose" survey
-│   │   ├── notification_service.py        # Console alerts + dedupe
+│   │   ├── notification_service.py        # Alerts in the terminal and on the desktop
 │   │   └── digest.py           # When the daily/weekly deal digest is due, and its deals
 │   ├── storage/database.py     # Storage facade, schema v6 + migrations
 │   ├── utils/                  # formatters, logger, rate_limit, places (BiH cities),
@@ -1111,6 +1119,5 @@ Licensed under the **MIT License** (placeholder — see `LICENSE`, to be added).
 ## 13. Roadmap
 
 - 📱 Mobile push notifications (ntfy/Pushover channels)
-- 📈 Price-history graphs on the deal detail page
 - 🐳 Docker containerization (one-command scheduler + dashboard image)
 - 🔌 Full implementations of the **eBay**, **ekupi.ba** and **laptopi.ba** adapters

@@ -46,7 +46,7 @@
   </div>
   <div class="kpi">
     <div class="micro">{{ _("Notifications (7 days)") }}</div>
-    <div class="value">{% if recent_notifications is not none %}{{ recent_notifications }}{% else %}{{ _('n/a') }}{% endif %}</div>
+    <div class="value">{% if alerts %}<a href="#alerts-h">{{ alerts|length }}</a>{% else %}0{% endif %}</div>
     {% if held_alerts %}<div class="meta">{{ _("{n} held for the next check", n=held_alerts) }}</div>{% endif %}
   </div>
 </div>
@@ -75,6 +75,31 @@
   <div class="empty">{{ _("No deals found. Scored listings appear here after the first check.") }}</div>
   {% endif %}
 </section>
+
+{% if alerts %}
+<section class="section" aria-labelledby="alerts-h">
+  <div class="section-head"><h2 id="alerts-h">{{ _("Alerts of the last 7 days") }}</h2></div>
+  <div class="table-wrap" style="max-height:420px">
+    <table class="data-table">
+      <thead><tr><th>{{ _("Sent") }}</th><th class="num">{{ _("Score") }}</th><th>{{ _("Listing") }}</th><th>{{ _("Profile") }}</th><th class="num">{{ _("Price") }}</th></tr></thead>
+      <tbody>
+        {% for a in alerts %}
+        <tr>
+          <td class="num" style="text-align:left">{{ a.sent_at|local_time }}</td>
+          <td class="num">{{ '%.1f'|format(a.score) }}</td>
+          <td><a href="/deals/{{ a.source }}/{{ a.listing_id }}">{{ a.title }}</a>
+            {% if a.reason == 'price_drop' %}<span class="badge">{{ _("Price drop") }}</span>{% endif %}
+            {% if not a.is_active %}<span class="badge">{{ _("No longer listed") }}</span>{% endif %}</td>
+          <td>{{ a.profile_name }}</td>
+          <td class="num">{{ format_price(a.price_bam, 'BAM') }}
+            {% if a.price_now != a.price_bam %}<div class="meta">{{ _("now {price}", price=format_price(a.price_now, 'BAM')) }}</div>{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
 
 <section class="section" aria-labelledby="runs-h">
   <div class="section-head">

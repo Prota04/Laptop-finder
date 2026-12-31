@@ -25,8 +25,8 @@ __all__ = [
     "fetch_deals",
     "fetch_profile_names",
     "count_alert_level",
-    "count_notifications_recent",
     "count_held_alerts",
+    "recent_alerts",
     "parse_specs",
     "humanize_age",
     "storage_size",
@@ -113,27 +113,23 @@ def fetch_profile_names(storage: Any) -> list[str]:
         return []
 
 
-def count_notifications_recent(storage: Any, *, days: int = 7) -> int | None:
-    """Notifications sent within the last ``days`` days, or ``None`` when the
-    storage does not expose a notifications table (feature-detection)."""
+def recent_alerts(storage: Any, *, days: int = 7) -> list[dict[str, Any]]:
+    """The alerts sent in the last ``days`` days, newest first: the ad with its
+    score and price then, and ``price_now``. One sent on two channels is one."""
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
     try:
-        conn = _connect(storage)
-        has_table = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='notifications'"
-        ).fetchone()
-        if not has_table:
-            return None
-        since = datetime.now(timezone.utc).timestamp() - days * 86400
-        since_iso = datetime.fromtimestamp(since, timezone.utc).isoformat(
-            timespec="seconds"
-        )
-        row = conn.execute(
-            "SELECT COUNT(*) AS n FROM notifications WHERE sent_at >= ?",
-            (since_iso,),
-        ).fetchone()
-        return int(row["n"]) if row else 0
+        rows = _connect(storage).execute(
+            """SELECT n.source, n.listing_id, n.reason, n.profile_name, n.score, n.price_bam,
+                      MAX(n.sent_at) AS sent_at, l.title, l.is_active, l.price_bam AS price_now
+               FROM notifications n JOIN listings l ON l.source = n.source AND l.listing_id = n.listing_id
+               WHERE n.sent_at >= ?
+               GROUP BY n.source, n.listing_id, n.reason, n.price_bam
+               ORDER BY sent_at DESC, n.score DESC""",
+            (since,),
+        ).fetchall()
     except sqlite3.Error:
-        return None
+        return []
+    return [dict(row) for row in rows]
 
 
 def count_alert_level(storage: Any, alert_scores: Mapping[str, float]) -> int:
